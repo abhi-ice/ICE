@@ -185,6 +185,12 @@ async def gather_lookahead_grid(*, tenant_id: str, project_id: str,
                                       "status": {"$nin": ["complete", "deleted"]}}),
             {"_id": 0, "description": 1, "open_blocker_summary": 1}).limit(20):
         summ = t.get("open_blocker_summary")
+        # Stored as a list of {label, ...}: show the plain labels, and skip a
+        # delay already listed above (same text).
+        if isinstance(summ, list):
+            labels = [str(x.get("label") or "").strip() if isinstance(x, dict) else str(x).strip() for x in summ]
+            labels = [x for x in labels if x and not any(x[:60] in d for d in delaying)]
+            summ = "; ".join(labels)
         if summ:
             delaying.append(f"{t.get('description')}: {summ}")
 
