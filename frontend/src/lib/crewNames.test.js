@@ -30,24 +30,36 @@ describe("download file name", () => {
 describe("fill a new crew from the company's last crew", () => {
   const { crewFill, companyFor } = require("./crewFill");
   const cos = [
-    { name: "Metro Framing", trade: "Carpentry", last_crew: { worker_names: ["Jose Diaz", "Ana Ruiz"], headcount: 2, hours_per_person: 8, report_date: "2026-11-17" } },
+    { name: "Metro Framing", trade: "Carpentry", last_crew: { worker_names: ["Jose Diaz", "Ana Ruiz"], headcount: 2, hours_per_person: 10, trade: "Carpentry", report_date: "2026-11-17" } },
     { name: "Acme Electric", trade: "Electrical", last_crew: null },
   ];
+  const fresh = { names: [], headcount: 3, hours: 8, trade: "" };
   test("matches company names loosely", () => {
     expect(companyFor(cos, "  metro   framing ")).toBe(cos[0]);
     expect(companyFor(cos, "Nobody")).toBe(null);
   });
-  test("fills names, count and hours from the last crew", () => {
-    const f = crewFill(cos, "Metro Framing", { names: [] });
+  test("fills names, count, hours and trade from the last crew", () => {
+    const f = crewFill(cos, "Metro Framing", fresh);
     expect(f.names).toEqual(["Jose Diaz", "Ana Ruiz"]);
-    expect(f.headcount).toBe(2);
-    expect(f.fromDate).toBe("2026-11-17");
+    expect([f.headcount, f.hours, f.trade, f.fromDate]).toEqual([2, 10, "Carpentry", "2026-11-17"]);
+    expect(f.filledNames).toEqual(["Jose Diaz", "Ana Ruiz"]);
   });
   test("never replaces names the supervisor typed", () => {
-    expect(crewFill(cos, "Metro Framing", { names: ["Typed Person"], filled: [] })).toBe(null);
+    const f = crewFill(cos, "Metro Framing", { ...fresh, names: ["Typed Person"] });
+    expect("names" in f).toBe(false);
+    expect(f.filledNames).toEqual([]);
   });
-  test("switching company replaces names we filled", () => {
-    const f = crewFill(cos, "Acme Electric", { names: ["Jose Diaz", "Ana Ruiz"], filled: ["Jose Diaz", "Ana Ruiz"] });
-    expect(f.names).toEqual([]);
+  test("switching company puts back everything we filled, keeps what he changed", () => {
+    const a = crewFill(cos, "Metro Framing", fresh);
+    const now = { names: a.names, headcount: a.headcount, hours: 9, trade: a.trade, auto: a.auto };
+    const b = crewFill(cos, "Acme Electric", now);
+    expect(b.names).toEqual([]);
+    expect(b.headcount).toBe(3);
+    expect("hours" in b).toBe(false);          // he changed hours to 9: kept
+    expect(b.trade).toBe("Electrical");
+  });
+  test("picking the same company again changes nothing", () => {
+    const a = crewFill(cos, "Metro Framing", fresh);
+    expect(crewFill(cos, "metro framing ", { ...fresh, names: a.names, headcount: 5, auto: a.auto })).toBe(null);
   });
 });

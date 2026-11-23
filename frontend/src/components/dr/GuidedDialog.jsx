@@ -50,10 +50,10 @@ function FieldInput({ fd, value, showDone, onSet, onToggleDone, solo, answers })
     // Free text with a list to pick from (e.g. the project's subcontractors).
     // Typing filters the list; any typed value is still accepted.
     case "textpick": {
-      const opts = fd.opts || [];
+      const opts = (typeof fd.opts === "function" ? fd.opts(answers || {}) : fd.opts) || [];
+      // Filter by what's typed (also after a pick, so the chips don't jump).
       const q = String(value || "").trim().toLowerCase();
-      const exact = opts.some((o) => String(o.label || o).toLowerCase() === q);
-      const shown = (q && !exact ? opts.filter((o) => String(o.label || o).toLowerCase().includes(q)) : opts).slice(0, 40);
+      const shown = (q ? opts.filter((o) => String(o.label || o).toLowerCase().includes(q)) : opts).slice(0, 40);
       return (
         <div>
           <input className="gi" value={value || ""} placeholder={fd.ph || ""}
@@ -134,6 +134,9 @@ function FieldInput({ fd, value, showDone, onSet, onToggleDone, solo, answers })
     case "chips":
     case "multichips": {
       const multi = fd.t === "multichips";
+      // Options may depend on other answers (e.g. a filled-in trade that
+      // isn't in the usual list is shown as an extra chip).
+      fd = { ...fd, opts: (typeof fd.opts === "function" ? fd.opts(answers || {}) : fd.opts) || [] };
       const q = filter.toLowerCase();
       return (
         <div>

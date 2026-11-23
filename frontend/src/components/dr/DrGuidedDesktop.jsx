@@ -522,34 +522,48 @@ export default function DrGuidedDesktop({
   };
 
   // Companies for the Add crew picker, with each one's last crew names here.
+  // Read through a ref so an open dialog always sees the latest list.
   const [crewCos, setCrewCos] = useState([]);
+  const crewCosRef = useRef([]);
+  crewCosRef.current = crewCos;
+  const refreshCrewCos = useCallback(() => {
+    if (!project?.id) return;
+    loadCrewCompanies(project.id, { fresh: true }).then((c) => { if (c) setCrewCos(c); });
+  }, [project?.id]);
   useEffect(() => {
     let off = false;
-    if (project?.id) loadCrewCompanies(project.id).then((c) => { if (!off) setCrewCos(c); });
+    if (project?.id) loadCrewCompanies(project.id).then((c) => { if (!off && c) setCrewCos(c); });
     return () => { off = true; };
   }, [project?.id]);
-  const refreshCrewCos = () => { if (project?.id) loadCrewCompanies(project.id, { fresh: true }).then(setCrewCos); };
 
-  const FLOW_crew = (m) => ({
+  const FLOW_crew = (m) => {
+    // Fresh list each time Add crew opens (crews added or edited elsewhere).
+    refreshCrewCos();
+    return {
     title: "Add crew", sub: m.row.activity_description, save: "Add crew", saving: "Adding…",
     steps: [
-      { q: "Company", gloss: crewCos.length
+      { q: "Company", gloss: () => (crewCosRef.current.length
           ? "Pick the subcontractor, or type the company name (your own crew or another company)."
-          : "Type the company name — your own crew or a subcontractor.",
+          : "Type the company name — your own crew or a subcontractor."),
         fields: [{ k: "co", label: "Company", t: "textpick", ph: "e.g. Metro Flooring LLC",
-          opts: crewCos.map((c) => c.name),
+          opts: () => crewCosRef.current.map((c) => c.name),
           fill: (v, a) => {
-            const f = crewFill(crewCos, v, { names: a.names, filled: a.__filled });
+            const f = crewFill(crewCosRef.current, v, {
+              names: a.names, headcount: a.hc, hours: a.hr, trade: a.trade, auto: a.__auto,
+            });
             if (!f) return {};
-            const out = {};
-            if (f.names) { out.names = f.names; out.__filled = f.filled; out.__from = f.fromDate || ""; }
-            if (f.headcount) out.hc = f.headcount;
-            if (f.hours) out.hr = f.hours;
-            if (f.trade && !a.trade) out.trade = f.trade;
+            const out = { __auto: f.auto, __filled: f.filledNames, __from: f.fromDate };
+            if ("names" in f) out.names = f.names;
+            if ("headcount" in f) out.hc = f.headcount;
+            if ("hours" in f) out.hr = f.hours;
+            if ("trade" in f) out.trade = f.trade || undefined;
             return out;
           } }] },
       { q: "Trade", gloss: "Which trade was this crew? Start typing to filter.",
-        fields: [{ k: "trade", label: "Trade", t: "chips", opts: OPT.trade, req: 1 }] },
+        fields: [{ k: "trade", label: "Trade", t: "chips", req: 1,
+          // A trade filled in from the company that isn't in the usual list
+          // is shown (and selected) as an extra chip.
+          opts: (a) => (a.trade && !OPT.trade.includes(a.trade) ? [a.trade, ...OPT.trade] : OPT.trade) }] },
       { q: "How big was the crew?", gloss: "Workers on this activity, and the hours each one worked.",
         fields: [{ k: "hc", label: "Workers", t: "stepper", def: 3, min: 1, stp: 1, req: 1 },
                  { k: "hr", label: "Hours each", t: "stepper", def: 8, min: 0.5, stp: 0.5, req: 1 }] },
@@ -578,7 +592,8 @@ export default function DrGuidedDesktop({
       reload();
       refreshCrewCos();
     },
-  });
+    };
+  };
 
   // Edit a saved crew's workers and names (fill in names on crews logged
   // before names existed, fix a typo, or someone left early). PATCHes the

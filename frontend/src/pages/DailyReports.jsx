@@ -117,7 +117,7 @@ import { isFieldCreatedCode } from "../lib/fieldActivityCode";
 import ExportDropdown from "../components/ExportDropdown";
 import { noWorkHeading } from "../lib/noWorkDay";
 import WorkerNamesInput, { cleanNames, missingNames, editStartCount } from "../components/dr/WorkerNamesInput";
-import { loadCrewCompanies, crewFill } from "../lib/crewCompanies";
+import { loadCrewCompanies, cachedCrewCompanies, crewFill } from "../lib/crewCompanies";
 import { signInUrl, SIGN_IN_LABELS } from "../lib/crewSignIn";
 
 // Names on a saved crew card; flags workers whose names are still missing.
@@ -7770,25 +7770,35 @@ function FlowCrewForm({ id, project, activity, grid, onSaved, onCancel }) {
   const [headcount, setHeadcount] = useState(3);
   const [hours, setHours] = useState(8);
   const [names, setNames] = useState([]);
-  const [filled, setFilled] = useState({ names: [], from: "" });
+  const [filled, setFilled] = useState({ names: [], from: "", auto: null });
   const [busy, setBusy] = useState(false);
-  // Companies to pick from: the subcontractors linked to the project (or
-  // the company's whole list when none are linked), plus companies already
-  // logged here, each with its last crew names on this project.
+  // Companies to pick from: the company's subcontractors (the ones linked to
+  // the project first) plus companies already logged here, each with its
+  // last crew names on this project. Shows the saved list at once, then a
+  // fresh one.
   useEffect(() => {
     let off = false;
-    if (project?.id) loadCrewCompanies(project.id, { fresh: true }).then((c) => { if (!off) setSubs(c); });
+    if (!project?.id) return undefined;
+    const cached = cachedCrewCompanies(project.id);
+    if (cached) setSubs(cached);
+    loadCrewCompanies(project.id, { fresh: true }).then((c) => { if (!off && c) setSubs(c); });
     return () => { off = true; };
   }, [project?.id]);
-  const pickCompany = (name) => {
-    setCompany(name);
-    const f = crewFill(subs, name, { names, filled: filled.names });
+  const applyCompany = (name, list) => {
+    const f = crewFill(list, name, { names, headcount, hours, trade, auto: filled.auto });
     if (!f) return;
-    if (f.names) { setNames(f.names); setFilled({ names: f.filled || [], from: f.fromDate || "" }); }
-    if (f.headcount) setHeadcount(f.headcount);
-    if (f.hours) setHours(f.hours);
-    if (f.trade && !trade) setTrade(f.trade);
+    if ("names" in f) setNames(f.names);
+    if ("headcount" in f) setHeadcount(f.headcount);
+    if ("hours" in f) setHours(f.hours);
+    if ("trade" in f) setTrade(f.trade || "");
+    setFilled({ names: f.filledNames || [], from: f.fromDate || "", auto: f.auto });
   };
+  const pickCompany = (name) => { setCompany(name); applyCompany(name, subs); };
+  // A company typed before the list arrived still gets its last crew.
+  useEffect(() => {
+    if (company.trim() && subs.length) applyCompany(company, subs);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [subs]);
   const save = async () => {
     if (!trade.trim()) return toast.error("Trade is required");
     const blankNames = missingNames(names, headcount);
@@ -7829,7 +7839,7 @@ function FlowCrewForm({ id, project, activity, grid, onSaved, onCancel }) {
       <div className="dr-flow-fld">
         <label>Trade *</label>
         <div className="dr-flow-chipset">
-          {COMMON_TRADES.map((t) => (
+          {(trade && !COMMON_TRADES.includes(trade) ? [trade, ...COMMON_TRADES] : COMMON_TRADES).map((t) => (
             <button key={t} type="button" className={`dr-flow-chip${trade === t ? " on" : ""}`}
               onClick={() => setTrade(t)}>{t}</button>
           ))}

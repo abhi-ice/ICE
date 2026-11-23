@@ -70,6 +70,8 @@ export async function warmOfflineCache(api, { force = false } = {}) {
       // offline from the calendar synthesizes its activity grid from these,
       // and that must work even on a project outside the deep-warm top 5.
       api.get(`/projects/${p.id}/tasks`, WARM).catch(() => {});
+      // Add crew company list + last crew names, so it works offline too.
+      api.get(`/projects/${p.id}/crew-companies`, WARM).catch(() => {});
       try {
         const { data: reports } = await api.get(`/projects/${p.id}/daily-reports`, WARM);
         const rows = Array.isArray(reports) ? reports : [];

@@ -3,6 +3,8 @@
 
 const norm = (s) => String(s || "").replace(/\s+/g, " ").trim().toLowerCase();
 
+export const CREW_DEFAULTS = { headcount: 3, hours: 8 };
+
 export function companyFor(companies, name) {
   const key = norm(name);
   if (!key) return null;
@@ -11,28 +13,47 @@ export function companyFor(companies, name) {
 
 const sameList = (a, b) => Array.isArray(a) && Array.isArray(b)
   && a.length === b.length && a.every((x, i) => String(x || "") === String(b[i] || ""));
+const hasNames = (a) => Array.isArray(a) && a.some((x) => String(x || "").trim());
 
-// What to fill when a company is picked or typed. `current` holds the
-// form's current names and the names it last filled (`filled`). Names the
-// supervisor typed himself are never replaced; names we filled earlier are
-// replaced when he switches company.
+// What to change when the company box changes. `current` is the form now:
+// {names, headcount, hours, trade, auto}, where `auto` remembers what this
+// helper filled last time ({company, names, headcount, hours, trade}).
+// A field is only replaced while it is still empty, at its default, or
+// exactly what we filled before; anything the supervisor typed or changed
+// himself is kept. Returns null when nothing should change.
 export function crewFill(companies, name, current = {}) {
+  const key = norm(name);
+  const auto = current.auto || {};
+  if (auto.company !== undefined && auto.company === key) return null;
   const c = companyFor(companies, name);
-  const names = current.names || [];
-  const typed = names.some((x) => String(x || "").trim()) && !sameList(names, current.filled);
-  if (typed) return null;
-  const last = c && c.last_crew;
-  if (!last || !(last.worker_names || []).length) {
-    // Switching away from a company we filled: clear our names again.
-    return current.filled && current.filled.length ? { names: [], filled: [], trade: c?.trade || null } : (c ? { trade: c.trade || null } : null);
-  }
-  const list = [...last.worker_names];
-  return {
-    names: list,
-    filled: list,
-    headcount: Math.max(Number(last.headcount) || 0, list.length) || list.length,
-    hours: Number(last.hours_per_person) || null,
-    trade: last.trade || c.trade || null,
-    fromDate: last.report_date || "",
+  const last = c && c.last_crew && (c.last_crew.worker_names || []).length ? c.last_crew : null;
+  const target = last
+    ? {
+      names: [...last.worker_names],
+      headcount: Math.max(Number(last.headcount) || 0, last.worker_names.length) || last.worker_names.length,
+      hours: Number(last.hours_per_person) || CREW_DEFAULTS.hours,
+      trade: last.trade || c.trade || "",
+    }
+    : { names: [], headcount: CREW_DEFAULTS.headcount, hours: CREW_DEFAULTS.hours, trade: (c && c.trade) || "" };
+
+  const free = {
+    names: !hasNames(current.names) || sameList(current.names, auto.names),
+    headcount: current.headcount === undefined || Number(current.headcount) === Number(auto.headcount ?? CREW_DEFAULTS.headcount),
+    hours: current.hours === undefined || Number(current.hours) === Number(auto.hours ?? CREW_DEFAULTS.hours),
+    trade: !String(current.trade || "").trim() || current.trade === auto.trade,
   };
+  const out = { auto: { company: key }, fromDate: last ? last.report_date || "" : "" };
+  for (const f of ["names", "headcount", "hours", "trade"]) {
+    if (free[f]) {
+      out[f] = target[f];
+      out.auto[f] = target[f];
+    } else if (f !== "names") {
+      // Kept the supervisor's own value: don't treat it as ours later.
+      out.auto[f] = undefined;
+    }
+  }
+  if (!free.names) out.auto.names = undefined;
+  // Show the "filled from last crew" note only when names came from it.
+  out.filledNames = free.names && last ? target.names : [];
+  return out;
 }

@@ -1,20 +1,28 @@
-// Companies for the Add crew pickers (subcontractors linked to the project,
-// or the whole company list when none are linked, plus companies already
-// logged on this project's crews), each with its last named crew here so
-// the supervisor doesn't retype the same names every day.
+// Companies for the Add crew pickers (the company's subcontractors, the ones
+// linked to this project first, plus companies already logged on this
+// project's crews), each with its last named crew here so the supervisor
+// doesn't retype the same names every day.
 import api from "./api";
 
-const cache = new Map(); // projectId -> Promise<companies[]>
+const cache = new Map(); // projectId -> companies[] (last good list)
 
-export function loadCrewCompanies(projectId, { fresh = false } = {}) {
-  if (!projectId) return Promise.resolve([]);
-  if (fresh || !cache.has(projectId)) {
-    const p = api.get(`/projects/${projectId}/crew-companies`)
-      .then((r) => (Array.isArray(r.data?.companies) ? r.data.companies : []))
-      .catch(() => { cache.delete(projectId); return []; });
-    cache.set(projectId, p);
+// Resolves to the list, or null when it could not be loaded (callers keep
+// whatever list they already have).
+export async function loadCrewCompanies(projectId, { fresh = false } = {}) {
+  if (!projectId) return null;
+  if (!fresh && cache.has(projectId)) return cache.get(projectId);
+  try {
+    const r = await api.get(`/projects/${projectId}/crew-companies`);
+    const list = Array.isArray(r.data?.companies) ? r.data.companies : null;
+    if (list) cache.set(projectId, list);
+    return list;
+  } catch {
+    return cache.get(projectId) || null;
   }
-  return cache.get(projectId);
 }
 
-export { companyFor, crewFill } from "./crewFill";
+export function cachedCrewCompanies(projectId) {
+  return cache.get(projectId) || null;
+}
+
+export { companyFor, crewFill, CREW_DEFAULTS } from "./crewFill";

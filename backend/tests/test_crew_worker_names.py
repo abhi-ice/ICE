@@ -216,10 +216,12 @@ def test_crew_companies_lists_subs_and_last_names():
         assert by["metro framing"]["last_crew"]["worker_names"] == ["Jose Diaz", "Ana Ruiz", "Lee Park"]
         assert by["metro framing"]["last_crew"]["report_date"] == "2026-11-17"
         assert by["own crew"]["linked"] is False and by["own crew"]["last_crew"]["headcount"] == 2
-        assert res["companies"][-1]["name"] == "Own Crew"   # linked subs first
-        # Linking one subcontractor to the project narrows the list to it.
-        await db.projects.update_one({"id": pid}, {"$set": {"subcontractor_ids": ["s2"]}})
+        assert res["companies"][-1]["name"] == "Own Crew"   # subcontractors first
+        # Linking a subcontractor puts it first; the others stay on the list
+        # (a sub added later on the Subcontractors page still shows).
+        await db.projects.update_one({"id": pid}, {"$set": {"subcontractor_ids": ["s1"]}})
         res = await drr.crew_companies(pid, ctx)
-        linked = [c["name"] for c in res["companies"] if c["linked"]]
-        assert linked == ["Acme Electric"]
+        names = [c["name"] for c in res["companies"]]
+        assert names[0] == "Metro Framing" and res["companies"][0]["linked"] is True
+        assert "Acme Electric" in names and res["linked_count"] == 1
     _run(body)

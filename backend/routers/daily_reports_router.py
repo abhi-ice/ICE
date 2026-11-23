@@ -3227,30 +3227,27 @@ async def daily_report_context(daily_report_id: str, ctx: dict = Depends(require
 # ============================================================
 @router.get("/projects/{project_id}/crew-companies")
 async def crew_companies(project_id: str, ctx: dict = Depends(require_tenant)):
-    """Companies to pick from when adding a crew: the subcontractors linked
-    to this project (or, when none are linked, the company's whole
-    subcontractor list), plus any company already logged on this project's
-    crews. Each comes with its most recent named crew on this project."""
+    """Companies to pick from when adding a crew: the company's whole
+    subcontractor list (the ones linked to this project first), plus any
+    company already logged on this project's crews. Each comes with its most
+    recent named crew on this project (last year of reports)."""
     await check_project_access(ctx, project_id, write=False)
     db = get_db()
     project = await db.projects.find_one(
         tenant_filter(ctx["tenant_id"], {"id": project_id}), {"_id": 0, "id": 1, "subcontractor_ids": 1})
     if not project:
         raise HTTPException(404, "Project not found")
-    linked = [i for i in (project.get("subcontractor_ids") or []) if i]
-    sub_q = {"id": {"$in": linked}} if linked else {}
+    linked = {i for i in (project.get("subcontractor_ids") or []) if i}
+    # Every subcontractor on the company list is offered (a sub added on the
+    # Subcontractors page shows up even if it isn't ticked on the project);
+    # the ones linked to this project come first.
     subs = await db.subcontractors.find(
-        tenant_filter(ctx["tenant_id"], sub_q), {"_id": 0, "name": 1, "trades": 1, "default_trade": 1},
-    ).sort("name", 1).to_list(500)
-    if linked and not subs:
-        # Linked ids that no longer exist: fall back to the whole list.
-        subs = await db.subcontractors.find(
-            tenant_filter(ctx["tenant_id"]), {"_id": 0, "name": 1, "trades": 1, "default_trade": 1},
-        ).sort("name", 1).to_list(500)
+        tenant_filter(ctx["tenant_id"]), {"_id": 0, "id": 1, "name": 1, "trades": 1, "default_trade": 1},
+    ).sort("name", 1).to_list(1000)
     reports = await db.daily_reports.find(
         tenant_filter(ctx["tenant_id"], {"project_id": project_id}),
         {"_id": 0, "id": 1, "report_date": 1},
-    ).sort("report_date", -1).to_list(5000)
+    ).sort("report_date", -1).to_list(400)   # about the last year of reports
     date_by_report = {r["id"]: str(r.get("report_date") or "")[:10] for r in reports}
     crews = await db.daily_presence.find(
         tenant_filter(ctx["tenant_id"], {"daily_report_id": {"$in": list(date_by_report)}}),
@@ -3265,7 +3262,7 @@ async def crew_companies(project_id: str, ctx: dict = Depends(require_tenant)):
     def _entry(name: str) -> dict:
         key = " ".join(name.split()).lower()
         if key not in out:
-            out[key] = {"name": " ".join(name.split()), "trade": "", "linked": False, "last_crew": None}
+            out[key] = {"name": " ".join(name.split()), "trade": "", "linked": False, "subcontractor": False, "last_crew": None}
             order.append(key)
         return out[key]
 
@@ -3274,7 +3271,8 @@ async def crew_companies(project_id: str, ctx: dict = Depends(require_tenant)):
         if not name:
             continue
         e = _entry(name)
-        e["linked"] = True
+        e["subcontractor"] = True
+        e["linked"] = sub.get("id") in linked
         e["trade"] = sub.get("default_trade") or next(iter(sub.get("trades") or []), "") or ""
     for c in crews:
         name = (c.get("company_name") or c.get("sub_name") or "").strip()
@@ -3294,8 +3292,8 @@ async def crew_companies(project_id: str, ctx: dict = Depends(require_tenant)):
             }
     items = [out[k] for k in order]
     # Linked subcontractors first (alphabetical), then other companies seen on crews.
-    items.sort(key=lambda e: (not e["linked"], e["name"].lower()))
-    return {"companies": items, "linked_count": len(linked)}
+    items.sort(key=lambda e: (not e["linked"], not e["subcontractor"], e["name"].lower()))
+    return {"companies": items, "linked_count": sum(1 for e in items if e["linked"])}
 
 
 # At most two sign-in workbooks are built at once, so a burst of large
