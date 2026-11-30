@@ -272,6 +272,30 @@ def test_old_rows_with_lost_time_precision(monkeypatch):
     assert res["status"] == "ok_with_notes"
 
 
+def test_new_row_edited_to_hold_a_date_is_still_caught(monkeypatch):
+    # The "could not re-check" allowance is only for rows recorded before
+    # before/after were stored as text. Editing a newer row and slipping a
+    # date/time value into it must not hide the edit.
+    tid = _tid()
+
+    async def body(db):
+        old = _legacy_row(tid, 0, "", "2026-10-01T12:00:00.000000+00:00",
+                          after={"at": datetime(2026, 10, 1, 12, 0, 0, 123456, tzinfo=timezone.utc)},
+                          stored_after={"at": datetime(2026, 10, 1, 12, 0, 0, 123456, tzinfo=timezone.utc)})
+        await db.audit_log.insert_one(dict(old))
+        rows = [await _write(tid, i) for i in range(3)]
+        await db.audit_log.update_one(
+            {"id": rows[1]["id"]},
+            {"$set": {"after_data": {"n": 999, "at": datetime(2026, 11, 30, 12, 0, 0)}}})
+        return rows, await _audit().verify_chain(tid)
+
+    rows, res = _run(body, monkeypatch)
+    assert res["valid"] is False, res
+    assert res["broken_at"] == rows[1]["id"] and res["broken_reason"] == "content_changed"
+    # The older row still gets its allowance.
+    assert res["unverifiable_entries"] == 1
+
+
 def test_new_rows_store_dates_as_text(monkeypatch):
     tid = _tid()
 

@@ -37,6 +37,11 @@ HEADS_COLLECTION = "audit_chain_heads"
 # come from other processes and settle in a few tries.
 _MAX_ATTEMPTS = 25
 
+# Field on the chain head: created_at of the first entry whose before/after
+# were stored as plain text. Older entries may hold date/time values the
+# database stored with less precision than their hash was built from.
+TEXT_DATA_SINCE = "text_data_since"
+
 # Per-tenant lock for writers inside this process (keeps conflicts rare),
 # keyed by (event loop id, tenant_id).
 _local_locks: dict = {}
@@ -125,7 +130,12 @@ async def _append_chained(db, entry: dict) -> Optional[dict]:
         moved = await heads.find_one_and_update(
             {"_id": tenant_id, "seq": seq, "last_hash": prev_hash},
             {"$set": {"last_hash": new_hash, "last_created_at": created_at,
-                      "seq": seq + 1}},
+                      "seq": seq + 1},
+             # When this company's log started storing before/after as
+             # plain text (see _make_storable). Rows recorded from then on
+             # can always be re-checked exactly, so verify_chain gives them
+             # no "lost date precision" allowance. $min keeps the first one.
+             "$min": {TEXT_DATA_SINCE: created_at}},
         )
         if moved is None:
             # Someone else appended first; wait a moment and try again.
@@ -312,11 +322,18 @@ def _as_utc(obj):
     return obj
 
 
-def _row_hash_matches(entry: dict) -> Optional[bool]:
+def _row_hash_matches(entry: dict, text_data_since: Optional[str] = None) -> Optional[bool]:
     """True when the row matches its own hash, False when it does not.
     None when it cannot be told: the row holds date/time values that the
     database stored with less precision than the hash was built from (only
-    rows written before before/after were stored as plain text)."""
+    rows written before before/after were stored as plain text).
+
+    `text_data_since` is when this company's log started storing
+    before/after as plain text. A row recorded at or after that time cannot
+    hold a stored date/time value, so one found there was put in later and
+    the row is reported as changed (otherwise adding a date/time value to
+    an edited row would hide the edit). created_at is part of the hash, so
+    it cannot be moved back without breaking the row."""
     def recompute(after, before):
         return _hash_entry(entry.get("prev_hash") or "", after, before,
                            entry.get("op") or "", entry.get("table_name") or "",
@@ -326,6 +343,8 @@ def _row_hash_matches(entry: dict) -> Optional[bool]:
         if recompute(after, before) == entry.get("hash"):
             return True
         if not (_has_datetime(after) or _has_datetime(before)):
+            return False
+        if text_data_since and str(entry.get("created_at") or "") >= text_data_since:
             return False
         if recompute(_as_utc(after), _as_utc(before)) == entry.get("hash"):
             return True
@@ -386,6 +405,11 @@ async def verify_chain(tenant_id: str, limit: int = VERIFY_LIMIT, db=None) -> di
     if db is None:
         db = get_db()
     limit = max(1, int(limit or VERIFY_LIMIT))
+    try:
+        head = await db[HEADS_COLLECTION].find_one({"_id": tenant_id}, {TEXT_DATA_SINCE: 1})
+    except Exception:
+        head = None
+    text_data_since = (head or {}).get(TEXT_DATA_SINCE)
     cursor = db.audit_log.find({"tenant_id": tenant_id}, {"_id": 0}).sort(
         [("created_at", 1), ("seq", 1)]).limit(limit + 1)
     seen: set = set()          # hashes of rows already checked
@@ -410,7 +434,7 @@ async def verify_chain(tenant_id: str, limit: int = VERIFY_LIMIT, db=None) -> di
         prev = entry.get("prev_hash") or ""
         has_seq = entry.get("seq") is not None
 
-        match = _row_hash_matches(entry)
+        match = _row_hash_matches(entry, text_data_since)
         reason = None
         if match is False:
             reason = BROKEN_CONTENT_CHANGED
