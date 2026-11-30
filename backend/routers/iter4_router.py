@@ -462,6 +462,11 @@ async def list_submittals(project_id: str, ctx: dict = Depends(require_tenant)):
     docs = await db.submittals.find(
         tenant_filter(ctx["tenant_id"], {"project_id": project_id}), {"_id": 0},
     ).sort("submittal_number", 1).to_list(2000)
+    # An approved, rejected, closed or superseded submittal is never shown
+    # as urgent, even if its stored flag predates that rule (2026-11-30).
+    from services.submittal_sla import is_urgent
+    for d in docs:
+        d["urgency_flag"] = is_urgent(d)
     return [Submittal(**d) for d in docs]
 
 

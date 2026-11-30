@@ -343,14 +343,33 @@ async def compute_must_approve_by(
     return target.isoformat()
 
 
+# Submittal statuses with no review left to wait for: never "urgent"
+# (2026-11-30). Same set the open-submittal summary below leaves out.
+URGENCY_DONE_STATUSES = frozenset({"approved", "approved_as_noted", "rejected", "closed"})
+
+
+def is_urgent(sub: dict) -> bool:
+    """The urgency flag to show for a stored submittal row: the stored flag,
+    except never for a finished (approved, rejected, closed) or superseded
+    submittal. Rows saved before 2026-11-30 can carry a stale flag."""
+    if (sub.get("status") in URGENCY_DONE_STATUSES
+            or sub.get("superseded_by")):
+        return False
+    return bool(sub.get("urgency_flag"))
+
+
 def compute_urgency_flag(
     *, due_date_iso: Optional[str],
     must_approve_by_iso: Optional[str],
     aging_days: Optional[int] = None,
+    status: Optional[str] = None,
 ) -> bool:
     """True when the current SLA pace would miss must_approve_by:
     due_date > must_approve_by. Returns False when either side is
-    missing (we can't predict)."""
+    missing (we can't predict), and for a submittal that is already
+    approved, rejected or closed (nothing left to approve)."""
+    if status in URGENCY_DONE_STATUSES:
+        return False
     if not due_date_iso or not must_approve_by_iso:
         return False
     try:
@@ -509,9 +528,10 @@ async def recompute_aging_for_submittal(
         uses_calendar_days=uses_calendar,
     )
     updates["must_approve_by"] = mab
-    updates["urgency_flag"] = compute_urgency_flag(
+    updates["urgency_flag"] = (not superseded) and compute_urgency_flag(
         due_date_iso=new_due or sub.get("a_e_review_due_at"),
         must_approve_by_iso=mab,
+        status=sub.get("status"),
     )
 
     await db.submittals.update_one(

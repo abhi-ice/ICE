@@ -24,6 +24,8 @@ from services.edit_permissions import ensure_can_change_linked_report
 from audit import write_audit
 from services.project_scope import require_project
 from services.project_access import check_record_access
+from services.user_names import user_name_map
+from services.record_roles import ensure_change_order_writer, ensure_field_issue_writer
 
 router = APIRouter(tags=["procurement-docs"])
 
@@ -590,6 +592,8 @@ async def update_rfi(rfi_id: str, payload: RfiUpdate, ctx: dict = Depends(requir
 @router.post("/change-orders", response_model=ChangeOrder)
 async def create_co(payload: ChangeOrderCreate, ctx: dict = Depends(require_tenant)):
     db = get_db()
+    # Only an admin or a project manager may log a change order.
+    ensure_change_order_writer(ctx)
     await require_project(ctx, payload.project_id)
     await _check_linked_records(ctx, [("rfi", payload.originating_rfi_id)])
     co_number = await _next_number(db, ctx["tenant_id"], payload.project_id, "change_orders", "CO")
@@ -607,8 +611,11 @@ async def create_co(payload: ChangeOrderCreate, ctx: dict = Depends(require_tena
 @router.get("/projects/{project_id}/change-orders", response_model=list[ChangeOrder])
 async def list_co(project_id: str, ctx: dict = Depends(require_tenant)):
     db = get_db()
+    # Deleted change orders are only marked "deleted" (the generic delete
+    # keeps the row for the audit trail); leave them out of the list.
     docs = await db.change_orders.find(
-        tenant_filter(ctx["tenant_id"], {"project_id": project_id}), {"_id": 0},
+        tenant_filter(ctx["tenant_id"], {"project_id": project_id,
+                                         "status": {"$ne": "deleted"}}), {"_id": 0},
     ).sort("co_number", -1).to_list(500)
     return [ChangeOrder(**d) for d in docs]
 
@@ -617,6 +624,9 @@ async def list_co(project_id: str, ctx: dict = Depends(require_tenant)):
 @router.post("/work-items", response_model=WorkItem)
 async def create_work_item(payload: WorkItemCreate, ctx: dict = Depends(require_tenant)):
     db = get_db()
+    # Read-only roles (viewer, submittal technician, scheduling engineer)
+    # may not log field issues.
+    ensure_field_issue_writer(ctx)
     await require_project(ctx, payload.project_id)
     now_iso = utc_now().isoformat()
     doc = payload.model_dump(mode="json")
@@ -652,15 +662,30 @@ async def create_work_item(payload: WorkItemCreate, ctx: dict = Depends(require_
 async def list_work_items(project_id: str, status_filter: Optional[str] = None, ctx: dict = Depends(require_tenant)):
     db = get_db()
     f = tenant_filter(ctx["tenant_id"], {"project_id": project_id})
-    if status_filter:
-        f["status"] = status_filter
+    # Deleted field issues are only marked "deleted" (the generic delete keeps
+    # the row for the audit trail). They are never listed: "deleted" is not a
+    # field issue status the page knows, and one such row used to make the
+    # whole list fail with a server error.
+    if status_filter == "deleted":
+        return []
+    f["status"] = status_filter if status_filter else {"$ne": "deleted"}
     docs = await db.work_items.find(f, {"_id": 0}).sort("opened_at", -1).to_list(500)
-    return [WorkItem(**d) for d in docs]
+    # Show people's names, not user id numbers, for the owner and opener.
+    names = await user_name_map(db, ctx["tenant_id"], [
+        uid for d in docs for uid in (d.get("owned_by"), d.get("opened_by"))])
+    out = []
+    for d in docs:
+        d["owned_by_name"] = names.get(d.get("owned_by")) if d.get("owned_by") else None
+        d["opened_by_name"] = names.get(d.get("opened_by")) if d.get("opened_by") else None
+        out.append(WorkItem(**d))
+    return out
 
 
 @router.post("/work-item-links", response_model=WorkItemLink)
 async def create_work_item_link(payload: WorkItemLinkCreate, ctx: dict = Depends(require_tenant)):
     db = get_db()
+    # Linking records to a field issue changes the field issue.
+    ensure_field_issue_writer(ctx)
     wi = await db.work_items.find_one(tenant_filter(ctx["tenant_id"], {"id": payload.work_item_id}), {"_id": 0})
     if not wi:
         raise HTTPException(404, "Work item not found")

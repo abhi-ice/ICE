@@ -3152,7 +3152,7 @@ async def daily_report_context(daily_report_id: str, ctx: dict = Depends(require
     qc = await db.qc_issues.find(tenant_filter(ctx["tenant_id"], {"daily_report_id": daily_report_id, **not_deleted}), {"_id": 0}).sort("reported_at", -1).to_list(200)
     rfis = await db.rfis.find(tenant_filter(ctx["tenant_id"], {"daily_report_id": daily_report_id, **not_deleted}), {"_id": 0}).sort("date_initiated", -1).to_list(100)
     deliveries = await db.deliveries.find(
-        tenant_filter(ctx["tenant_id"], {"project_id": project_id, "delivery_date": dr["report_date"]}), {"_id": 0},
+        tenant_filter(ctx["tenant_id"], {"project_id": project_id, "delivery_date": dr["report_date"], "status": {"$ne": "deleted"}}), {"_id": 0},
     ).sort("delivery_date", -1).to_list(100)
 
     # The Audit trail panel only shows time, op, table and who -- it never

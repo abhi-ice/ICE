@@ -184,13 +184,16 @@ def test_url_routes_enforced(db, enforced):
 def test_body_project_enforced(db, enforced):
     c = _app()
     h = _h("super1")
-    r = c.post("/api/change-orders", headers=h, json=_co(P2))
+    # Change orders are written by an admin or project manager only
+    # (services/record_roles.py, 2026-11-30), so they use the pm here.
+    hpm = _h("pm1")
+    r = c.post("/api/change-orders", headers=hpm, json=_co(P2))
     assert r.status_code == 403 and r.json()["detail"] == NOT_ASSIGNED
-    assert c.post("/api/change-orders", headers=h, json=_co(P1)).status_code == 200
+    assert c.post("/api/change-orders", headers=hpm, json=_co(P1)).status_code == 200
     # an unknown project is still 404 (unchanged)
-    assert c.post("/api/change-orders", headers=h, json=_co("nope")).status_code == 404
+    assert c.post("/api/change-orders", headers=hpm, json=_co("nope")).status_code == 404
     # the record a body points at must be on an assigned project too
-    r = c.post("/api/change-orders", headers=h, json=_co(P1, originating_rfi_id="rfi2"))
+    r = c.post("/api/change-orders", headers=hpm, json=_co(P1, originating_rfi_id="rfi2"))
     assert r.status_code == 403
     ev = {"date": "2026-11-02", "description": "x"}
     for url, body in [
@@ -274,8 +277,10 @@ def test_submittal_create_checks_project(db, enforced):
 def test_switch_off_allows_and_records(db):
     c = _app()
     h = _h("super1")
-    assert c.post("/api/change-orders", headers=h, json=_co(P2)).status_code == 200
-    rows = _watch(db, "super1", P2)
+    # Change orders: admin or project manager only (2026-11-30).
+    hpm = _h("pm1")
+    assert c.post("/api/change-orders", headers=hpm, json=_co(P2)).status_code == 200
+    rows = _watch(db, "pm1", P2)
     assert rows and rows[0]["method"] == "POST" and rows[0]["count"] >= 1
     assert not rows[0].get("blocked_count")
     assert c.post("/api/drawing-markups", headers=h, json={
@@ -286,8 +291,8 @@ def test_switch_off_allows_and_records(db):
     assert "/api/drawing-markups" in routes
     assert "/api/drawing-markups/{markup_id}" in routes
     # an assigned project is never recorded
-    assert c.post("/api/change-orders", headers=h, json=_co(P1)).status_code == 200
-    assert _watch(db, "super1", P1) == []
+    assert c.post("/api/change-orders", headers=hpm, json=_co(P1)).status_code == 200
+    assert _watch(db, "pm1", P1) == []
 
 
 # ------------------------------------------------------------ admins

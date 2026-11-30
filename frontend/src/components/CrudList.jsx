@@ -9,6 +9,8 @@ import { Button } from "./ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from "./ui/dialog";
 import { toast } from "./ui/sonner";
 import { confirmAction } from "../lib/confirmAction";
+import { singularTitle, inSentence } from "../lib/listLabels";
+import { firstMissingRequired } from "../lib/requiredFields";
 
 /**
  * Props:
@@ -23,6 +25,9 @@ import { confirmAction } from "../lib/confirmAction";
  *   testidPrefix     for data-testid hooks
  *   refreshKey       changes → triggers reload
  *   help             short paragraph below the page header
+ *   singular         optional singular name for "Add ...", "Edit ..." and
+ *                    "Delete ...?" (default: worked out from the title, so
+ *                    "Deliveries" gives "Delivery", not "Deliverie")
  *
  *   editReasonConfig Bug #54 (2026-05-13) -- optional. When present AND
  *                    in edit mode AND the row's parent DR is locked,
@@ -43,6 +48,7 @@ export default function CrudList({
   title, subtitle, listEndpoint, createEndpoint, patchEndpoint, deleteEndpoint,
   columns, formFields, buildPayload, testidPrefix = "crud", help, extraActions,
   emptyHint,
+  singular,
   // Bucket D Fix G -- when set, the "+ Add" button is replaced with
   // this custom node (gallery pages route to today's DR instead of
   // opening an inline modal).
@@ -50,6 +56,8 @@ export default function CrudList({
   // Bug #54 (2026-05-13) -- edit_reason capture for field edits.
   editReasonConfig = null,
 }) {
+  // "Deliveries" -> "Delivery" (cutting the last "s" gave "Deliverie").
+  const singularName = singular || singularTitle(title);
   const [rows, setRows] = useState([]);
   const [loading, setLoading] = useState(false);
   const [open, setOpen] = useState(false);
@@ -151,6 +159,16 @@ export default function CrudList({
   const [deletingIds, setDeletingIds] = useState(new Set());
   const submit = async () => {
     if (saving) return;
+    // 2026-11-30: on a new record, name the empty required box in plain
+    // words instead of letting the server answer "String should have at
+    // least 1 character" (for example a change order with no description).
+    if (!editing) {
+      const missing = firstMissingRequired(formFields, form);
+      if (missing) {
+        toast.error(`Please fill in ${missing.label}.`);
+        return;
+      }
+    }
     // Bug #54 -- client-side gate before payload assembly. Backend
     // would 422 anyway but the textarea + counter give clearer UX.
     if (needsEditReasonCrud && !editReasonValidCrud) {
@@ -224,13 +242,13 @@ export default function CrudList({
     // resource pages (crews, equipment, rfis, deliveries, work-items,
     // change-orders, etc.) — each gets the generic "Delete X?" wording
     // driven by the page title prop.
-    const singular = title.toLowerCase().replace(/s$/, "");
+    const one = inSentence(singularName);
     const ok = await confirmAction({
-      title: `Delete ${singular}?`,
+      title: `Delete ${one}?`,
       message: row.name || row.description || row.label
         ? `"${row.name || row.description || row.label}" will be removed.`
         : undefined,
-      confirmText: `Delete ${singular}`,
+      confirmText: `Delete ${one}`,
       icon: "trash",
     });
     if (!ok) return;
@@ -268,7 +286,7 @@ export default function CrudList({
           {extraActions}
           {customAddButton ? customAddButton : createEndpoint && (
             <Button data-testid={`${testidPrefix}-add`} onClick={startCreate} className="bg-blue-600 hover:bg-blue-700 gap-1 max-md:min-h-[44px]">
-              Add {title.toLowerCase().replace(/s$/, "")}
+              Add {inSentence(singularName)}
             </Button>
           )}
         </div>
@@ -329,7 +347,7 @@ export default function CrudList({
 
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent className="max-w-lg">
-          <DialogHeader><DialogTitle>{editing ? `Edit ${title.replace(/s$/, "")}` : `New ${title.replace(/s$/, "")}`}</DialogTitle></DialogHeader>
+          <DialogHeader><DialogTitle>{editing ? `Edit ${inSentence(singularName)}` : `New ${inSentence(singularName)}`}</DialogTitle></DialogHeader>
           <div className="space-y-3">
             {formFields.map((f) => (
               <FormField key={f.key} f={f} value={form[f.key]} onChange={(v) => setForm({ ...form, [f.key]: v })} testidPrefix={testidPrefix} />

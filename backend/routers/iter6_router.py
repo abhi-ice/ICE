@@ -126,7 +126,7 @@ async def export_daily_report_pdf(
         tenant_filter(ctx["tenant_id"], {"daily_report_id": daily_report_id, **not_deleted}), {"_id": 0},
     ).sort("date_initiated", -1).to_list(100)
     deliveries = await db.deliveries.find(
-        tenant_filter(ctx["tenant_id"], {"project_id": project_id, "delivery_date": dr["report_date"]}), {"_id": 0},
+        tenant_filter(ctx["tenant_id"], {"project_id": project_id, "delivery_date": dr["report_date"], "status": {"$ne": "deleted"}}), {"_id": 0},
     ).to_list(100)
     # Item 4 (2026-05-06) — pull storage_path + thumbnail_path so the
     # PDF can embed the actual image (downscaled to ~150px) rather than
@@ -807,7 +807,7 @@ async def aging_detail(ctx: dict = Depends(require_tenant)):
 
     wi_cut = (now - timedelta(days=7)).isoformat()
     work_items = await db.work_items.find(
-        {**f, "status": {"$nin": ["closed", "resolved"]}, "opened_at": {"$lte": wi_cut}},
+        {**f, "status": {"$nin": ["closed", "resolved", "deleted"]}, "opened_at": {"$lte": wi_cut}},
         {"_id": 0, "id": 1, "title": 1, "priority": 1, "opened_at": 1, "status": 1, "project_id": 1},
     ).sort("opened_at", 1).limit(100).to_list(100)
 

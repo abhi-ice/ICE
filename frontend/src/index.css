@@ -671,6 +671,21 @@ html[data-theme="dark"] .page-shell::before { display: none; }
         gap: 2px;
     }
     .crud-list-table-wrap .dense-table td[data-label=""] button { height: 34px; width: 34px; }
+    /* 2026-11-30: the edit + delete buttons are 44px tap targets (about 92px
+       wide together), wider than the 48px right gutter above, so the pencil
+       sat on top of the text under the headline (the PO number on
+       Deliveries). Rows with actions drop the gutter and instead keep the
+       headline clear of the buttons and tall enough that the next line
+       starts below them; the meta lines below use the full card width. */
+    .crud-list-table-wrap .dense-table tr:has(td[data-label=""] button) { padding-right: 12px; }
+    .crud-list-table-wrap .dense-table tr:has(td[data-label=""] button) td.col-primary {
+        padding-right: 52px;
+        min-height: 44px;
+        align-items: flex-start;
+    }
+    .crud-list-table-wrap .dense-table tr:has(td[data-label=""] button + button) td.col-primary {
+        padding-right: 100px;
+    }
     /* empty-state / loading colspan text -> full-width centered */
     .crud-list-table-wrap .dense-table td[colspan] {
         flex-basis: 100%;

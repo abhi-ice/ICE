@@ -211,7 +211,7 @@ async def count_open_blockers(db, tenant_id: str, task_id: str) -> tuple[int, li
         wis = await db.work_items.find(
             tenant_filter(tenant_id, {
                 "id": {"$in": wi_ids},
-                "status": {"$nin": ["closed", "resolved"]},
+                "status": {"$nin": ["closed", "resolved", "deleted"]},
             }),
             {"_id": 0, "id": 1, "title": 1, "priority": 1},
         ).limit(20).to_list(20)
@@ -352,7 +352,7 @@ async def open_blockers_for_tasks(db, tenant_id: str, task_ids: list[str]) -> di
     if wi_ids:
         async for wi in db.work_items.find(
             tenant_filter(tenant_id, {"id": {"$in": wi_ids},
-                                      "status": {"$nin": ["closed", "resolved"]}}),
+                                      "status": {"$nin": ["closed", "resolved", "deleted"]}}),
             {"_id": 0, "id": 1, "title": 1, "priority": 1},
         ):
             open_wis[wi["id"]] = wi
