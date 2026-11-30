@@ -64,6 +64,70 @@ export function canDeleteCompanyListEntry(user) {
   return PRIVILEGED_ROLES.has(roleOf(user));
 }
 
+/** Create a project or change its settings: admin or project manager
+ *  (backend projects_router create_project / update_project use
+ *  can_manage_project_members). */
+export function canManageProjects(user) {
+  return PRIVILEGED_ROLES.has(roleOf(user));
+}
+
+/** Delete a project: admin only (backend delete_project). */
+export function canDeleteProject(user) {
+  return roleOf(user) === "admin";
+}
+
+/** Invite new people to the company (Team page): an admin with access to
+ *  every project (backend require_full_admin). */
+export function canInviteTeammates(user) {
+  return isFullAdmin(user);
+}
+
+/** The "before you switch it on" per-project access report: an admin with
+ *  access to every project (backend project_access_report). */
+export function canSeeAccessReport(user) {
+  return isFullAdmin(user);
+}
+
+/** May the user add, remove or change the members of one project? Mirrors
+ *  backend project_members_router._enforce_manage: an all-projects admin
+ *  always; an admin limited to specific projects when assigned to this one;
+ *  a project manager only when they are the project manager on this one.
+ *  `members` is the project's member list (rows with user_id and
+ *  role_on_project). */
+export function canManageMembersOf(user, members) {
+  const role = roleOf(user);
+  if (!PRIVILEGED_ROLES.has(role)) return false;
+  if (isFullAdmin(user)) return true;
+  const me = user?.id;
+  if (!me) return false;
+  const mine = (Array.isArray(members) ? members : []).filter((m) => m?.user_id === me);
+  if (role === "admin") return mine.length > 0;
+  return mine.some((m) => String(m?.role_on_project || "").toLowerCase() === "pm");
+}
+
+// Plain names for role codes, for anywhere a role is shown to people.
+export const ROLE_NAMES = {
+  admin: "Admin",
+  pm: "Project manager",
+  px: "Project executive",
+  super: "Superintendent",
+  foreman: "Foreman",
+  pe: "Professional engineer",
+  viewer: "Viewer",
+  submittal_tech: "Submittal technician",
+  scheduling_engineer: "Scheduling engineer",
+};
+
+/** The plain name for a role code ("submittal_tech" -> "Submittal
+ *  technician"). An unknown code is shown with its underscores as spaces. */
+export function roleName(role) {
+  const key = String(role || "").trim().toLowerCase();
+  if (!key) return "";
+  if (ROLE_NAMES[key]) return ROLE_NAMES[key];
+  const words = key.replace(/[_-]+/g, " ");
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
 // Pages only some roles can use. Anyone else gets the message instead of a
 // page that quietly shows nothing (or a red error), and the menu hides them.
 export const PAGE_RULES = {
@@ -100,5 +164,7 @@ export function useRolePermissions() {
     canWriteFieldRecords: canWriteFieldRecords(user),
     canDeleteFieldRecord: (row, reportAuthorId) => canDeleteFieldRecord(row, user, reportAuthorId),
     canDeleteCompanyListEntry: canDeleteCompanyListEntry(user),
+    canManageProjects: canManageProjects(user),
+    canDeleteProject: canDeleteProject(user),
   };
 }
