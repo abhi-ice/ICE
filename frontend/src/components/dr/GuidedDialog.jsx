@@ -15,7 +15,7 @@
 //   {title, sub, save, saving?, steps:[{q, gloss?, optional?, when?(a),
 //     fields:[{k,label,t,opts?,req?,ph?,def?,min?,stp?,mini?,tasks?}]}],
 //     onSave(answers) -> may return a Promise}
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import WorkerNamesInput, { cleanNames, missingNames } from "./WorkerNamesInput";
 import { formatDateDisplay, formatDateTimeDisplay } from "../../lib/dateUtil";
 
@@ -105,6 +105,7 @@ function FieldInput({ fd, value, showDone, onSet, onToggleDone, solo, answers })
         if (isNaN(cur)) cur = fd.def !== undefined ? fd.def : 0;
         let nv = cur + d * (fd.stp || 1);
         if (fd.min !== undefined && nv < fd.min) nv = fd.min;
+        if (fd.max !== undefined && nv > fd.max) nv = fd.max;
         onSet(fd.k, Math.round(nv * 10) / 10);
       };
       return (
@@ -260,7 +261,12 @@ function FlowRunner({ flow, fromChooser, onClose, closeReq }) {
   const s = onSum ? null : vs[idx];
   const total = vs.length + 1;
 
+  // A field may also check its value (fd.check returns a plain message,
+  // e.g. "Enter at least 1 worker"); the message shows under the field and
+  // Next stays off until it is fixed.
+  const fieldProblem = (fd) => (fd.check && hasVal(answers[fd.k]) ? fd.check(answers[fd.k], answers) || "" : "");
   const fieldValid = (fd) => {
+    if (fieldProblem(fd)) return false;
     if (fd.t === "names") return !fd.req || missingNames(answers[fd.k], answers[fd.countKey]) === 0;
     return !fd.req || hasVal(answers[fd.k]);
   };
@@ -436,9 +442,18 @@ function FlowRunner({ flow, fromChooser, onClose, closeReq }) {
             {s.gloss && <div className="ggloss">{typeof s.gloss === "function" ? s.gloss(answers) : s.gloss}</div>}
             {s.fields.map((fd) => {
               const solo = s.fields.length === 1;
-              const input = (
+              const problem = fieldProblem(fd);
+              const field = (
                 <FieldInput key={fd.k} fd={fd} value={answers[fd.k]} solo={solo} answers={answers}
                   showDone={showDone} onSet={set} onToggleDone={() => setShowDone((v) => !v)} />
+              );
+              // Same element tree with or without the message, so the input
+              // keeps focus while the message comes and goes.
+              const input = (
+                <Fragment key={fd.k}>
+                  {field}
+                  {problem && <div className="hint gerr" role="alert" data-testid={`gf-${fd.k}-problem`}>{problem}</div>}
+                </Fragment>
               );
               if (solo) return input;
               return (

@@ -23,6 +23,16 @@ export function missingNames(names, count) {
   return cleanNames(names, count).filter((x) => !x).length + over;
 }
 
+// For the review reminder: each card (planned activity or unplanned work)
+// whose crews still have blank names, with how many. `crewOf` reads a
+// card's crews (default: card.crew).
+export function namesMissingByCard(cards, crewOf = (c) => c.crew) {
+  return (cards || [])
+    .map((mm) => ({ mm, n: (crewOf(mm) || []).reduce(
+      (t, p) => t + missingNames(p.worker_names || [], Number(p.headcount) || 0), 0) }))
+    .filter((g) => g.n > 0);
+}
+
 // Starting worker count for an edit screen: never below the names saved,
 // so opening the editor never drops a name the supervisor typed.
 export function editStartCount(crew) {

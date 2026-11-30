@@ -16,6 +16,7 @@ import ActivityPickerDialog from "./ActivityPickerDialog";
 import { previewDelayThenConfirm } from "../../lib/delayPreview";
 import CarriedDelaysCard from "./CarriedDelaysCard";
 import { toast } from "../ui/sonner";
+import { deleteWithUndo } from "../../lib/deleteWithUndo";
 import { getUser } from "../../lib/auth";
 import { localTodayISO, formatDateDisplay, whenOnReportDay } from "../../lib/dateUtil";
 import { queuePhoto } from "../../lib/drPhotoQueue";
@@ -30,11 +31,11 @@ import { sectionLabel } from "../../lib/sectionLabel";
 import { isFieldCreatedCode } from "../../lib/fieldActivityCode";
 import { noWorkHeading } from "../../lib/noWorkDay";
 import { weatherProblem, hasWeather, weatherHint, weatherKind } from "../../lib/weather";
-import { cleanNames, missingNames, editStartCount } from "./WorkerNamesInput";
-import { loadCrewCompanies, crewFill } from "../../lib/crewCompanies";
+import { cleanNames, missingNames, editStartCount, namesMissingByCard } from "./WorkerNamesInput";
+import { loadCrewCompanies, crewFill, tradeOptions, canonicalTrade, crewSizeProblem } from "../../lib/crewCompanies";
 import { downloadCrewSignIn, SIGN_IN_LABELS } from "../../lib/crewSignIn";
 import {
-  clampToProgressLimits, progressLimitNote, isProgressOutOfRange, progressOutOfRangeMessage,
+  clampToProgressLimits, progressLimitNote, isProgressOutOfRange, progressOutOfRangeMessage, reportDay,
 } from "../../lib/progressLimits";
 
 /* ================= option lists — mockup labels, real enum values ================= */
@@ -240,6 +241,9 @@ export default function DrGuidedDesktop({
   const [notesOpen, setNotesOpen] = useState(false);
   const [notesDirty, setNotesDirty] = useState(false);
   const crewDelBusy = useRef(new Set());
+  // Crews removed but still inside the Undo window: hidden at once, deleted
+  // on the server only when the Undo toast runs out.
+  const [crewHidden, setCrewHidden] = useState(() => new Set());
   const [notesText, setNotesText] = useState(report?.notes || "");
   const [pinned, setPinned] = useState(() => new Set());
   // Photo AI reviews — same model + endpoints + UI as the mobile flow's
@@ -301,7 +305,8 @@ export default function DrGuidedDesktop({
     const build = (r) => {
     const sod = r.pct_complete_start_of_day ?? 0;
     const pct = pctDraft[r.id] !== undefined ? pctDraft[r.id] : (r.pct_complete_end_of_day ?? sod);
-    const crew = (presence || []).filter((p) => p.schedule_activity_id && p.schedule_activity_id === r.schedule_activity_id);
+    const crew = (presence || []).filter((p) => p.schedule_activity_id && p.schedule_activity_id === r.schedule_activity_id
+      && !crewHidden.has(p.id));
     const rowPhotos = (photos || []).filter((p) => p.daily_report_activity_id === r.id);
     const issues = listIssuesForTask(r.schedule_activity_id, issueBags);
     const gate = r.slider_gate;
@@ -326,7 +331,7 @@ export default function DrGuidedDesktop({
     // the Unplanned work section and stay out of the "N of M" count.
     return [cardRows.map(build), unplannedRows.map(build)];
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [cardRows, unplannedRows, presence, photos, delays, safetyEvents, qcIssues, rfis, deliveries, coordEvents, pctDraft, overrides, touched]);
+  }, [cardRows, unplannedRows, presence, photos, delays, safetyEvents, qcIssues, rfis, deliveries, coordEvents, pctDraft, overrides, touched, crewHidden]);
 
   const updatedCount = model.filter((m) => m.updated).length;
   const taskOpts = useMemo(() => activities
@@ -363,6 +368,46 @@ export default function DrGuidedDesktop({
     }
     if (ev.target.closest("button,input,textarea,select,a")) return;
     toggleAct(rowId);
+  };
+  // Remove a crew with an Undo toast: the chip goes away at once and the
+  // server delete runs after 5 seconds unless Undo is pressed.
+  const removeCrew = (m, c) => {
+    if (needReason()) return;
+    // One DELETE per chip: a double-click's second call would 404 and
+    // toast an error over a clean removal.
+    if (crewDelBusy.current.has(c.id)) return;
+    crewDelBusy.current.add(c.id);
+    const show = () => {
+      crewDelBusy.current.delete(c.id);
+      setCrewHidden((s) => { const n = new Set(s); n.delete(c.id); return n; });
+    };
+    setCrewHidden((s) => new Set(s).add(c.id));
+    deleteWithUndo({
+      label: `Crew removed: ${c.company_name || c.trade || "crew"}`,
+      onCommit: async () => {
+        await api.delete(`/daily-presence/${c.id}`);
+        touch(m.row.id);
+        await reload();
+        show();
+      },
+      // Undo, or the delete failed (the helper shows the error).
+      onRestore: show,
+    });
+  };
+
+  // "Go there" from the review dialog: close it, OPEN the card (not just
+  // highlight it) and bring it into view.
+  const goToCard = (rowId) => {
+    setDlg(null);
+    setOpenActId(rowId);
+    setTimeout(() => {
+      const el = document.getElementById(`drgx-act-${rowId}`);
+      if (el) {
+        el.scrollIntoView({ behavior: "smooth", block: "start" });
+        el.classList.add("hilite");
+        setTimeout(() => el.classList.remove("hilite"), 1800);
+      }
+    }, 60);
   };
 
   /* ---------- progress ---------- */
@@ -458,8 +503,7 @@ export default function DrGuidedDesktop({
         // current progress, so this save only records history.
         const keptFrom = res?.data?.task_progress_kept_from;
         if (keptFrom) {
-          const [, mm, dd] = String(keptFrom).split("-");
-          toast.info(`A later report (${mm}/${dd}) already set this activity's progress; this report records history only.`,
+          toast.info(`A later report (${reportDay(keptFrom)}) already set this activity's progress; this report records history only.`,
             { id: `kept-${m.row.id}` });
         }
         await reload(); // the [grid] effect dissolves the draft on confirm
@@ -544,15 +588,18 @@ export default function DrGuidedDesktop({
   const [crewCos, setCrewCos] = useState([]);
   const crewCosRef = useRef([]);
   crewCosRef.current = crewCos;
+  // The list is asked for the report's date, so a back-dated report gets
+  // each company's newest crew on or before that day.
+  const crewAsOfDay = report?.report_date ? String(report.report_date).slice(0, 10) : "";
   const refreshCrewCos = useCallback(() => {
     if (!project?.id) return;
-    loadCrewCompanies(project.id, { fresh: true }).then((c) => { if (c) setCrewCos(c); });
-  }, [project?.id]);
+    loadCrewCompanies(project.id, { fresh: true, asOf: crewAsOfDay }).then((c) => { if (c) setCrewCos(c); });
+  }, [project?.id, crewAsOfDay]);
   useEffect(() => {
     let off = false;
-    if (project?.id) loadCrewCompanies(project.id).then((c) => { if (!off && c) setCrewCos(c); });
+    if (project?.id) loadCrewCompanies(project.id, { asOf: crewAsOfDay }).then((c) => { if (!off && c) setCrewCos(c); });
     return () => { off = true; };
-  }, [project?.id]);
+  }, [project?.id, crewAsOfDay]);
 
   const FLOW_crew = (m) => {
     // Fresh list each time Add crew opens (crews added or edited elsewhere).
@@ -575,17 +622,20 @@ export default function DrGuidedDesktop({
             if ("names" in f) out.names = f.names;
             if ("headcount" in f) out.hc = f.headcount;
             if ("hours" in f) out.hr = f.hours;
-            if ("trade" in f) out.trade = f.trade || undefined;
+            if ("trade" in f) out.trade = canonicalTrade(f.trade, OPT.trade) || undefined;
             return out;
           } }] },
       { q: "Trade", gloss: "Which trade was this crew? Start typing to filter.",
         fields: [{ k: "trade", label: "Trade", t: "chips", req: 1,
           // A trade filled in from the company that isn't in the usual list
-          // is shown (and selected) as an extra chip.
-          opts: (a) => (a.trade && !OPT.trade.includes(a.trade) ? [a.trade, ...OPT.trade] : OPT.trade) }] },
+          // is shown (and selected) as an extra chip; one that is on the
+          // list just shows that chip selected.
+          opts: (a) => tradeOptions(a.trade, OPT.trade) }] },
       { q: "How big was the crew?", gloss: "Workers on this activity, and the hours each one worked.",
-        fields: [{ k: "hc", label: "Workers", t: "stepper", def: 3, min: 1, stp: 1, req: 1 },
-                 { k: "hr", label: "Hours each", t: "stepper", def: 8, min: 0.5, stp: 0.5, req: 1 }] },
+        fields: [{ k: "hc", label: "Workers", t: "stepper", def: 3, min: 1, stp: 1, req: 1,
+                   check: (v) => crewSizeProblem(v) },
+                 { k: "hr", label: "Hours each", t: "stepper", def: 8, min: 0.5, max: 24, stp: 0.5, req: 1,
+                   check: (v) => (crewSizeProblem(1, v)) }] },
       { q: "Worker names",
         gloss: (a) => ((a.__filled || []).length
           ? `Filled from this company's last crew${a.__from ? ` (${formatDateDisplay(a.__from)})` : ""}. Change any name that's different, or change the worker count.`
@@ -622,7 +672,8 @@ export default function DrGuidedDesktop({
     save: "Save names", saving: "Saving…",
     steps: [
       { q: "How many workers?", gloss: "Workers on this activity. Lowering it drops the last names.",
-        fields: [{ k: "hc", label: "Workers", t: "stepper", def: editStartCount(c), min: 1, stp: 1, req: 1 }] },
+        fields: [{ k: "hc", label: "Workers", t: "stepper", def: editStartCount(c), min: 1, stp: 1, req: 1,
+                   check: (v) => crewSizeProblem(v) }] },
       { q: "Worker names", gloss: "One name per worker, for the sign-in sheet and certified payroll.",
         fields: [{ k: "names", label: "Worker names", t: "names", countKey: "hc", req: 1, def: [...(c.worker_names || [])] }] },
     ],
@@ -1248,9 +1299,9 @@ export default function DrGuidedDesktop({
             </div>
           )}
           {(() => {
-            // Worker names lock at submit: remind (don't block) while they can still be added.
-            const gaps = model.map((mm) => ({ mm, n: (mm.crew || []).reduce(
-              (t, p) => t + missingNames(p.worker_names || [], Number(p.headcount) || 0), 0) })).filter((g) => g.n > 0);
+            // Worker names lock at submit: remind (don't block) while they can
+            // still be added. Crews on unplanned work count too.
+            const gaps = namesMissingByCard([...model, ...unplannedModel]);
             if (!gaps.length) return null;
             const total = gaps.reduce((t, g) => t + g.n, 0);
             return (
@@ -1260,13 +1311,8 @@ export default function DrGuidedDesktop({
                   <span key={g.mm.row.id}>
                     {i > 0 && " · "}
                     <b>{g.mm.row.activity_description}</b> ({g.n}){" "}
-                    <button className="sedit" onClick={() => {
-                      setDlg(null);
-                      setTimeout(() => {
-                        const el = document.getElementById(`drgx-act-${g.mm.row.id}`);
-                        if (el) { el.scrollIntoView({ behavior: "smooth", block: "center" }); el.classList.add("hilite"); setTimeout(() => el.classList.remove("hilite"), 1800); }
-                      }, 60);
-                    }}>Go there</button>
+                    <button className="sedit" data-testid={`dr-submit-names-go-${g.mm.row.id}`}
+                      onClick={() => goToCard(g.mm.row.id)}>Go there</button>
                   </span>
                 ))}
               </div>
@@ -1295,13 +1341,7 @@ export default function DrGuidedDesktop({
                 <span key={mm.row.id}>
                   {i > 0 && " · "}
                   <b>{mm.row.activity_description}</b>{" "}
-                  <button className="sedit" onClick={() => {
-                    setDlg(null);
-                    setTimeout(() => {
-                      const el = document.getElementById(`drgx-act-${mm.row.id}`);
-                      if (el) { el.scrollIntoView({ behavior: "smooth", block: "center" }); el.classList.add("hilite"); setTimeout(() => el.classList.remove("hilite"), 1800); }
-                    }, 60);
-                  }}>Go there</button>
+                  <button className="sedit" onClick={() => goToCard(mm.row.id)}>Go there</button>
                 </span>
               ))}
               . That's okay — it won't stop the report.
@@ -1503,16 +1543,8 @@ export default function DrGuidedDesktop({
                         )}
                         {c.notes ? ` · “${trunc(c.notes, 22)}”` : ""}
                       </button>
-                      <button className="cx" title="Remove" onClick={async () => {
-                        if (needReason()) return;
-                        // One DELETE per chip — a double-click's second call
-                        // would 404 and toast an error over a clean removal.
-                        if (crewDelBusy.current.has(c.id)) return;
-                        crewDelBusy.current.add(c.id);
-                        try { await api.delete(`/daily-presence/${c.id}`); touch(m.row.id); await reload(); }
-                        catch (e2) { toast.error(fmtErr(e2, "Remove crew")); }
-                        finally { crewDelBusy.current.delete(c.id); }
-                      }}>&times;</button>
+                      <button className="cx" title="Remove" aria-label="Remove this crew" data-testid={`crew-remove-${c.id}`}
+                        onClick={() => removeCrew(m, c)}>&times;</button>
                     </span>
                   ))}
                 </div>

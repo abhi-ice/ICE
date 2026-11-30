@@ -14,11 +14,11 @@
 
 export const PROGRESS_OUT_OF_RANGE_CODE = "progress_out_of_range";
 
-/** "2026-11-16" -> "11/16". */
+/** "2026-11-16" -> "11/16/2026" (dates read MM/DD/YYYY everywhere). */
 export function reportDay(iso) {
   const parts = String(iso || "").slice(0, 10).split("-");
-  if (parts.length !== 3) return String(iso || "");
-  return `${Number(parts[1])}/${Number(parts[2])}`;
+  if (parts.length !== 3 || !parts[0] || !parts[1] || !parts[2]) return String(iso || "");
+  return `${parts[1].padStart(2, "0")}/${parts[2].padStart(2, "0")}/${parts[0]}`;
 }
 
 /** The row's allowed range: {floor, floorFrom, ceiling, ceilingFrom}. */

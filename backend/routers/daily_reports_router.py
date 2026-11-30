@@ -2738,6 +2738,21 @@ def _clean_worker_names(names, headcount=None) -> list:
     return out[:500]
 
 
+def _check_crew_size(headcount=None, hours_per_person=None) -> None:
+    """Refuse a negative worker count or negative hours (they make negative
+    man-hours on the report and payroll). A count of 0 is still accepted so
+    older crew rows saved that way can be edited; the screens ask for at
+    least 1 worker and 0.5 to 24 hours each."""
+    if headcount is not None and headcount < 0:
+        raise HTTPException(422, "The number of workers can't be negative.")
+    if hours_per_person is not None:
+        hp = float(hours_per_person)
+        if hp != hp or hp in (float("inf"), float("-inf")):
+            raise HTTPException(422, "Hours each must be a number.")
+        if hp < 0:
+            raise HTTPException(422, "Hours each can't be negative.")
+
+
 def _presence_doc_with_derived(doc: dict) -> dict:
     """Bucket C3b Phase 3 — sub_name/company_name reconciliation +
     total_hours computation. Done both at create and patch so the
@@ -2775,6 +2790,7 @@ async def create_presence(daily_report_id: str, payload: DailyPresenceCreate, ct
     ensure_can_change_draft(ctx, dr)
     if payload.daily_report_id != daily_report_id:
         raise HTTPException(400, "daily_report_id mismatch")
+    _check_crew_size(payload.headcount, payload.hours_per_person)
     doc = payload.model_dump(mode="json")
     doc.update({
         "id": gen_id(), "tenant_id": ctx["tenant_id"],
@@ -2880,6 +2896,7 @@ async def patch_presence(presence_id: str, payload: DailyPresenceUpdate, ctx: di
     ensure_can_change_draft(ctx, dr)
     raw = payload.model_dump(mode="json", exclude_unset=True)
     updates = {k: v for k, v in raw.items() if v is not None}
+    _check_crew_size(updates.get("headcount"), updates.get("hours_per_person"))
     if "worker_names" in updates and not isinstance(updates["worker_names"], (list, tuple, str)):
         # A value that isn't a list or text can't be names: leave the saved
         # names alone rather than wiping them (the save still goes through).
@@ -3313,11 +3330,16 @@ async def daily_report_context(daily_report_id: str, ctx: dict = Depends(require
 # retype the same names every day.
 # ============================================================
 @router.get("/projects/{project_id}/crew-companies")
-async def crew_companies(project_id: str, ctx: dict = Depends(require_tenant)):
+async def crew_companies(project_id: str, ctx: dict = Depends(require_tenant),
+                         as_of: Optional[date] = None):
     """Companies to pick from when adding a crew: the company's whole
     subcontractor list (the ones linked to this project first), plus any
     company already logged on this project's crews. Each comes with its most
-    recent named crew on this project (last year of reports)."""
+    recent named crew on this project (last year of reports).
+
+    as_of (optional, the report's date): last_crew and recent_crews are the
+    newest named crews dated on or before that day, so a back-dated report
+    still gets names however many crews were logged after it."""
     await check_project_access(ctx, project_id, write=False)
     db = get_db()
     project = await db.projects.find_one(
@@ -3335,6 +3357,14 @@ async def crew_companies(project_id: str, ctx: dict = Depends(require_tenant)):
         tenant_filter(ctx["tenant_id"], {"project_id": project_id}),
         {"_id": 0, "id": 1, "report_date": 1},
     ).sort("report_date", -1).to_list(400)   # about the last year of reports
+    as_of_day = as_of.isoformat() if as_of else ""
+    if as_of_day:
+        # Also the year of reports up to the report's own date, for names.
+        reports += await db.daily_reports.find(
+            tenant_filter(ctx["tenant_id"], {"project_id": project_id,
+                                             "report_date": {"$lte": as_of_day + "￿"}}),
+            {"_id": 0, "id": 1, "report_date": 1},
+        ).sort("report_date", -1).to_list(400)
     date_by_report = {r["id"]: str(r.get("report_date") or "")[:10] for r in reports}
     crews = await db.daily_presence.find(
         tenant_filter(ctx["tenant_id"], {"daily_report_id": {"$in": list(date_by_report)}}),
@@ -3371,6 +3401,10 @@ async def crew_companies(project_id: str, ctx: dict = Depends(require_tenant)):
             e["trade"] = c["trade"]
         names = [n for n in (c.get("worker_names") or []) if str(n or "").strip()]
         if not names:
+            continue
+        if as_of_day and date_by_report.get(c.get("daily_report_id"), "") > as_of_day:
+            # A crew from after the report's date: the company is offered,
+            # but its names never fill an earlier day's report.
             continue
         crew = {
             "worker_names": names,
