@@ -625,6 +625,24 @@ async def enforce_locked_dr_edit_policy(
             f"when editing events on a locked daily report.",
         )
 
+    # Closing out an open item (resolving a delay, answering an RFI,
+    # receiving a delivery, closing a QC item) is a NEW fact that happens on
+    # a later day, not a rewrite of the earlier report the item was logged
+    # on. It must not depend on that old report's 24-hour edit window or on
+    # who wrote it: a superintendent resolves a carried-over delay from
+    # today's report. Any role that may write daily reports may do it; the
+    # change is still stamped in the record's edit history by the caller.
+    if status_only:
+        from auth import ensure_daily_report_writer
+        ensure_daily_report_writer(ctx)
+        log.info(
+            "status_only_closeout_allowed: dr_id=%s event_type=%s "
+            "event_id=%s actor=%s",
+            daily_report_id, event_type, event_id,
+            (ctx.get("user") or {}).get("id"),
+        )
+        return dr, True, effective_reason
+
     decision = await check_edit_permission(
         tenant_id=ctx["tenant_id"], user=ctx["user"],
         daily_report=dr, event_type=event_type, event_id=event_id,
