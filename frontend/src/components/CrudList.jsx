@@ -10,6 +10,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from 
 import { toast } from "./ui/sonner";
 import { confirmAction } from "../lib/confirmAction";
 import { singularTitle, inSentence } from "../lib/listLabels";
+import { firstMissingRequired } from "../lib/requiredFields";
 
 /**
  * Props:
@@ -158,6 +159,16 @@ export default function CrudList({
   const [deletingIds, setDeletingIds] = useState(new Set());
   const submit = async () => {
     if (saving) return;
+    // 2026-11-30: on a new record, name the empty required box in plain
+    // words instead of letting the server answer "String should have at
+    // least 1 character" (for example a change order with no description).
+    if (!editing) {
+      const missing = firstMissingRequired(formFields, form);
+      if (missing) {
+        toast.error(`Please fill in ${missing.label}.`);
+        return;
+      }
+    }
     // Bug #54 -- client-side gate before payload assembly. Backend
     // would 422 anyway but the textarea + counter give clearer UX.
     if (needsEditReasonCrud && !editReasonValidCrud) {

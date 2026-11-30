@@ -3,6 +3,7 @@
 import { singularTitle, inSentence } from "./listLabels";
 import { canWriteRecordKind } from "./recordPermissions";
 import { isUrgentSubmittal } from "./submittalUrgency";
+import { firstMissingRequired } from "./requiredFields";
 
 describe("isUrgentSubmittal", () => {
   test("finished submittals are never urgent", () => {
@@ -69,5 +70,21 @@ describe("canWriteRecordKind", () => {
 
   test("other lists unchanged", () => {
     expect(canWriteRecordKind("locations", u("viewer"))).toBe(true);
+  });
+});
+
+describe("firstMissingRequired", () => {
+  const fields = [
+    { key: "title", label: "Title", required: true },
+    { key: "description", label: "Description", type: "textarea", required: true },
+    { key: "amount_usd", label: "Amount (USD)", type: "number" },
+    { key: "flag", label: "Flag", type: "checkbox", required: true },
+  ];
+  test("names the first empty required box", () => {
+    expect(firstMissingRequired(fields, { title: "CO", description: "  " }).label).toBe("Description");
+    expect(firstMissingRequired(fields, { title: "", description: "" }).label).toBe("Title");
+  });
+  test("nothing missing when filled; optional and tick boxes ignored", () => {
+    expect(firstMissingRequired(fields, { title: "CO", description: "Extra work", flag: false })).toBeNull();
   });
 });
