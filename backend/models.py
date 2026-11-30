@@ -2023,13 +2023,21 @@ class Rfi(ReadModel):
 
 class ChangeOrderCreate(StrictModel):
     project_id: str
-    title: str
-    description: str
+    title: str = Field(min_length=1)
+    description: str = Field(min_length=1)
     type: Literal["additive", "deductive", "no_change"] = "additive"
     originating_rfi_id: Optional[str] = None
     schedule_activity_id: Optional[str] = None
     amount_usd: float = 0
     time_extension_days: int = 0
+
+    @field_validator("amount_usd", "time_extension_days", mode="before")
+    @classmethod
+    def _blank_number_is_zero(cls, v):
+        # The website sends an empty number box as null: treat it as 0.
+        if v is None or (isinstance(v, str) and not v.strip()):
+            return 0
+        return v
 
 
 class ChangeOrder(ReadModel):
@@ -2042,12 +2050,22 @@ class ChangeOrder(ReadModel):
     type: str
     originating_rfi_id: Optional[str] = None
     schedule_activity_id: Optional[str] = None
-    amount_usd: float
-    time_extension_days: int
+    # Defaults and the validator below (2026-11-30): the generic edit route
+    # can store an emptied number box as null, which used to break the
+    # whole list.
+    amount_usd: float = 0
+    time_extension_days: float = 0
     status: str = "proposed"
     proposed_at: datetime
     approved_at: Optional[datetime] = None
     created_at: datetime
+
+    @field_validator("amount_usd", "time_extension_days", mode="before")
+    @classmethod
+    def _stored_blank_number_is_zero(cls, v):
+        if v is None or (isinstance(v, str) and not v.strip()):
+            return 0
+        return v
 
 
 # ---------- Field events ----------
@@ -2695,8 +2713,12 @@ class WorkItem(ReadModel):
     location_id: Optional[str] = None
     title: str
     description: str
-    status: WorkItemStatus = "open"
-    priority: Priority = "normal"
+    # Plain text on the read model (2026-11-30): a stored status the model
+    # did not know ("deleted", written by the generic delete) or a priority
+    # saved through the generic edit route used to make the whole Field
+    # issues list fail. The list route also leaves deleted rows out.
+    status: str = "open"
+    priority: str = "normal"
     root_cause: Optional[str] = None
     estimated_cost_impact: Optional[float] = None
     actual_cost_impact: Optional[float] = None
@@ -2711,6 +2733,16 @@ class WorkItem(ReadModel):
     created_at: datetime
     # Bucket C3a Phase 1 — back-pointer to the gating_entities CPM node.
     gating_entity_id: Optional[str] = None
+    # Filled in by the list route so the screen shows names, not user ids.
+    owned_by_name: Optional[str] = None
+    opened_by_name: Optional[str] = None
+
+    @field_validator("status", "priority", mode="before")
+    @classmethod
+    def _blank_status_priority(cls, v, info):
+        if v is None or (isinstance(v, str) and not v.strip()):
+            return "open" if info.field_name == "status" else "normal"
+        return v
 
 
 class WorkItemLinkCreate(StrictModel):

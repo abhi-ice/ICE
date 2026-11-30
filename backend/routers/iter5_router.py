@@ -650,6 +650,9 @@ class WorkItemUpdate(StrictModel):
 @router.patch("/work-items/{wi_id}")
 async def update_work_item(wi_id: str, payload: WorkItemUpdate, ctx: dict = Depends(require_tenant)):
     db = get_db()
+    # Read-only roles may not change field issues.
+    from services.record_roles import ensure_field_issue_writer
+    ensure_field_issue_writer(ctx)
     updates = {k: v for k, v in payload.model_dump(mode="json").items() if v is not None}
     before = await db.work_items.find_one(tenant_filter(ctx["tenant_id"], {"id": wi_id}), {"_id": 0})
     if not before:
@@ -751,7 +754,7 @@ async def global_search(q: str, limit: int = 10, ctx: dict = Depends(require_ten
     rfis = await db.rfis.find({**pf, "$or": [{"subject": rgx}, {"rfi_number": rgx}]}, {"_id": 0, "id": 1, "rfi_number": 1, "subject": 1}).limit(limit).to_list(limit)
     out.extend([{"type": "rfi", "id": r["id"], "label": f"{r['rfi_number']} {r['subject']}", "route": "/rfis"} for r in rfis])
 
-    wis = await db.work_items.find({**pf, "$or": [{"title": rgx}, {"description": rgx}]}, {"_id": 0, "id": 1, "title": 1}).limit(limit).to_list(limit)
+    wis = await db.work_items.find({**pf, "status": {"$ne": "deleted"}, "$or": [{"title": rgx}, {"description": rgx}]}, {"_id": 0, "id": 1, "title": 1}).limit(limit).to_list(limit)
     out.extend([{"type": "work_item", "id": w["id"], "label": w["title"], "route": "/work-items"} for w in wis])
 
     specs = await db.spec_sections.find({**specf, "$or": [{"section_title": rgx}, {"text_content": rgx}]}, {"_id": 0, "id": 1, "section_code": 1, "section_title": 1}).limit(limit).to_list(limit)
@@ -967,6 +970,10 @@ class DeliveryCreate(StrictModel):
     supplement_reason: Optional[str] = None
     # Bucket D Addition 5 (2026-05-12) -- "add to locked DR" flow.
     add_reason: Optional[str] = Field(default=None, max_length=500)
+    # 2026-11-30: optional. Left out, a delivery logged on a daily report
+    # dated today or earlier is saved as "received", anything else as
+    # "scheduled" (services/delivery_status.py).
+    status: Optional[Literal["scheduled", "received", "delayed", "cancelled"]] = None
 
 
 class DeliveryUpdate(StrictModel):
@@ -978,7 +985,7 @@ class DeliveryUpdate(StrictModel):
     po_number: Optional[str] = None
     schedule_activity_id: Optional[str] = None
     location_id: Optional[str] = None
-    status: Optional[str] = None
+    status: Optional[Literal["scheduled", "received", "delayed", "cancelled"]] = None
     received_by: Optional[str] = None
     linked_task_ids: Optional[List[str]] = None
     edit_reason: Optional[str] = Field(default=None, max_length=500)
@@ -987,6 +994,9 @@ class DeliveryUpdate(StrictModel):
 @router.post("/deliveries")
 async def create_delivery(payload: DeliveryCreate, ctx: dict = Depends(require_tenant)):
     db = get_db()
+    # Read-only roles may not log deliveries, on a report or not.
+    from services.record_roles import ensure_delivery_writer
+    ensure_delivery_writer(ctx)
     # A read-only role may not file this on a daily report (403 role_read_only).
     await ensure_can_change_linked_report(ctx, payload)
     # The project must belong to the caller's company (404 otherwise), and
@@ -1007,8 +1017,18 @@ async def create_delivery(payload: DeliveryCreate, ctx: dict = Depends(require_t
         task_ids=doc.get("linked_task_ids") or [],
         required=True,
     )
+    # A delivery logged on a daily report dated today or earlier has arrived
+    # unless the caller says otherwise (services/delivery_status.py). A
+    # status the person picked is remembered as confirmed, so it is never
+    # re-read as "received" later.
+    from services.delivery_status import initial_status, project_today_map
+    explicit_status = doc.get("status")
+    today_iso = (await project_today_map(db, ctx["tenant_id"], [doc["project_id"]])).get(
+        doc["project_id"]) or utc_now().date().isoformat()
     doc.update({
-        "id": gen_id(), "tenant_id": ctx["tenant_id"], "status": "scheduled",
+        "id": gen_id(), "tenant_id": ctx["tenant_id"],
+        "status": initial_status(doc, today_iso),
+        "status_confirmed": bool(explicit_status),
         "received_by": None, "photos": [],
         "created_at": utc_now().isoformat(),
     })
@@ -1064,13 +1084,23 @@ async def list_deliveries(project_id: str,
                             affected_activity_id: Optional[str] = None,
                             ctx: dict = Depends(require_tenant)):
     db = get_db()
-    f = {"project_id": project_id}
+    # Deleted deliveries are only marked "deleted" (the generic delete keeps
+    # the row for the audit trail); leave them out of the list.
+    f = {"project_id": project_id, "status": {"$ne": "deleted"}}
     if affected_activity_id:
         # Bucket D Corrective -- gallery filter on master-schedule tasks.
         f["linked_task_ids"] = affected_activity_id
     docs = await db.deliveries.find(
         tenant_filter(ctx["tenant_id"], f), {"_id": 0},
     ).sort("delivery_date", -1).to_list(500)
+    # Older deliveries logged on a daily report were all saved "scheduled";
+    # show them as received (services/delivery_status.py). Stored rows are
+    # not changed.
+    from services.delivery_status import effective_status, project_today_map
+    today_iso = (await project_today_map(db, ctx["tenant_id"], [project_id])).get(
+        project_id) or utc_now().date().isoformat()
+    for d in docs:
+        d["status"] = effective_status(d, today_iso)
     return docs
 
 
@@ -1086,6 +1116,9 @@ async def update_delivery(
     )
     if not before:
         raise HTTPException(404, "Delivery not found")
+    # Read-only roles may not change deliveries, on a report or not.
+    from services.record_roles import ensure_delivery_writer
+    ensure_delivery_writer(ctx)
     # A read-only role may not file this on a daily report (403 role_read_only).
     await ensure_can_change_linked_report(ctx, before, payload)
     raw = payload.model_dump(mode="json", exclude_unset=True)
@@ -1114,6 +1147,11 @@ async def update_delivery(
             task_ids=updates["linked_task_ids"],
             required=True,
         )
+    if "status" in updates:
+        # A status a person picked is kept as is (services/delivery_status.py).
+        # Added after the locked-report check so a status-only change still
+        # counts as status-only there.
+        updates["status_confirmed"] = True
     await db.deliveries.update_one(
         tenant_filter(ctx["tenant_id"], {"id": delivery_id}), {"$set": updates},
     )

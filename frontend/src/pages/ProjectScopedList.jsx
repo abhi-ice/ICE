@@ -22,6 +22,8 @@ import { navigateToTodaysDrForCreate, resolveTodaysDr } from "../lib/todaysDr";
 import api from "../lib/api";
 // CPM Part G (2026-05-15) -- report_date rendered MM/DD/YYYY in toasts.
 import { formatDateDisplay } from "../lib/dateUtil";
+import { useCurrentUser } from "../lib/drPermissions";
+import { canWriteRecordKind, readOnlyNote } from "../lib/recordPermissions";
 
 const TRADE_OPTIONS = [
   "general", "concrete", "masonry", "steel", "framing", "drywall",
@@ -30,7 +32,18 @@ const TRADE_OPTIONS = [
 ].map((t) => ({ value: t, label: t.replace(/_/g, " ") }));
 
 const RFI_STATUS = ["draft", "sent", "in_review", "answered", "closed"].map((s) => ({ value: s, label: s.replace(/_/g, " ") }));
-const PRIORITY = ["low", "normal", "high", "critical"].map((p) => ({ value: p, label: p }));
+// Field issue priorities: the server's list (backend models.py Priority).
+// "critical" used to be offered here and was refused on save.
+const PRIORITY = ["low", "normal", "high", "urgent"].map((p) => ({ value: p, label: p }));
+// Delivery statuses a person can pick (backend services/delivery_status.py).
+const DELIVERY_STATUS = [
+  { value: "scheduled", label: "Scheduled" },
+  { value: "received", label: "Received" },
+  { value: "delayed", label: "Delayed" },
+  { value: "cancelled", label: "Cancelled" },
+];
+const DELIVERY_STATUS_LABEL = Object.fromEntries(DELIVERY_STATUS.map((s) => [s.value, s.label]));
+const usd = (n) => `$${Number(n).toLocaleString("en-US", { minimumFractionDigits: 0, maximumFractionDigits: 2 })}`;
 const SEVERITY_LMH = ["low", "moderate", "high"].map((s) => ({ value: s, label: s }));
 const SEVERITY_QC = ["minor", "major", "critical"].map((s) => ({ value: s, label: s }));
 // Phase C — backend Severity enum is minor/moderate/major/critical for both QC + Safety.
@@ -100,16 +113,24 @@ const KIND_CONFIG = {
     columns: [
       { key: "vendor", label: "Vendor" },
       { key: "description", label: "Description" },
-      { key: "delivery_date", label: "Date" },
+      { key: "delivery_date", label: "Date", render: (r) => formatDateDisplay(r.delivery_date) },
       { key: "po_number", label: "PO" },
-      { key: "status", label: "Status" },
+      { key: "status", label: "Status", render: (r) => (
+          <span className={`pill ${r.status === "received" ? "pill-green" : "pill-slate"}`}>
+            {DELIVERY_STATUS_LABEL[r.status] || r.status || "—"}
+          </span>
+        ) },
       { key: "linked_task_ids", label: "Tasks consuming", _isChips: true },
     ],
+    // New deliveries are logged on a daily report ("New on today's DR"), so
+    // this form is the edit form. Status lets a person mark a delivery
+    // received, delayed or cancelled.
     form: [
       { key: "vendor", label: "Vendor", required: true },
       { key: "description", label: "What is being delivered", type: "textarea", required: true },
       { key: "delivery_date", label: "Delivery date", type: "date" },
       { key: "po_number", label: "PO number" },
+      { key: "status", label: "Status", type: "select", options: DELIVERY_STATUS, required: true },
     ],
     buildPayload: (form, projectId) => ({ project_id: projectId, ...form }),
   },
@@ -124,37 +145,41 @@ const KIND_CONFIG = {
       { key: "title", label: "Title", render: (r) => r.gating_entity_id
           ? <Link to={`/gating-entities/${r.gating_entity_id}`} className="text-blue-700 hover:underline">{r.title}</Link>
           : r.title },
-      { key: "priority", label: "Priority", render: (r) => <span className={`pill capitalize ${r.priority === "high" || r.priority === "critical" ? "pill-amber" : "pill-slate"}`}>{r.priority}</span> },
-      { key: "category", label: "Category" },
-      { key: "status", label: "Status", render: (r) => <span className="pill pill-slate">{r.status}</span> },
-      { key: "owned_by", label: "Owner" },
+      { key: "priority", label: "Priority", render: (r) => <span className={`pill capitalize ${r.priority === "high" || r.priority === "urgent" || r.priority === "critical" ? "pill-amber" : "pill-slate"}`}>{r.priority}</span> },
+      { key: "status", label: "Status", render: (r) => <span className="pill pill-slate">{(r.status || "").replace(/_/g, " ")}</span> },
+      // The server sends the person's name; never show a raw user id.
+      { key: "owned_by", label: "Owner", render: (r) => r.owned_by_name || (r.owned_by ? "Unknown user" : "—") },
     ],
+    // No "category": the server's field issue has no such field and refused
+    // every save that carried it.
     form: [
       { key: "title", label: "Title", required: true },
       { key: "description", label: "Description", type: "textarea", required: true },
-      { key: "priority", label: "Priority", type: "select", options: PRIORITY, default: "normal" },
-      { key: "category", label: "Category" },
+      { key: "priority", label: "Priority", type: "select", options: PRIORITY, default: "normal", required: true },
     ],
     buildPayload: (form, projectId) => ({ project_id: projectId, ...form }),
   },
   "change-orders": {
     title: "Change orders",
     subtitle: "Approved or pending scope changes with cost / schedule impact.",
-    help: "Change orders are formal scope changes after contract award — usually triggered by an RFI answer that adds work. Each tracks cost delta and schedule delta in days.",
+    help: "Change orders are formal scope changes after contract award — usually triggered by an RFI answer that adds work. Each tracks its dollar amount and the time extension in days.",
     list: (p) => `/projects/${p}/change-orders`,
     create: "/change-orders",
+    // Field names match the server (amount_usd, time_extension_days); the
+    // old cost_delta_usd / schedule_delta_days names were refused on save
+    // and always showed "—".
     columns: [
       { key: "co_number", label: "Number" },
       { key: "title", label: "Title" },
-      { key: "cost_delta_usd", label: "Cost delta", render: (r) => r.cost_delta_usd ? `$${r.cost_delta_usd.toLocaleString()}` : "—" },
-      { key: "schedule_delta_days", label: "Days", render: (r) => r.schedule_delta_days ?? "—" },
+      { key: "amount_usd", label: "Amount", render: (r) => (r.amount_usd != null ? usd(r.amount_usd) : "—") },
+      { key: "time_extension_days", label: "Days", render: (r) => r.time_extension_days ?? "—" },
       { key: "status", label: "Status" },
     ],
     form: [
       { key: "title", label: "Title", required: true },
-      { key: "description", label: "Description", type: "textarea" },
-      { key: "cost_delta_usd", label: "Cost delta (USD)", type: "number" },
-      { key: "schedule_delta_days", label: "Schedule delta (days)", type: "number" },
+      { key: "description", label: "Description", type: "textarea", required: true },
+      { key: "amount_usd", label: "Amount (USD)", type: "number" },
+      { key: "time_extension_days", label: "Time extension (days)", type: "number" },
     ],
     buildPayload: (form, projectId) => ({ project_id: projectId, ...form }),
   },
@@ -328,6 +353,10 @@ const BUG55_EDIT_REASON_CONFIG = {
 export default function ProjectScopedList({ kind }) {
   const { activeId } = useProjects();
   const navigate = useNavigate();
+  // Field issues, change orders and deliveries: hide Add / Edit / Delete
+  // from roles the server refuses (lib/recordPermissions.js).
+  const user = useCurrentUser();
+  const canWrite = canWriteRecordKind(kind, user);
   // Bucket D Fix H -- gallery filter mirrored to URL so refresh /
   // back-button preserves the filter state.
   const [urlFilters, setUrlFilters] = useUrlState({ affected_activity_id: "" });
@@ -447,14 +476,20 @@ export default function ProjectScopedList({ kind }) {
           </div>
         </div>
       )}
+      {!canWrite && (
+        <div data-testid={`${kind}-view-only`}
+          className="rounded border border-slate-200 bg-slate-50 p-2 text-xs text-slate-600">
+          {readOnlyNote(kind)}
+        </div>
+      )}
       <CrudList
         title={cfg.title}
         subtitle={cfg.subtitle}
         help={cfg.help}
         listEndpoint={listUrl}
-        createEndpoint={cfg.create}
+        createEndpoint={canWrite ? cfg.create : null}
         patchEndpoint={
-          cfg.create && entityName
+          canWrite && cfg.create && entityName
             ? (r) => (
                 BUG55_DEDICATED_ROUTERS[entityName]
                   ? `${BUG55_DEDICATED_ROUTERS[entityName]}/${r.id}`
@@ -462,13 +497,13 @@ export default function ProjectScopedList({ kind }) {
               )
             : null
         }
-        deleteEndpoint={cfg.create && entityName ? (r) => `/crud/${entityName}/${r.id}` : null}
+        deleteEndpoint={canWrite && cfg.create && entityName ? (r) => `/crud/${entityName}/${r.id}` : null}
         testidPrefix={kind}
         columns={decoratedColumns}
         formFields={cfg.form}
         buildPayload={cfg.buildPayload ? (form, ed) => cfg.buildPayload(form, activeId) : null}
         editReasonConfig={BUG55_EDIT_REASON_CONFIG[entityName] || null}
-        customAddButton={cfg.galleryEventKind && KIND_TO_CREATE_EVENT[kind] ? (
+        customAddButton={canWrite && cfg.galleryEventKind && KIND_TO_CREATE_EVENT[kind] ? (
           <Button data-testid={`${kind}-add-via-dr`} onClick={routeToTodaysDr}
             disabled={routing} className="bg-blue-600 hover:bg-blue-700 disabled:opacity-50 gap-1">
             {routing ? "Opening today's DR…" : "New on today's DR"}

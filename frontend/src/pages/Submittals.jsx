@@ -38,11 +38,14 @@ import { formatDateDisplay } from "../lib/dateUtil";
 // Reuses the J-6 component with mode="submittal" for source pills +
 // reset-to-suggestion + within-SLA banner.
 import PerTaskImpactsInput from "../components/forms/PerTaskImpactsInput";
+// 2026-11-30: approved / closed submittals are never flagged urgent.
+import { isUrgentSubmittal } from "../lib/submittalUrgency";
 
 const STATUS_OPTIONS = [
   "not_yet_submitted", "submitted", "in_review", "approved",
   "approved_as_noted", "rejected", "revise_resubmit", "closed",
 ];
+
 
 const TYPE_OPTIONS = [
   "product_data", "shop_drawing", "sample", "mock_up",
@@ -261,7 +264,7 @@ function RegisterTab() {
           {project?.name} · {list.length} total
           {list.length > 0 && (
             <> · {list.filter((s) => s.sla_status === "breached").length} breached
-              · {list.filter((s) => s.urgency_flag).length} urgent</>
+              · {list.filter(isUrgentSubmittal).length} urgent</>
           )}
         </p>
         <div className="flex items-center gap-2 flex-wrap">
@@ -479,9 +482,9 @@ function RegisterRow({ s, taskById, isAdminOrPm, onSubmitToAe, onPauseResume, on
       <td><SlaPill status={s.sla_status} /></td>
       <td className="text-xs font-mono">
         {s.must_approve_by
-          ? <span className={s.urgency_flag ? "text-rose-700 font-medium" : ""}>
+          ? <span className={isUrgentSubmittal(s) ? "text-rose-700 font-medium" : ""}>
               {formatDateDisplay(s.must_approve_by)}
-              {s.urgency_flag && (
+              {isUrgentSubmittal(s) && (
                 <AlertTriangle className="inline h-3 w-3 ml-1 text-rose-600" />
               )}
             </span>
@@ -540,7 +543,7 @@ function RegisterCard({ s, isAdminOrPm, onSubmitToAe, onPauseResume, onOpenEdit 
         <div>Submitted: {formatDateDisplay(s.submitted_to_ae_at)}</div>
         <div>Due: {formatDateDisplay(s.a_e_review_due_at)}</div>
         <div>Aging: {s.aging_days != null ? `${s.aging_days}d` : "—"}</div>
-        <div className={s.urgency_flag ? "text-rose-700" : ""}>
+        <div className={isUrgentSubmittal(s) ? "text-rose-700" : ""}>
           Must approve: {formatDateDisplay(s.must_approve_by)}
         </div>
       </div>

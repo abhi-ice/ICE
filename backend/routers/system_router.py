@@ -424,7 +424,7 @@ async def dashboard_summary(
     active_projects = await db.projects.count_documents({**f, "status": {"$nin": ["complete", "cancelled"]}})
     open_rfis = await db.rfis.count_documents({**pf, "status": {"$in": ["sent", "in_review"]}})
     pending_approvals = await db.approvals.count_documents({**pf, "status": "pending"})
-    open_work_items = await db.work_items.count_documents({**pf, "status": {"$nin": ["closed", "resolved"]}})
+    open_work_items = await db.work_items.count_documents({**pf, "status": {"$nin": ["closed", "resolved", "deleted"]}})
     # pt.35: safety_events query was status == "open" (exact match), which
     # missed any event that drifted to a non-default status during edits.
     # SafetyEvent.status defaults to "open" (models.py:1954) and only
@@ -435,7 +435,22 @@ async def dashboard_summary(
     # don't inflate the KPI.
     open_safety = await db.safety_events.count_documents({**pf, "status": {"$nin": ["closed", "deleted"]}})
     open_delays = await db.delays.count_documents({**pf, "status": {"$nin": ["resolved", "closed"]}})
-    pending_deliveries = await db.deliveries.count_documents({**pf, "status": {"$nin": ["delivered", "received", "rejected"]}})
+    # Pending deliveries (2026-11-30): leave out deleted and cancelled ones,
+    # and read older daily report deliveries (all saved "scheduled") as
+    # received when dated today or earlier on that site's clock
+    # (services/delivery_status.py).
+    from services.delivery_status import NOT_PENDING_STATUSES, is_pending, project_today_map
+    maybe_pending = await db.deliveries.find(
+        {**pf, "status": {"$nin": sorted(NOT_PENDING_STATUSES)}},
+        {"_id": 0, "project_id": 1, "status": 1, "status_confirmed": 1, "source": 1,
+         "daily_report_id": 1, "parent_daily_report_id": 1, "delivery_date": 1},
+    ).to_list(20000)
+    todays = await project_today_map(
+        db, ctx["tenant_id"], [d.get("project_id") for d in maybe_pending])
+    fallback_today = utc_now().date().isoformat()
+    pending_deliveries = sum(
+        1 for d in maybe_pending
+        if is_pending(d, todays.get(d.get("project_id")) or fallback_today))
     # schedule health: % of critical-path tasks with pct_complete < expected
     # Unplanned field work is not part of the schedule (2026-11-18).
     cp_tasks = await db.tasks.find({**pf, "is_critical_path": True, "status": {"$ne": "deleted"}, "created_in_field": {"$ne": True}}, {"_id": 0, "pct_complete": 1}).to_list(2000)

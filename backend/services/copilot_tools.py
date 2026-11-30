@@ -1623,7 +1623,7 @@ async def _hydrate_dr(db, tenant_id: str, dr: dict) -> dict:
         tenant_filter(tenant_id, {"daily_report_id": drid}), {"_id": 0}
     ).to_list(30)
     deliveries = await db.deliveries.find(
-        tenant_filter(tenant_id, {"daily_report_id": drid}), {"_id": 0}
+        tenant_filter(tenant_id, {"daily_report_id": drid, "status": {"$ne": "deleted"}}), {"_id": 0}
     ).to_list(30)
     photos = await db.photos.find(
         tenant_filter(tenant_id, {"daily_report_id": drid}),
@@ -1682,7 +1682,7 @@ async def _tool_get_status(ctx: dict, args: dict) -> dict:
     elif et == "submittals":
         docs = await db.submittals.find(f, {"_id": 0, "submittal_number": 1, "title": 1, "status": 1}).limit(20).to_list(20)
     elif et == "work_items":
-        docs = await db.work_items.find(f, {"_id": 0, "title": 1, "priority": 1, "status": 1}).limit(20).to_list(20)
+        docs = await db.work_items.find({**f, "status": {"$ne": "deleted"}}, {"_id": 0, "title": 1, "priority": 1, "status": 1}).limit(20).to_list(20)
     else:
         return {"error": f"unknown entity_type: {et}"}
     return {"entity_type": et, "rows": docs}

@@ -29,6 +29,7 @@ from models import gen_id, utc_now, StrictModel, ReadModel
 from auth import require_tenant
 from audit import write_audit
 from services.project_access import check_project_access, check_record_access, project_scope_filter
+from services.record_roles import ensure_crud_entity_writer
 
 
 router = APIRouter(tags=["iter8"])
@@ -166,7 +167,18 @@ async def crud_patch(entity: str, id: str, payload: dict,
     # Refuse field names the database would misread; drop server-owned
     # fields (ids, company, file keys, lock state, hashes).
     payload = _clean_crud_payload(payload)
+    # Field issues, change orders and deliveries: read-only roles may not
+    # change them; change orders only an admin or project manager
+    # (services/record_roles.py).
+    ensure_crud_entity_writer(ctx, entity)
     await _ensure_daily_report_rules(ctx, entity, before, payload)
+    if entity == "deliveries" and "status" in payload:
+        from services.delivery_status import DELIVERY_STATUSES
+        if payload["status"] not in DELIVERY_STATUSES:
+            raise HTTPException(
+                400, "Delivery status must be one of: " + ", ".join(DELIVERY_STATUSES))
+        # A status a person picked is kept as is (services/delivery_status.py).
+        payload["status_confirmed"] = True
     # A record can only be moved onto a project of the caller's own
     # company. A project id that is not found under this company is
     # dropped quietly (like the protected fields above) rather than
@@ -324,6 +336,7 @@ async def crud_delete(entity: str, id: str, bg: BackgroundTasks,
     before = await coll.find_one(tenant_filter(ctx["tenant_id"], {"id": id}), {"_id": 0})
     if not before:
         raise HTTPException(404, f"{entity} {id} not found")
+    ensure_crud_entity_writer(ctx, entity)
     await _ensure_daily_report_rules(ctx, entity, before)
     if cfg.get("soft_delete"):
         await coll.update_one(
