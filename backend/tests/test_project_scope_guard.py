@@ -272,18 +272,24 @@ def test_location_move_to_unassigned_project_refused(world, monkeypatch):
     runtime_settings.reset_cache_for_tests()
     for body in ({"project_id": P2, "floor_id": "f2"}, {"floor_id": "f2"}):
         with pytest.raises(HTTPException) as e:
-            _patch_location("super1", **body)
+            _patch_location("pm1", **body)
         assert e.value.status_code == 403
         assert e.value.detail == pa.NOT_ASSIGNED
     assert world.locations.docs[0]["project_id"] == P1
     # Editing in place on the assigned project still works.
-    assert _patch_location("super1", name="Room 1A").name == "Room 1A"
+    assert _patch_location("pm1", name="Room 1A").name == "Room 1A"
     # The all-projects admin may move it.
     assert _patch_location("admin1", project_id=P2, floor_id="f2").project_id == P2
 
 
 def test_location_move_watch_only_when_off(world):
-    out = _patch_location("super1", project_id=P2, floor_id="f2")
+    # 2026-11-30: locations are project setup (admin / project manager);
+    # a superintendent is refused whatever the project.
+    from fastapi import HTTPException
+    with pytest.raises(HTTPException) as e:
+        _patch_location("super1", name="x")
+    assert e.value.status_code == 403
+    out = _patch_location("pm1", project_id=P2, floor_id="f2")
     assert out.project_id == P2
-    rows = [w for w in world.project_access_watch.docs if w.get("user_id") == "super1"]
+    rows = [w for w in world.project_access_watch.docs if w.get("user_id") == "pm1"]
     assert rows and rows[0]["project_id"] == P2
