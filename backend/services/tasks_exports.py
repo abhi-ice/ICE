@@ -340,8 +340,10 @@ async def gather_lookahead_for_export(
       - assigned_crew (crew name lookup from current_crew_id then crew_id)
       - predecessor_status ("all_complete" / "X of Y complete" / "blocked_by_<code>")
 
-    Window: [start_date, start_date + days]. Default start = today.
+    Window: [start_date, start_date + days - 1], both ends included, the
+    same days as the look-ahead page. Default start = today.
     """
+    from services.schedule_filters import lookahead_window_end
     db = get_db()
     proj = await db.projects.find_one(
         tenant_filter(tenant_id, {"id": project_id}),
@@ -352,15 +354,14 @@ async def gather_lookahead_for_export(
             "project": None, "rows": [], "count": 0, "at_risk_count": 0,
             "tenant_id": tenant_id, "project_id": project_id,
             "window_start": (start_date or project_today()).isoformat(),
-            "window_end": ((start_date or project_today())
-                            + timedelta(days=days)).isoformat(),
+            "window_end": lookahead_window_end(start_date or project_today(), days).isoformat(),
             "days": days,
             "generated_at": datetime.now(timezone.utc).isoformat(),
             "filter_hash": _filter_hash({"p": project_id, "d": days}),
         }
 
     today_d = start_date or project_today(proj.get("timezone"))
-    end_d = today_d + timedelta(days=days)
+    end_d = lookahead_window_end(today_d, days)
     # pt.72: slip-aware look-ahead window (effective = projected when slipped,
     # else planned), matching the Lookahead page + DR grid.
     # Overdue unfinished tasks (planned finish before the window, still not

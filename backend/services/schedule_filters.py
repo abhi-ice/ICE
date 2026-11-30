@@ -28,6 +28,16 @@ def effective_schedule_overlap(start_iso: str, end_iso: str) -> dict:
     ]}
 
 
+def lookahead_window_end(start, days: int):
+    """Last day of a look-ahead that starts on `start` and covers `days`
+    days, both ends included: start + days - 1 (2026-11-30). A 14-day
+    look-ahead starting Monday 11/30 ends Sunday 12/13, the same two weeks
+    as the 2-week grid form. It used to be start + days, one day too many.
+    Fewer than 1 day counts as 1."""
+    from datetime import timedelta
+    return start + timedelta(days=max(1, int(days or 1)) - 1)
+
+
 def effective_start(task: dict) -> Optional[str]:
     """A task's effective start date string (projected if slipped, else planned)."""
     return task.get("projected_start_date") or task.get("planned_start")

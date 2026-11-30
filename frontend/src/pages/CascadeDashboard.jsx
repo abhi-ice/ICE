@@ -8,7 +8,7 @@ import api from "../lib/api";
 import { useProjects } from "../lib/projects";
 import { toast } from "../components/ui/sonner";
 import PageHelp from "../components/PageHelp";
-import { localISODate } from "../lib/dateUtil";
+import { localISODate, formatDateDisplay } from "../lib/dateUtil";
 
 const SEVERITY_TONE = {
   green: "bg-emerald-50 border-l-4 border-emerald-400",
@@ -208,7 +208,7 @@ export default function CascadeDashboard() {
                   className={`block p-2 rounded border text-xs ${tone}`}>
                   <div className="font-medium">{cell.trade}</div>
                   <div className="text-xs font-mono">
-                    {cell.date} · supply {cell.supply} / demand {cell.demand} · gap +{cell.gap}
+                    {formatDateDisplay(cell.date)} · supply {cell.supply} / demand {cell.demand} · gap +{cell.gap}
                   </div>
                   <div className="text-xs capitalize">
                     {cell.severity}{cell.is_critical_path ? " · CP" : ""}

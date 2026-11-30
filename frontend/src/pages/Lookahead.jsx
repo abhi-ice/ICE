@@ -14,7 +14,8 @@ import { Link } from "react-router-dom";
 // Tasks.jsx + Lookahead.jsx + the Gantt projected-shift overlay
 // all share one calendar-day computation. Behavior preserved for
 // the Gantt path (slip > 0 only -- acceleration is not a "slip").
-import { formatDateDisplay, slipDays, localISODate } from "../lib/dateUtil";
+import { formatDateDisplay, slipDays } from "../lib/dateUtil";
+import { dayIndex as ganttDayIndex, shiftIsoDate, barGeometry } from "../lib/ganttMath";
 import { canWriteSchedule } from "../lib/scheduleEdit";
 import { useCurrentUser } from "../lib/drPermissions";
 
@@ -449,11 +450,9 @@ function GanttView({ rows, days, onRefresh, canEdit = false }) {
 
   const dragRef = useRef(null);
 
-  const dayIndex = (iso) => {
-    if (!iso) return 0;
-    const d = new Date(iso); d.setHours(0, 0, 0, 0);
-    return Math.round((d - start) / 86400000);
-  };
+  // Dates are read as LOCAL calendar days (lib/ganttMath), never as
+  // universal-time midnight, which put every bar one day early in US time zones.
+  const dayIndex = (iso) => ganttDayIndex(iso, start);
 
   const onMouseDown = (e, t) => {
     // Overdue bars are drawn pinned at the window start, not at their
@@ -491,10 +490,7 @@ function GanttView({ rows, days, onRefresh, canEdit = false }) {
     const drag = dragRef.current;
     dragRef.current = null;
     if (!drag || !drag.deltaDays) return;
-    const shift = (iso) => {
-      const d = new Date(iso); d.setDate(d.getDate() + drag.deltaDays);
-      return localISODate(d);
-    };
+    const shift = (iso) => shiftIsoDate(iso, drag.deltaDays);
     try {
       await api.patch(`/tasks/${drag.taskId}`, {
         planned_start: shift(drag.origStart),
@@ -527,9 +523,14 @@ function GanttView({ rows, days, onRefresh, canEdit = false }) {
             const fIdx = dayIndex(t.planned_finish);
             // Overdue work finished (on paper) before the window; pin a short
             // bar at the window start instead of drawing it under
-            // the label column.
-            const left = t.overdue ? LABEL_W : LABEL_W + sIdx * DAY_PX;
-            const width = t.overdue ? DAY_PX * 2 : Math.max(DAY_PX, (fIdx - sIdx + 1) * DAY_PX);
+            // the label column. Other bars are clipped to the day columns
+            // (lib/ganttMath barGeometry): a bar that starts before the window
+            // begins at the first day instead of covering the activity name.
+            const geom = t.overdue
+              ? { left: LABEL_W, width: DAY_PX * 2, clippedStart: false, clippedEnd: false }
+              : barGeometry({ startIdx: sIdx, finishIdx: fIdx, totalDays, dayPx: DAY_PX, labelW: LABEL_W });
+            const left = geom ? geom.left : LABEL_W;
+            const width = geom ? geom.width : 0;
             const isCP = t.is_critical_path;
             // Bucket C1 Phase 4 — bar color reflects computed_status when
             // it's worse than CP; amber/red overrides regardless of CP.
@@ -544,29 +545,34 @@ function GanttView({ rows, days, onRefresh, canEdit = false }) {
             // showing how far the open delays push the finish.
             const projShiftDays = t.projected_finish_date && t.planned_finish && t.projected_finish_date > t.planned_finish
               ? slipDays(t.planned_finish, t.projected_finish_date) : 0;
-            const projWidth = projShiftDays > 0 ? projShiftDays * DAY_PX : 0;
+            // The slip overlay starts the day after the bar and is clipped to
+            // the window like the bar.
+            const projFrom = Math.max(fIdx + 1, 0);
+            const projTo = Math.min(fIdx + projShiftDays, totalDays - 1);
+            const projWidth = projShiftDays > 0 && projTo >= projFrom ? (projTo - projFrom + 1) * DAY_PX : 0;
+            const projLeft = LABEL_W + projFrom * DAY_PX;
             return (
               <div key={t.id} className="flex relative border-b border-slate-100 hover:bg-slate-50" style={{ height: ROW_H }} data-testid={`gantt-row-${t.activity_code}`}>
                 <div style={{ width: LABEL_W, minWidth: LABEL_W }} className="px-3 flex items-center gap-2 border-r border-slate-200 text-xs">
                   <span className="truncate">{t.description}</span>
                 </div>
-                <div
+                {geom && <div
                   id={`gbar-${t.id}`}
                   data-testid={`gantt-bar-${t.activity_code}`}
                   onMouseDown={(e) => onMouseDown(e, t)}
                   style={{ position: "absolute", left, top: 4, width, height: ROW_H - 8 }}
-                  className={`rounded text-white text-xs flex items-center px-2 ${t.overdue || !canEdit ? "cursor-default" : "cursor-grab"} select-none transition-transform ${barClass}`}
+                  className={`${geom.clippedStart ? "rounded-r" : geom.clippedEnd ? "rounded-l" : "rounded"} text-white text-xs flex items-center px-2 ${t.overdue || !canEdit ? "cursor-default" : "cursor-grab"} select-none transition-transform ${barClass}`}
                   title={t.overdue ? "Overdue: planned finish has passed but the activity is not complete. Change its dates on the Tasks page."
                     : cs === "blocked" ? "Blocked — open delay/RFI/work-item linked"
                     : cs === "behind" ? "Behind planned %"
                     : isCP ? "Critical path" : ""}
                 >
                   <span className="truncate">{t.description} · {t.pct_complete}%</span>
-                </div>
+                </div>}
                 {projWidth > 0 && !t.overdue && (
                   <div
-                    title={`Projected slip +${projShiftDays}d → ${t.projected_finish_date}`}
-                    style={{ position: "absolute", left: left + width, top: 4, width: projWidth, height: ROW_H - 8 }}
+                    title={`Projected slip +${projShiftDays}d → ${formatDateDisplay(t.projected_finish_date)}`}
+                    style={{ position: "absolute", left: projLeft, top: 4, width: projWidth, height: ROW_H - 8 }}
                     className="rounded-r border border-amber-400 bg-amber-100/70 text-amber-700 text-xs flex items-center justify-end px-1 select-none"
                   >
                     <span>+{projShiftDays}d</span>

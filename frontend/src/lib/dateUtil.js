@@ -22,6 +22,19 @@ export function localISODate(d) {
   return `${yyyy}-${mm}-${dd}`;
 }
 
+// The reverse: "YYYY-MM-DD" (or a longer ISO string) -> a Date at LOCAL
+// midnight of that calendar day (2026-11-30). `new Date("2026-12-02")` is
+// read as midnight in universal time, which is still 12/01 in every US time
+// zone, so anything that counted days from it landed one day early.
+// Returns null for empty or malformed input.
+export function parseLocalDate(iso) {
+  if (!iso) return null;
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(iso));
+  if (!m) return null;
+  const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+
 // CPM Part F (2026-05-15) -- single display-format point for date
 // columns app-wide. Every visible date string (Tasks, Lookahead,
 // Daily Reports, RFIs, Deliveries, Delays, QC, Safety, Photos,

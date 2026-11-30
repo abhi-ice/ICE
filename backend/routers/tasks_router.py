@@ -565,7 +565,10 @@ async def lookahead(
     # look-ahead export), not the server default timezone.
     from services.site_time import project_tz
     start_d = start or project_today(await project_tz(db, ctx["tenant_id"], project_id))
-    end_d = start_d + timedelta(days=days)
+    # Both ends included: a 14-day look-ahead is start .. start + 13, the
+    # same days as the export and the 2-week grid.
+    from services.schedule_filters import lookahead_window_end
+    end_d = lookahead_window_end(start_d, days)
     # pt.72: slip-aware look-ahead window — a task whose EFFECTIVE window
     # (projected when slipped, else planned) overlaps [start_d, end_d] is in
     # the 2WLA, so slipped tasks move into the right week instead of staying
@@ -626,10 +629,21 @@ async def dashboard_activities(
 ):
     db = get_db()
     from services.site_time import project_tz
-    from services.schedule_filters import effective_schedule_overlap, overdue_unfinished
+    from services.schedule_filters import (
+        effective_schedule_overlap, overdue_unfinished, lookahead_window_end,
+        ongoing_overhead_ids,
+    )
     start_d = project_today(await project_tz(db, ctx["tenant_id"], project_id))
     start_iso = start_d.isoformat()
-    end_iso = (start_d + timedelta(days=days)).isoformat()
+    end_iso = lookahead_window_end(start_d, days).isoformat()
+    # Same activities as the look-ahead (2026-11-30): contract
+    # administration (bonds, notice to proceed, substantial completion
+    # paperwork) and ongoing overhead (general conditions and the like) are
+    # left out here too, so the dashboard and the look-ahead never disagree
+    # about what is coming up (services/schedule_filters.find_window_and_overdue).
+    overhead = await ongoing_overhead_ids(db, tenant_filter(
+        ctx["tenant_id"], {"project_id": project_id, "status": {"$ne": "deleted"},
+                           "work_category": {"$ne": "contract_administration"}}))
     eff_start = {"$ifNull": ["$projected_start_date", "$planned_start"]}
     eff_finish = {"$ifNull": ["$projected_finish_date", "$planned_finish"]}
     open_work = {"status": {"$nin": ["complete", "deleted"]}}
@@ -662,7 +676,8 @@ async def dashboard_activities(
         match = tenant_filter(ctx["tenant_id"], {
             "project_id": project_id, **open_work, **extra,
             "created_in_field": {"$ne": True},
-            "id": {"$nin": list(seen)},
+            "work_category": {"$ne": "contract_administration"},
+            "id": {"$nin": list(seen | overhead)},
         })
         pipeline = [
             {"$match": match},

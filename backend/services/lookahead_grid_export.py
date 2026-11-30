@@ -67,24 +67,10 @@ def _mdy(d: Optional[date]) -> str:
 
 
 async def _calendar(db, tenant_id: str, project: dict):
-    """(workweek set of weekday ints, holidays frozenset) for the project."""
-    from services.working_days import FEDERAL_HOLIDAYS
-    default = (frozenset({0, 1, 2, 3, 4}), FEDERAL_HOLIDAYS)
-    if not project.get("calendar_id"):
-        return default  # no project calendar: Monday-Friday, federal holidays
-    cal = await db.calendars.find_one(tenant_filter(tenant_id, {"id": project["calendar_id"]}), {"_id": 0})
-    if not cal:
-        return default
-    raw_hol = cal.get("extra_holidays") or cal.get("holidays") or []
-    extra = frozenset(x for x in (_d(h) for h in raw_hol) if x)
-    hol = (FEDERAL_HOLIDAYS | extra) if cal.get("use_federal", True) else extra
-    if cal.get("workweek"):
-        ww = frozenset(int(x) for x in cal["workweek"])
-    elif cal.get("work_days_per_week"):
-        ww = frozenset(range(max(1, min(7, int(cal["work_days_per_week"])))))
-    else:
-        ww = default[0]
-    return ww, hol
+    """(workweek set of weekday ints, holidays frozenset) for the project.
+    Shared with the calendar reconciliation page (services/project_calendar)."""
+    from services.project_calendar import project_calendar_rules
+    return await project_calendar_rules(db, tenant_id, project)
 
 
 def _is_field_work(t: dict) -> bool:

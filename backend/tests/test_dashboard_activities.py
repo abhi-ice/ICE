@@ -125,7 +125,8 @@ def test_priority_order_and_exclusions(frozen_today):
         assert by["IP_EARLY"]["overdue"] is False and by["IP_EARLY"]["group"] == "in_progress"
         assert by["SOON_A"]["group"] == "starting_soon"
         assert by["IP_SLIP"]["projected_finish_date"] == "2026-11-25"
-        assert out["window_start"] == "2026-11-16" and out["window_end"] == "2026-11-30"
+        # 14 days with both ends included: 11/16 .. 11/29 (2026-11-30 fix).
+        assert out["window_start"] == "2026-11-16" and out["window_end"] == "2026-11-29"
         # Only the light-weight fields come back (no _id, no sort helper).
         assert "_id" not in by["OD_OLD"] and "_sort_date" not in by["OD_OLD"]
         assert "tenant_id" not in by["OD_OLD"]
@@ -181,3 +182,33 @@ def test_read_only_and_route_registered(frozen_today):
     _run(body)
     paths = {getattr(r, "path", None) for r in tasks_router.router.routes}
     assert "/projects/{project_id}/dashboard-activities" in paths
+
+
+@needs_db
+def test_same_activities_as_the_look_ahead(frozen_today):
+    """2026-11-30 staging regression: the dashboard listed Substantial
+    completion (contract administration) while the look-ahead left it out.
+    Both now leave out contract administration and ongoing overhead."""
+    from routers import tasks_router
+
+    spec = SPEC + [
+        ("SUBST", "2026-11-20", "2026-11-20", {"work_category": "contract_administration",
+                                               "is_milestone": True}),
+        ("GC", "2026-06-01", "2027-06-30", {"pct_complete": 40, "status": "in_progress",
+                                            "actual_start": "2026-06-01"}),
+    ]
+
+    async def body(db, tenant):
+        pid = await _seed(db, tenant, spec)
+        # The look-ahead returns full Task records, which need created_at.
+        await db.tasks.update_many({"tenant_id": tenant},
+                                   {"$set": {"created_at": "2026-11-01T00:00:00+00:00"}})
+        out = await tasks_router.dashboard_activities(pid, days=14, limit=50, ctx=_ctx(tenant))
+        codes = {r["activity_code"] for r in out["items"]}
+        assert "SUBST" not in codes and "GC" not in codes
+        la = await tasks_router.lookahead(pid, days=14, start=TODAY, ctx=_ctx(tenant))
+        la_codes = {t.activity_code for t in la}
+        assert "SUBST" not in la_codes and "GC" not in la_codes
+        # Every dashboard row is also on the look-ahead for the same 14 days.
+        assert codes <= la_codes
+    _run(body)

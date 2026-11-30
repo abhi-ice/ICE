@@ -403,6 +403,16 @@ async def _gather_data(
             else:
                 r["added_post_submit_note"] = ""
     _annotate_edits(delays)
+    # Delay length (2026-11-30): fill delay_days from the fields daily
+    # reports actually write; see delay_length_days.
+    from services.site_time import project_today as _ptoday
+    as_of = min(end, _ptoday(project.get("timezone")))
+    for d in delays:
+        days, source = delay_length_days(d, as_of)
+        d["entered_delay_days"] = d.get("delay_days")
+        d["delay_days"] = days
+        d["delay_days_source"] = source
+        d["days_open"] = _days_open(d, as_of)
     _annotate_edits(photos)
     _annotate_edits(coord)
     _annotate_edits(gating_entities)
@@ -605,6 +615,68 @@ async def _gather_data(
     }
 
 
+def _as_date(v) -> Optional[date]:
+    if v is None or v == "":
+        return None
+    if isinstance(v, datetime):
+        return v.date()
+    if isinstance(v, date):
+        return v
+    try:
+        return date.fromisoformat(str(v)[:10])
+    except ValueError:
+        return None
+
+
+def _num(v) -> Optional[float]:
+    try:
+        return None if v is None or v == "" or isinstance(v, bool) else float(v)
+    except (TypeError, ValueError):
+        return None
+
+
+def _days_open(d: dict, as_of: date) -> Optional[int]:
+    """Calendar days from the log date to the resolved date (or to as_of
+    while the delay is still open). None when the log date is unknown."""
+    logged = _as_date(d.get("logged_date") or d.get("date"))
+    if logged is None:
+        return None
+    resolved = _as_date(d.get("resolved_date"))
+    stop = resolved if resolved else as_of
+    return max(0, (stop - logged).days)
+
+
+def delay_length_days(d: dict, as_of: date) -> tuple[float, str]:
+    """How many days a delay cost, and which record said so (2026-11-30).
+
+    The analysis used to read only `delay_days`, an old field that delays
+    logged from a daily report leave empty, so every delay showed 0 days.
+    The first of these that is present wins:
+      1. delay_days typed on the delay (older records);
+      2. actual_impact_days, the working days counted when it was resolved;
+      3. the largest estimated impact on any linked activity
+         (per_task_impacts.projected_impact_days; linked activities run side
+         by side, so the impacts are not added up);
+      4. the calendar days it has been open (log date to resolved date, or
+         to the end of the report range while still open).
+    Returns (days, source label)."""
+    typed = _num(d.get("delay_days"))
+    if typed is not None and typed > 0:
+        return round(typed, 2), "entered"
+    actual = _num(d.get("actual_impact_days"))
+    if actual is not None:
+        return round(actual, 2), "actual impact (working days)"
+    est = [_num((i or {}).get("projected_impact_days")) for i in (d.get("per_task_impacts") or [])
+           if isinstance(i, dict)]
+    est = [x for x in est if x is not None]
+    if est and max(est) > 0:
+        return round(max(est), 2), "estimated impact (working days)"
+    open_days = _days_open(d, as_of)
+    if open_days is not None:
+        return float(open_days), "days open"
+    return 0.0, "unknown"
+
+
 def _summarize_attribution(delays: list[dict], gates: list[dict]) -> dict:
     by_owner: dict[str, dict] = {}
     for d in delays:
@@ -728,7 +800,8 @@ def _render_docx(data: dict) -> bytes:
     P(f"{len(delays)} delay event(s) in range.")
     table(delays, [
         ("id", "ID"), ("logged_date", "Date"), ("cause_class", "Type"),
-        ("delay_days", "Days"), ("owner_attribution", "Owner"),
+        ("delay_days", "Days"), ("delay_days_source", "Days based on"),
+        ("owner_attribution", "Owner"),
         ("linked_task_ids", "Gated activities"), ("status", "Status"),
         ("edits_summary", "Post-submit edits"),
     ])
@@ -1079,7 +1152,10 @@ def _render_pdf(data: dict, generation_id: str) -> bytes:
         date_s = html.escape(str(d.get("logged_date") or ""))
         desc = html.escape(str(d.get("description") or d.get("id"))[:120])
         link = _link("detail", "/delays/" + str(d.get("id") or ""))
-        return f"<li>{date_s} — {desc} ({link})</li>"
+        days = d.get("delay_days")
+        days_s = (f" — {days:g} day(s), {html.escape(str(d.get('delay_days_source') or ''))}"
+                  if isinstance(days, (int, float)) else "")
+        return f"<li>{date_s} — {desc}{days_s} ({link})</li>"
 
     def _gate_row(i, g):
         num = html.escape(str(g.get("entity_number") or ""))

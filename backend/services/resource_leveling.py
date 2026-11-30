@@ -73,6 +73,47 @@ def _date_iter(start: date, end: date):
         d += timedelta(days=1)
 
 
+def _working_span(ps: date, pf: date, workweek: frozenset, holidays: frozenset) -> int:
+    """Working days in [ps, pf] that an activity's hours are spread over
+    (every calendar day when it has none, so nothing divides by zero)."""
+    from services.project_calendar import is_working
+    n = sum(1 for d in _date_iter(ps, pf) if is_working(d, workweek, holidays))
+    return n if n > 0 else (pf - ps).days + 1
+
+
+class ProjectWorkingDays:
+    """Answers "is this date a working day on that project?" from each
+    project's own calendar (services/project_calendar: its workweek and
+    holidays; Monday to Friday plus federal holidays without one), reading
+    each project's calendar once (2026-11-30).
+
+    Crew demand is only real on working days. Demand used to be spread over
+    every calendar day of an activity, so weekends showed up as shortages
+    ("Drywall 12/05 (Saturday): supply 0 / demand 4")."""
+
+    def __init__(self, db, tenant_id: str):
+        self._db = db
+        self._tenant_id = tenant_id
+        self._rules: dict = {}
+
+    async def rules(self, project_id: Optional[str]):
+        from services.project_calendar import project_calendar_rules
+        if project_id not in self._rules:
+            proj = None
+            if project_id:
+                proj = await self._db.projects.find_one(
+                    tenant_filter(self._tenant_id, {"id": project_id}),
+                    {"_id": 0, "calendar_id": 1},
+                )
+            self._rules[project_id] = await project_calendar_rules(self._db, self._tenant_id, proj)
+        return self._rules[project_id]
+
+    async def is_working(self, project_id: Optional[str], d: date) -> bool:
+        from services.project_calendar import is_working
+        workweek, holidays = await self.rules(project_id)
+        return is_working(d, workweek, holidays)
+
+
 def _severity_for_gap(*, supply: int, demand: int, on_cp: bool) -> str:
     """Returns one of GapSeverity literal values."""
     if demand <= 0:
@@ -157,10 +198,14 @@ async def compute_demand_for_trade(
         lambda: {"demanded": 0, "hours": 0.0, "on_cp": False,
                   "project_ids": []},
     )
+    working = ProjectWorkingDays(db, tenant_id)
     async for r in rows:
         try:
             d = date.fromisoformat(str(r["date"])[:10])
         except Exception:
+            continue
+        # Demand stored on a project's day off (older rows) is not real.
+        if not await working.is_working(r.get("project_id"), d):
             continue
         slot = out[d]
         slot["demanded"] += int(r.get("demanded_headcount") or 0)
@@ -267,6 +312,7 @@ async def get_cross_project_view(
     }
 
     db = get_db()
+    working = ProjectWorkingDays(db, tenant_id)
     for trade in trades:
         supply = await compute_supply_for_trade(tenant_id, trade, start, end)
         # Per-trade demand WITH optional project filter applied.
@@ -289,6 +335,10 @@ async def get_cross_project_view(
             try:
                 d = date.fromisoformat(str(r["date"])[:10])
             except Exception:
+                continue
+            # Demand stored on a project's day off (older rows) is not
+            # real: it is not a shortage.
+            if not await working.is_working(r.get("project_id"), d):
                 continue
             slot = per_date[d]
             slot["demanded"] += int(r.get("demanded_headcount") or 0)
@@ -807,6 +857,8 @@ async def recompute_demand_for_project(
     added = 0
     now_iso = datetime.now(timezone.utc).isoformat()
     per_tuple: dict[tuple[str, str], dict] = {}
+    from services.project_calendar import is_working
+    workweek, holidays = await ProjectWorkingDays(db, tenant_id).rules(project_id)
     for t in tasks:
         rtrade = t.get("required_trade")
         rcount = int(t.get("required_headcount") or 0)
@@ -825,10 +877,13 @@ async def recompute_demand_for_project(
         we = min(pf, horizon)
         if we < ws:
             continue
-        span = (pf - ps).days + 1
+        # Crew demand lands on the project's working days only (2026-11-30).
+        span = _working_span(ps, pf, workweek, holidays)
         per_day_hours = rhours / span if span > 0 else rhours
         cp = bool(t.get("is_critical_path"))
         for d in _date_iter(ws, we):
+            if not is_working(d, workweek, holidays):
+                continue
             key = (rtrade, d.isoformat())
             slot = per_tuple.get(key)
             if slot is None:
@@ -900,6 +955,8 @@ async def recompute_demand_for_dates(
          "is_critical_path": 1},
     ).to_list(length=None)
     per_tuple: dict[tuple[str, str], dict] = {}
+    from services.project_calendar import is_working
+    workweek, holidays = await ProjectWorkingDays(db, tenant_id).rules(project_id)
     for t in tasks:
         rtrade = t.get("required_trade")
         rcount = int(t.get("required_headcount") or 0)
@@ -911,11 +968,14 @@ async def recompute_demand_for_dates(
             pf = date.fromisoformat(str(effective_finish(t))[:10])
         except Exception:
             continue
-        span = (pf - ps).days + 1
+        # Crew demand lands on the project's working days only (2026-11-30).
+        span = _working_span(ps, pf, workweek, holidays)
         per_day_hours = rhours / span if span > 0 else rhours
         cp = bool(t.get("is_critical_path"))
         for d in dates_list:
             if d < ps or d > pf:
+                continue
+            if not is_working(d, workweek, holidays):
                 continue
             key = (rtrade, d.isoformat())
             slot = per_tuple.setdefault(key, {
