@@ -8,15 +8,19 @@ import { useCallback, useEffect, useState } from "react";
 import { AlertTriangle, CheckCircle2, Eye, ShieldCheck, UserPlus } from "lucide-react";
 import api from "../../lib/api";
 import { toast } from "../ui/sonner";
+import { formatDateTimeDisplay } from "../../lib/dateUtil";
+import { watchActivity } from "../../lib/accessReportText";
+import { roleName } from "../../lib/rolePermissions";
 
 function errorText(ex, fallback) {
   const detail = ex?.response?.data?.detail;
   return typeof detail === "string" && detail ? detail : fallback;
 }
 
+// MM/DD/YYYY h:mm AM, like the rest of the app.
 function when(iso) {
   if (!iso) return "";
-  try { return new Date(iso).toLocaleString(); } catch { return iso; }
+  return formatDateTimeDisplay(iso);
 }
 
 export default function AccessReport({ onChanged, onSelectProject }) {
@@ -117,7 +121,7 @@ export default function AccessReport({ onChanged, onSelectProject }) {
             <ul className="divide-y divide-slate-100 border border-slate-100 rounded">
               {noProjects.map((r) => (
                 <li key={r.user_id} className="p-2 flex flex-wrap items-center gap-2">
-                  <span className="grow min-w-[160px]">{who(r)} <span className="text-xs text-slate-500">({r.role})</span></span>
+                  <span className="grow min-w-[160px]">{who(r)} <span className="text-xs text-slate-500">({roleName(r.role)})</span></span>
                   <select value={picks[r.user_id] || ""} data-testid={`par-pick-${r.user_id}`}
                     onChange={(e) => setPicks({ ...picks, [r.user_id]: e.target.value })}
                     className="h-8 max-md:min-h-[44px] px-2 rounded border border-slate-300 bg-white text-sm max-w-full">
@@ -174,7 +178,7 @@ export default function AccessReport({ onChanged, onSelectProject }) {
                   <span className="grow min-w-[160px] break-words [overflow-wrap:anywhere]">
                     {who(w)} on <strong>{w.project_name || w.project_id}</strong>
                     <span className="block text-xs text-slate-500 break-all">
-                      {w.write ? "Change" : "View"} · {w.method} {w.route} · {w.count ? `${w.count}×` : "background download only"}{w.count && w.prefetch_count ? ` (+${w.prefetch_count} background)` : ""} · last {when(w.last_at)}
+                      {watchActivity(w)} · {w.count ? `${w.count}×` : "background download only"}{w.count && w.prefetch_count ? ` (+${w.prefetch_count} background)` : ""} · last {when(w.last_at)}
                     </span>
                   </span>
                   {w.still_member === false

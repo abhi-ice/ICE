@@ -17,17 +17,24 @@ import { formatDateDisplay } from "../lib/dateUtil";
 import { confirmAction } from "../lib/confirmAction";
 // Per-project access (2026-11-16): "before you switch it on" report.
 import AccessReport from "../components/team/AccessReport";
+// 11/30/2026 regression: same role rules as the server, plain role names.
+import { useCurrentUser } from "../lib/drPermissions";
+import {
+  canInviteTeammates, canSeeAccessReport, canManageMembersOf, roleName,
+} from "../lib/rolePermissions";
 
 // Bucket J Phase 3 (2026-05-11) -- specialty roles join the dropdown.
 // submittal_tech + scheduling_engineer carry write power on their
 // specialty surfaces; everywhere else they're read-only.
+// Values match ProjectMemberRole in backend/models.py; labels are plain
+// words (the short name in the member list comes from roleName).
 const ROLES = [
-  { value: "pm",                  label: "PM (full access + member management)" },
+  { value: "pm",                  label: "Project manager (everything, including who has access)" },
   { value: "super",               label: "Superintendent" },
   { value: "foreman",             label: "Foreman" },
-  { value: "viewer",              label: "Viewer (read-only)" },
-  { value: "submittal_tech",      label: "Submittal Tech (write submittals only)" },
-  { value: "scheduling_engineer", label: "Scheduling Engineer (write schedule only)" },
+  { value: "viewer",              label: "Viewer (read only)" },
+  { value: "submittal_tech",      label: "Submittal technician (can change submittals only)" },
+  { value: "scheduling_engineer", label: "Scheduling engineer (can change the schedule only)" },
 ];
 
 const ROLE_PILL = {
@@ -41,6 +48,12 @@ const ROLE_PILL = {
 
 export default function ProjectAccess() {
   const navigate = useNavigate();
+  const user = useCurrentUser();
+  // Inviting new people and the per-project access check are for admins with
+  // access to every project (the server refuses everyone else), so other
+  // roles never call or see them.
+  const canInvite = canInviteTeammates(user);
+  const showAccessReport = canSeeAccessReport(user);
   const [projects, setProjects] = useState([]);
   const [selectedId, setSelectedId] = useState(null);
   const [members, setMembers] = useState(null);   // {project_id, project_name, members:[]}
@@ -61,24 +74,29 @@ export default function ProjectAccess() {
       setError(e.response?.data?.detail || "Couldn't load projects");
     } finally { setLoadingProjects(false); }
   };
-  useEffect(() => { loadProjects(); }, []);
+  useEffect(() => { loadProjects(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const loadMembers = async (pid) => {
     if (!pid) { setMembers(null); return; }
     setLoadingMembers(true); setError(null);
     try {
-      const [m, e] = await Promise.all([
-        api.get(`/projects/${pid}/members`),
-        api.get(`/projects/${pid}/eligible-members`).catch(() => ({ data: [] })),
-      ]);
+      const m = await api.get(`/projects/${pid}/members`);
       setMembers(m.data);
+      // The people who could be added are only asked for when the user may
+      // manage this project's members (the server refuses everyone else).
+      let e = { data: [] };
+      if (canManageMembersOf(user, m.data?.members)) {
+        e = await api.get(`/projects/${pid}/eligible-members`).catch(() => ({ data: [] }));
+      }
       setEligible(Array.isArray(e.data) ? e.data : []);
     } catch (e) {
       setError(e.response?.data?.detail || "Couldn't load members");
       setMembers(null);
     } finally { setLoadingMembers(false); }
   };
-  useEffect(() => { loadMembers(selectedId); /* eslint-disable-next-line */ }, [selectedId]);
+  // Reload when the project changes, or when the signed-in user (and so what
+  // they may manage) changes.
+  useEffect(() => { loadMembers(selectedId); }, [selectedId, user?.id, user?.role]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const onAddMember = async (userId, role) => {
     try {
@@ -123,6 +141,8 @@ export default function ProjectAccess() {
     }
   };
 
+  const canManage = !!members && canManageMembersOf(user, members.members);
+
   return (
     /* pt.36: dropped p-4 sm:p-6 -- AppLayout main already pads p-6.
        Earlier pt.35 sweep only caught `p-6`; the `p-4 sm:p-6` and
@@ -132,17 +152,20 @@ export default function ProjectAccess() {
         <ShieldCheck className="h-5 w-5 text-slate-700" />
         <h1 className="text-xl font-semibold text-slate-800">Project Access</h1>
         <span className="ml-2 text-xs text-slate-500 max-md:hidden">
-          Manage who can see and act on each project. PMs and Admins only.
+          Manage who can see and act on each project. Admins and project managers only.
         </span>
         <span className="flex-1" />
         {/* pt.69: "Add member" only grants EXISTING org users access to a
             project. To bring a NEW person into the org, you invite them on the
-            Team page — this shortcut routes there. */}
+            Team page — this shortcut routes there. Only shown to those who
+            may invite (admins with access to every project). */}
+        {canInvite && (
         <button data-testid="pa-send-invite" onClick={() => navigate("/team")}
-          title="Invite a new teammate to your organization (Team page)"
+          title="Invite a new teammate to your company (Team page)"
           className="sbtn sbtn-sm sbtn-secondary shrink-0">
           <Mail className="h-3.5 w-3.5" /> Send invite
         </button>
+        )}
       </header>
 
       {error && (
@@ -156,9 +179,11 @@ export default function ProjectAccess() {
         </div>
       )}
 
+      {showAccessReport && (
       <AccessReport
         onChanged={(pid) => { if (pid && pid === selectedId) loadMembers(selectedId); }}
         onSelectProject={(pid) => setSelectedId(pid)} />
+      )}
 
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
         {/* Projects list (left) */}
@@ -170,7 +195,7 @@ export default function ProjectAccess() {
             <div className="p-3 text-xs text-slate-500">Loading…</div>
           ) : !projects.length ? (
             <div data-testid="pa-empty-projects" className="p-3 text-xs text-slate-500">
-              No projects in this tenant yet.
+              No projects yet.
             </div>
           ) : (
             <ul className="text-sm">
@@ -202,17 +227,44 @@ export default function ProjectAccess() {
             <>
               <div className="p-3 border-b border-slate-100 flex items-center justify-between">
                 <div className="font-medium text-sm">{members.project_name}</div>
+                {canManage && (
                 <Button data-testid="pa-add-trigger" onClick={() => setAddOpen(true)}
-                  className="bg-blue-600 hover:bg-blue-700 h-8 px-3 text-xs gap-1">
+                  className="bg-blue-600 hover:bg-blue-700 h-8 max-md:min-h-[44px] px-3 text-xs gap-1">
                   Add member
                 </Button>
+                )}
               </div>
               {!members.members.length ? (
                 <div data-testid="pa-empty-members" className="p-6 text-center text-sm text-slate-500">
-                  No members yet. Click <strong>Add member</strong> to grant access.
+                  {canManage
+                    ? <>No members yet. Click <strong>Add member</strong> to grant access.</>
+                    : "No members yet."}
                 </div>
               ) : (
-                <div className="max-md:overflow-x-auto">
+                <>
+                {/* Phone (<768px): one card per member, so nothing scrolls
+                    sideways. The table below is unchanged from 768px up. */}
+                <ul className="md:hidden divide-y divide-slate-100" data-testid="pa-member-cards">
+                  {members.members.map((m) => (
+                    <li key={m.id} data-testid={`pa-member-card-${m.user_id}`} className="p-3 flex items-start gap-2">
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="font-medium text-slate-800 break-words [overflow-wrap:anywhere]">
+                          {m.user_full_name || m.user_email}
+                        </div>
+                        {m.user_full_name && m.user_email && (
+                          <div className="text-xs text-slate-500 break-all">{m.user_email}</div>
+                        )}
+                        <MemberRole member={m} canManage={canManage} onChangeRole={onChangeRole}
+                          testid={`pa-role-m-${m.user_id}`} className="w-full" />
+                        <div className="text-xs text-slate-500">Added {formatDateDisplay(m.added_at)}</div>
+                      </div>
+                      {canManage && (
+                        <RemoveButton member={m} onRemove={onRemove} testid={`pa-remove-m-${m.user_id}`} />
+                      )}
+                    </li>
+                  ))}
+                </ul>
+                <div className="max-md:hidden">
                 <table className="w-full text-sm">
                   <thead className="bg-slate-50 border-b border-slate-200 text-xs">
                     <tr>
@@ -231,29 +283,23 @@ export default function ProjectAccess() {
                           <div className="text-xs text-slate-500">{m.user_email}</div>
                         </td>
                         <td className="p-2">
-                          <select data-testid={`pa-role-${m.user_id}`}
-                            value={m.role_on_project}
-                            onChange={(e) => onChangeRole(m, e.target.value)}
-                            className={`h-7 max-md:min-h-[44px] px-2 rounded text-xs border ${ROLE_PILL[m.role_on_project]}`}>
-                            {ROLES.map((r) => <option key={r.value} value={r.value}>{r.value}</option>)}
-                          </select>
+                          <MemberRole member={m} canManage={canManage} onChangeRole={onChangeRole}
+                            testid={`pa-role-${m.user_id}`} />
                         </td>
                         <td className="p-2 font-mono text-xs text-slate-500">
                           {formatDateDisplay(m.added_at)}
                         </td>
                         <td className="p-2 text-right">
-                          <button data-testid={`pa-remove-${m.user_id}`}
-                            onClick={() => onRemove(m)}
-                            className="h-7 w-7 max-md:min-h-[44px] max-md:min-w-[44px] grid place-items-center rounded hover:bg-rose-50 text-rose-500"
-                            title="Remove member">
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
+                          {canManage && (
+                            <RemoveButton member={m} onRemove={onRemove} testid={`pa-remove-${m.user_id}`} />
+                          )}
                         </td>
                       </tr>
                     ))}
                   </tbody>
                 </table>
                 </div>
+                </>
               )}
             </>
           )}
@@ -272,25 +318,61 @@ export default function ProjectAccess() {
   );
 }
 
+// The member's role on the project: a picker for those who may change it,
+// plain text for everyone else. Options show plain role names.
+function MemberRole({ member, canManage, onChangeRole, testid, className = "" }) {
+  const value = member.role_on_project;
+  if (!canManage) {
+    return (
+      <span data-testid={testid}
+        className={`inline-block px-2 py-0.5 rounded text-xs ${ROLE_PILL[value] || "bg-slate-100 text-slate-700"}`}>
+        {roleName(value)}
+      </span>
+    );
+  }
+  const known = ROLES.some((r) => r.value === value);
+  return (
+    <select data-testid={testid} aria-label="Role on project"
+      value={value}
+      onChange={(e) => onChangeRole(member, e.target.value)}
+      className={`h-7 max-md:min-h-[44px] px-2 rounded text-xs border ${ROLE_PILL[value] || ""} ${className}`}>
+      {!known && value && <option value={value}>{roleName(value)}</option>}
+      {ROLES.map((r) => <option key={r.value} value={r.value}>{roleName(r.value)}</option>)}
+    </select>
+  );
+}
+
+function RemoveButton({ member, onRemove, testid }) {
+  return (
+    <button data-testid={testid} type="button"
+      onClick={() => onRemove(member)}
+      aria-label="Remove member"
+      className="h-7 w-7 max-md:min-h-[44px] max-md:min-w-[44px] grid place-items-center rounded hover:bg-rose-50 text-rose-500 shrink-0"
+      title="Remove member">
+      <Trash2 className="h-3.5 w-3.5" />
+    </button>
+  );
+}
+
 function AddMemberForm({ eligible, onAdd, onCancel }) {
   const [userId, setUserId] = useState("");
   const [role, setRole] = useState("viewer");
   return (
     <div className="space-y-3 text-sm">
       <div>
-        <FieldLabel required className="field-label">Tenant user</FieldLabel>
+        <FieldLabel required className="field-label">Person</FieldLabel>
         {!eligible.length ? (
           <div className="text-xs text-slate-500 italic">
-            No eligible tenant users. All active users are already members.
+            Everyone in the company is already a member of this project.
           </div>
         ) : (
           <select data-testid="pa-add-user" value={userId}
             onChange={(e) => setUserId(e.target.value)}
             className="w-full h-9 px-2 rounded border border-slate-300 bg-white text-sm">
-            <option value="">Select user…</option>
+            <option value="">Pick a person…</option>
             {eligible.map((u) => (
               <option key={u.id} value={u.id}>
-                {u.full_name || u.email} ({u.role})
+                {u.full_name || u.email}{u.role ? ` (${roleName(u.role)})` : ""}
               </option>
             ))}
           </select>

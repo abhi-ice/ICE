@@ -10,6 +10,7 @@ import FieldLabel from "../components/forms/FieldLabel";
 // CPM Part G (2026-05-15) -- planned_completion_date rendered
 // MM/DD/YYYY via the lib/dateUtil chokepoint.
 import { formatDateDisplay } from "../lib/dateUtil";
+import { useRolePermissions } from "../lib/rolePermissions";
 
 // Followup-fix 6 (2026-05-07): TIA header inputs added to project form
 // so TIA Section 1 (Project Header) renders real values instead of nulls.
@@ -272,11 +273,10 @@ export default function Projects() {
     }
   };
 
-  const userRole = (() => {
-    try { return (JSON.parse(localStorage.getItem("ice.user") || "null")?.role || "").toLowerCase(); }
-    catch { return ""; }
-  })();
-  const isAdmin = userRole === "admin";
+  // Same role rules as the server (lib/rolePermissions): only an admin or a
+  // project manager may create or change a project; only an admin deletes.
+  // Everyone else sees the list without New project, Edit or Delete.
+  const { canManageProjects: canManage, canDeleteProject: isAdmin } = useRolePermissions();
 
   const openCreate = () => {
     setEditId(null);
@@ -392,12 +392,14 @@ export default function Projects() {
           <p className="text-sm text-muted-foreground page-desc">All federal contracts in this tenant.</p>
         </div>
         <Dialog open={open} onOpenChange={(v) => { setOpen(v); if (!v) { setEditId(null); setForm(EMPTY_FORM); setEngineLocked(false); setMppFile(null); } }}>
+          {canManage && (
           <DialogTrigger asChild>
             {/* pt.40: page-header tier = sbtn-md (32px), no Plus icon. */}
             <button data-testid="new-project-button" onClick={openCreate} className="sbtn sbtn-md sbtn-primary">
               New project
             </button>
           </DialogTrigger>
+          )}
           <DialogContent>
             <DialogHeader><DialogTitle>{editId ? "Edit project" : "New project"}</DialogTitle></DialogHeader>
             <div className="space-y-3">
@@ -649,6 +651,7 @@ export default function Projects() {
                   <td className="tabular-nums" data-label="Value">{p.contract_value_usd ? `$${(p.contract_value_usd / 1_000_000).toFixed(2)}M` : "—"}</td>
                   <td className="font-mono text-xs" data-label="Plan finish">{formatDateDisplay(p.planned_completion_date)}</td>
                   <td className="text-right pr-3 col-fullwidth">
+                    {canManage && (
                     <button
                       data-testid={`edit-project-${p.id}`}
                       onClick={() => openEdit(p)}
@@ -656,6 +659,7 @@ export default function Projects() {
                     >
                       <Pencil className="h-3 w-3" /> Edit
                     </button>
+                    )}
                     {isAdmin && (
                       <button
                         data-testid={`delete-project-${p.id}`}

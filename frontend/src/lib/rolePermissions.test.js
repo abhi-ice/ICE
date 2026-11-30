@@ -1,6 +1,8 @@
 import {
   isManager, canWriteFieldRecords, isReadOnlyRole, isFullAdmin,
   canDeleteFieldRecord, canDeleteCompanyListEntry, canSeePage, pageAccessMessage,
+  canManageProjects, canDeleteProject, canInviteTeammates, canSeeAccessReport,
+  canManageMembersOf, roleName,
 } from "./rolePermissions";
 
 const u = (role, id = "u1", extra = {}) => ({ id, role, ...extra });
@@ -66,5 +68,57 @@ describe("admin pages", () => {
   test("pages without a rule are open", () => {
     expect(canSeePage("/daily-reports", u("viewer"))).toBe(true);
     expect(canSeePage("/daily-reports", null)).toBe(true);
+  });
+});
+
+describe("projects and Project Access role rules (11/30/2026 re-check)", () => {
+  const ALL = ["admin", "pm", "px", "super", "pe", "foreman", "viewer", "submittal_tech", "scheduling_engineer"];
+
+  test("New project and Edit: admin or project manager only (server create/change rule)", () => {
+    expect(ALL.filter((r) => canManageProjects(u(r)))).toEqual(["admin", "pm"]);
+    expect(canManageProjects(null)).toBe(false);
+  });
+
+  test("Delete project: admin only", () => {
+    expect(ALL.filter((r) => canDeleteProject(u(r)))).toEqual(["admin"]);
+  });
+
+  test("Send invite and the access check: admins with access to every project", () => {
+    expect(canInviteTeammates(u("admin"))).toBe(true);
+    expect(canSeeAccessReport(u("admin"))).toBe(true);
+    expect(canInviteTeammates(u("admin", "a1", { access_scope: "assigned" }))).toBe(false);
+    expect(canSeeAccessReport(u("admin", "a1", { access_scope: "assigned" }))).toBe(false);
+    ["pm", "px", "super", "viewer"].forEach((r) => {
+      expect(canInviteTeammates(u(r))).toBe(false);
+      expect(canSeeAccessReport(u(r))).toBe(false);
+    });
+  });
+
+  test("managing one project's members mirrors the server rule", () => {
+    const members = [
+      { user_id: "pm1", role_on_project: "pm" },
+      { user_id: "pm2", role_on_project: "viewer" },
+      { user_id: "a2", role_on_project: "viewer" },
+      { user_id: "s1", role_on_project: "pm" },
+    ];
+    expect(canManageMembersOf(u("admin", "a1"), [])).toBe(true);
+    expect(canManageMembersOf(u("admin", "a2", { access_scope: "assigned" }), members)).toBe(true);
+    expect(canManageMembersOf(u("admin", "a3", { access_scope: "assigned" }), members)).toBe(false);
+    expect(canManageMembersOf(u("pm", "pm1"), members)).toBe(true);
+    expect(canManageMembersOf(u("pm", "pm2"), members)).toBe(false);
+    expect(canManageMembersOf(u("pm", "pm3"), members)).toBe(false);
+    expect(canManageMembersOf(u("super", "s1"), members)).toBe(false);
+    expect(canManageMembersOf(u("viewer", "v1"), members)).toBe(false);
+    expect(canManageMembersOf(u("pm", "pm1"), null)).toBe(false);
+  });
+
+  test("role names are plain words", () => {
+    expect(roleName("submittal_tech")).toBe("Submittal technician");
+    expect(roleName("scheduling_engineer")).toBe("Scheduling engineer");
+    expect(roleName("pm")).toBe("Project manager");
+    expect(roleName("SUPER")).toBe("Superintendent");
+    expect(roleName("new_role_x")).toBe("New role x");
+    expect(roleName("")).toBe("");
+    ALL.forEach((r) => expect(roleName(r)).not.toMatch(/_/));
   });
 });
