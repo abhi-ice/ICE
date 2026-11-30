@@ -72,3 +72,33 @@ def test_other_changes_still_need_the_edit_window(client, delay):
     assert r.status_code == 403, r.text[:300]
     assert r.json()["detail"]["error"] == "edit_request_required"
     assert _row(delay)["description"] == "Blaster not working"
+
+
+def test_extra_fields_with_resolve_keep_the_old_rules(client, delay):
+    r = client.patch("/api/delays/dl1", headers=O._h("super2"), json={
+        "status": "resolved", "resolved_date": "2026-11-30",
+        "owner_attribution": "owner", "cause_class": "design"})
+    assert r.status_code == 403, r.text[:300]
+    assert _row(delay)["status"] == "open"
+
+
+def test_reopening_keeps_the_old_rules(client, delay):
+    assert _resolve(client, "super1").status_code == 200
+    r = client.patch("/api/delays/dl1", headers=O._h("super2"), json={"status": "open"})
+    assert r.status_code == 403, r.text[:300]
+    assert _row(delay)["status"] == "resolved"
+
+
+def test_close_out_rule_unit():
+    ep = O.ep
+    assert ep.is_close_out("delay", {"status": "resolved", "resolved_note": "x"}, {"status": "open"})
+    assert not ep.is_close_out("delay", {"status": "resolved"}, {"status": "resolved"})
+    assert not ep.is_close_out("delay", {"status": "open"}, {"status": "resolved"})
+    assert not ep.is_close_out("delay", {"status": "resolved", "cause_class": "x"}, {"status": "open"})
+    assert not ep.is_close_out("safety", {"status": "deleted"}, {"status": "open"})
+    assert not ep.is_close_out("qc", {"status": "deleted"}, {"status": "open"})
+    assert ep.is_close_out("qc", {"status": "closed"}, {"status": "open"})
+    assert not ep.is_close_out("rfi", {"status": "voided"}, {"status": "sent"})
+    assert ep.is_close_out("rfi", {"status": "answered", "response_text": "ok"}, {"status": "sent"})
+    assert ep.is_close_out("delivery", {"status": "received"}, {"status": "scheduled"})
+    assert not ep.is_close_out("coordination", {"outcome": "agreement"}, {"outcome": "pending"})
