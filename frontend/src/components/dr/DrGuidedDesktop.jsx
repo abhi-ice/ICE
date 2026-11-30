@@ -17,7 +17,7 @@ import { previewDelayThenConfirm } from "../../lib/delayPreview";
 import CarriedDelaysCard from "./CarriedDelaysCard";
 import { toast } from "../ui/sonner";
 import { getUser } from "../../lib/auth";
-import { localTodayISO } from "../../lib/dateUtil";
+import { localTodayISO, formatDateDisplay } from "../../lib/dateUtil";
 import { queuePhoto } from "../../lib/drPhotoQueue";
 import { compressImage } from "../../lib/imageCompress";
 import { drainOfflineQueue, PROGRESS_DROP_EVENT } from "../../lib/drOfflineSync";
@@ -550,6 +550,7 @@ export default function DrGuidedDesktop({
           fill: (v, a) => {
             const f = crewFill(crewCosRef.current, v, {
               names: a.names, headcount: a.hc, hours: a.hr, trade: a.trade, auto: a.__auto,
+              asOf: report?.report_date,
             });
             if (!f) return {};
             const out = { __auto: f.auto, __filled: f.filledNames, __from: f.fromDate };
@@ -569,7 +570,7 @@ export default function DrGuidedDesktop({
                  { k: "hr", label: "Hours each", t: "stepper", def: 8, min: 0.5, stp: 0.5, req: 1 }] },
       { q: "Worker names",
         gloss: (a) => ((a.__filled || []).length
-          ? `Filled from this company's last crew${a.__from ? ` (${a.__from})` : ""}. Change any name that's different, or change the worker count.`
+          ? `Filled from this company's last crew${a.__from ? ` (${formatDateDisplay(a.__from)})` : ""}. Change any name that's different, or change the worker count.`
           : "One name per worker, for the sign-in sheet and certified payroll."),
         fields: [{ k: "names", label: "Worker names", t: "names", countKey: "hc", req: 1 }] },
       { q: "Notes — optional", optional: 1, gloss: "Anything the office should know about this crew? Skip if not.",
@@ -1226,6 +1227,31 @@ export default function DrGuidedDesktop({
               </ul>
             </div>
           )}
+          {(() => {
+            // Worker names lock at submit: remind (don't block) while they can still be added.
+            const gaps = model.map((mm) => ({ mm, n: (mm.crew || []).reduce(
+              (t, p) => t + missingNames(p.worker_names || [], Number(p.headcount) || 0), 0) })).filter((g) => g.n > 0);
+            if (!gaps.length) return null;
+            const total = gaps.reduce((t, g) => t + g.n, 0);
+            return (
+              <div className="reviewwarn" data-testid="dr-submit-names-missing">
+                {total === 1 ? "1 worker name is missing" : `${total} worker names are missing`} — names can't be added after you submit:{" "}
+                {gaps.map((g, i) => (
+                  <span key={g.mm.row.id}>
+                    {i > 0 && " · "}
+                    <b>{g.mm.row.activity_description}</b> ({g.n}){" "}
+                    <button className="sedit" onClick={() => {
+                      setDlg(null);
+                      setTimeout(() => {
+                        const el = document.getElementById(`drgx-act-${g.mm.row.id}`);
+                        if (el) { el.scrollIntoView({ behavior: "smooth", block: "center" }); el.classList.add("hilite"); setTimeout(() => el.classList.remove("hilite"), 1800); }
+                      }, 60);
+                    }}>Go there</button>
+                  </span>
+                ))}
+              </div>
+            );
+          })()}
           <div className="sumwrap">
             <div className="sumrow"><span className="sl">Weather</span>
               <span className="sv">{report?.weather_conditions

@@ -215,6 +215,11 @@ def test_crew_companies_lists_subs_and_last_names():
         by = {c["name"].lower(): c for c in res["companies"]}
         assert by["metro framing"]["last_crew"]["worker_names"] == ["Jose Diaz", "Ana Ruiz", "Lee Park"]
         assert by["metro framing"]["last_crew"]["report_date"] == "2026-11-17"
+        # Recent named crews, newest first, one per date (an earlier report
+        # fills from a crew on or before its own date).
+        assert [r["report_date"] for r in by["metro framing"]["recent_crews"]] == ["2026-11-17", "2026-11-16"]
+        assert by["metro framing"]["recent_crews"][1]["worker_names"] == ["Jose Diaz", "Ana Ruiz"]
+        assert by["acme electric"]["recent_crews"] == []
         assert by["own crew"]["linked"] is False and by["own crew"]["last_crew"]["headcount"] == 2
         assert res["companies"][-1]["name"] == "Own Crew"   # subcontractors first
         # Linking a subcontractor puts it first; the others stay on the list

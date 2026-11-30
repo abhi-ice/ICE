@@ -15,6 +15,18 @@ const sameList = (a, b) => Array.isArray(a) && Array.isArray(b)
   && a.length === b.length && a.every((x, i) => String(x || "") === String(b[i] || ""));
 const hasNames = (a) => Array.isArray(a) && a.some((x) => String(x || "").trim());
 
+// The company's most recent named crew dated on or before `asOf` (the
+// report's date, YYYY-MM-DD). Without a date, the most recent one. A report
+// filled in for an earlier day never takes names from a later day's crew.
+export function crewAsOf(c, asOf) {
+  if (!c) return null;
+  const list = Array.isArray(c.recent_crews) && c.recent_crews.length
+    ? c.recent_crews : (c.last_crew ? [c.last_crew] : []);
+  const day = String(asOf || "").slice(0, 10);
+  return list.find((cr) => cr && (cr.worker_names || []).length
+    && (!day || !cr.report_date || String(cr.report_date).slice(0, 10) <= day)) || null;
+}
+
 // What to change when the company box changes. `current` is the form now:
 // {names, headcount, hours, trade, auto}, where `auto` remembers what this
 // helper filled last time ({company, names, headcount, hours, trade}).
@@ -26,7 +38,7 @@ export function crewFill(companies, name, current = {}) {
   const auto = current.auto || {};
   if (auto.company !== undefined && auto.company === key) return null;
   const c = companyFor(companies, name);
-  const last = c && c.last_crew && (c.last_crew.worker_names || []).length ? c.last_crew : null;
+  const last = crewAsOf(c, current.asOf);
   const target = last
     ? {
       names: [...last.worker_names],

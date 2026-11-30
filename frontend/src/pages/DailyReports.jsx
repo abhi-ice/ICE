@@ -6659,9 +6659,30 @@ function GuidedDrFlow({
         {activities.length === 0 && (
           <div className="dr-flow-emptynote">No scheduled activities today.</div>
         )}
+        {/* Worker names lock when the report is submitted, so point out any
+            crew still missing names (a reminder only; submit is not blocked). */}
+        {!locked && !viewOnly && (() => {
+          const gaps = activities.map((r, i) => ({ i, n: (presence || [])
+            .filter((p) => p.schedule_activity_id && p.schedule_activity_id === r.schedule_activity_id)
+            .reduce((t, p) => t + missingNames(p.worker_names || [], Number(p.headcount) || 0), 0) }))
+            .filter((g) => g.n > 0);
+          if (!gaps.length) return null;
+          const total = gaps.reduce((t, g) => t + g.n, 0);
+          return (
+            <button type="button" className="dr-flow-instr" data-testid="dr-flow-names-nudge"
+              onClick={() => goActivity(gaps[0].i, { returnToReview: true })}
+              style={{ width: "100%", textAlign: "left", cursor: "pointer", color: "#f59e0b", font: "inherit", fontSize: 13,
+                background: "rgba(245, 158, 11, 0.10)", border: "1px solid rgba(245, 158, 11, 0.45)" }}>
+              <AlertTriangle className="h-3.5 w-3.5" />
+              {total === 1 ? "1 worker name is missing" : `${total} worker names are missing`}. Names can't be added after you submit — tap to fill them in.
+            </button>
+          );
+        })()}
         {activities.map((r, i) => {
           const st = flowStatusOf(r);
-          const crewN = (presence || []).filter((p) => p.schedule_activity_id && p.schedule_activity_id === r.schedule_activity_id).length;
+          const actCrew = (presence || []).filter((p) => p.schedule_activity_id && p.schedule_activity_id === r.schedule_activity_id);
+          const crewN = actCrew.length;
+          const namesMissingN = actCrew.reduce((t, p) => t + missingNames(p.worker_names || [], Number(p.headcount) || 0), 0);
           const issuesN = countIssuesForTask(r.schedule_activity_id, { delays, safetyEvents, qcIssues, rfis, deliveries });
           const photoN = (photos || []).filter((p) => p.daily_report_activity_id === r.id).length;
           return (
@@ -6677,6 +6698,11 @@ function GuidedDrFlow({
               </div>
               <div className="dr-flow-rev-chips">
                 <span className="dr-flow-mc"><Users className="h-3 w-3" /> {crewN} crew</span>
+                {namesMissingN > 0 && (
+                  <span className="dr-flow-mc dr-flow-mc-am" data-testid={`dr-flow-rev-names-missing-${i}`}>
+                    {namesMissingN} name{namesMissingN > 1 ? "s" : ""} missing
+                  </span>
+                )}
                 {issuesN > 0
                   ? <span className="dr-flow-mc dr-flow-mc-am"><AlertTriangle className="h-3 w-3" /> {issuesN} issue{issuesN > 1 ? "s" : ""}</span>
                   : <span className="dr-flow-mc dr-flow-mc-gr"><CheckCircle2 className="h-3 w-3" /> no issues</span>}
@@ -7190,7 +7216,7 @@ function FlowSheets({
   return (
     <FlowSheet open onClose={close} title={titles[kind]} subtitle={forLine ? `on ${forLine}` : null} testid={`dr-flow-sheet-${kind}`}>
       {kind === "crew" && (
-        <FlowCrewForm id={id} project={project} activity={activity} grid={grid}
+        <FlowCrewForm id={id} project={project} report={report} activity={activity} grid={grid}
           onSaved={doneAndClose} onCancel={close} />
       )}
       {kind === "crewEdit" && sheet.crew && (
@@ -7763,7 +7789,11 @@ function FlowCrewEditForm({ crew, onSaved, onCancel, onRemove }) {
 
 // Crew add — reuses the SAME POST /daily-reports/{id}/presence contract
 // PresencePanel.saveDraft uses. Pre-links this activity's task.
-function FlowCrewForm({ id, project, activity, grid, onSaved, onCancel }) {
+// Companies shown before the supervisor types or taps "Show all" (the
+// project's own subcontractors come first in the list).
+const COMPANY_CHIPS_SHOWN = 12;
+
+function FlowCrewForm({ id, project, report, activity, grid, onSaved, onCancel }) {
   const [subs, setSubs] = useState([]);
   const [company, setCompany] = useState("");
   const [trade, setTrade] = useState("");
@@ -7771,6 +7801,7 @@ function FlowCrewForm({ id, project, activity, grid, onSaved, onCancel }) {
   const [hours, setHours] = useState(8);
   const [names, setNames] = useState([]);
   const [filled, setFilled] = useState({ names: [], from: "", auto: null });
+  const [showAllCos, setShowAllCos] = useState(false);
   const [busy, setBusy] = useState(false);
   // Companies to pick from: the company's subcontractors (the ones linked to
   // the project first) plus companies already logged here, each with its
@@ -7785,7 +7816,7 @@ function FlowCrewForm({ id, project, activity, grid, onSaved, onCancel }) {
     return () => { off = true; };
   }, [project?.id]);
   const applyCompany = (name, list) => {
-    const f = crewFill(list, name, { names, headcount, hours, trade, auto: filled.auto });
+    const f = crewFill(list, name, { names, headcount, hours, trade, auto: filled.auto, asOf: report?.report_date });
     if (!f) return;
     if ("names" in f) setNames(f.names);
     if ("headcount" in f) setHeadcount(f.headcount);
@@ -7826,15 +7857,32 @@ function FlowCrewForm({ id, project, activity, grid, onSaved, onCancel }) {
     <div className="dr-flow-form">
       <div className="dr-flow-fld">
         <label>Company</label>
-        <div className="dr-flow-chipset">
-          {subs.map((s) => (
-            <button key={s.name} type="button" className={`dr-flow-chip${company === s.name ? " on" : ""}`}
-              onClick={() => pickCompany(s.name)}>{s.name}</button>
-          ))}
-          {subs.length === 0 && <span className="dr-flow-muted-note">No subcontractors yet. Add them on the Subcontractors page to pick here, or type below.</span>}
-        </div>
+        {/* Type to narrow the list (a long subcontractor list stays short on a
+            phone); tap a company, or keep what you typed for your own crew. */}
         <input type="text" value={company} data-testid="dr-flow-crew-company"
-          placeholder="Company name" onChange={(e) => pickCompany(e.target.value)} />
+          placeholder="Type or pick a company" onChange={(e) => pickCompany(e.target.value)} />
+        {(() => {
+          const q = company.replace(/\s+/g, " ").trim().toLowerCase();
+          const exact = subs.some((s) => s.name.toLowerCase() === q);
+          const matches = !q || exact ? subs : subs.filter((s) => s.name.toLowerCase().includes(q));
+          const shown = showAllCos || q ? matches : matches.slice(0, COMPANY_CHIPS_SHOWN);
+          return (
+            <div className="dr-flow-chipset" style={{ marginTop: 8 }} data-testid="dr-flow-crew-company-list">
+              {shown.map((s) => (
+                <button key={s.name} type="button" className={`dr-flow-chip${company === s.name ? " on" : ""}`}
+                  onClick={() => pickCompany(s.name)}>{s.name}</button>
+              ))}
+              {shown.length < matches.length && (
+                <button type="button" className="dr-flow-chip" data-testid="dr-flow-crew-company-more"
+                  onClick={() => setShowAllCos(true)}>Show all {matches.length}</button>
+              )}
+              {subs.length === 0 && <span className="dr-flow-muted-note">No subcontractors yet. Add them on the Subcontractors page to pick here, or type the company name.</span>}
+              {subs.length > 0 && q && matches.length === 0 && (
+                <span className="dr-flow-muted-note">No company on the list matches — the name you typed will be used.</span>
+              )}
+            </div>
+          );
+        })()}
       </div>
       <div className="dr-flow-fld">
         <label>Trade *</label>
@@ -7867,7 +7915,7 @@ function FlowCrewForm({ id, project, activity, grid, onSaved, onCancel }) {
         <label>Worker names *</label>
         {filled.names.length > 0 && (
           <div className="dr-flow-muted-note" data-testid="dr-flow-crew-names-filled">
-            Filled from this company's last crew{filled.from ? ` (${filled.from})` : ""}. Change any name that's different.
+            Filled from this company's last crew{filled.from ? ` (${formatDateDisplay(filled.from)})` : ""}. Change any name that's different.
           </div>
         )}
         <WorkerNamesInput count={headcount} value={names} onChange={setNames} testid="dr-flow-crew-names" />

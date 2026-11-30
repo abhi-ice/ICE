@@ -3262,7 +3262,8 @@ async def crew_companies(project_id: str, ctx: dict = Depends(require_tenant)):
     def _entry(name: str) -> dict:
         key = " ".join(name.split()).lower()
         if key not in out:
-            out[key] = {"name": " ".join(name.split()), "trade": "", "linked": False, "subcontractor": False, "last_crew": None}
+            out[key] = {"name": " ".join(name.split()), "trade": "", "linked": False, "subcontractor": False,
+                        "last_crew": None, "recent_crews": []}
             order.append(key)
         return out[key]
 
@@ -3282,14 +3283,23 @@ async def crew_companies(project_id: str, ctx: dict = Depends(require_tenant)):
         if not e["trade"] and c.get("trade"):
             e["trade"] = c["trade"]
         names = [n for n in (c.get("worker_names") or []) if str(n or "").strip()]
-        if e["last_crew"] is None and names:
-            e["last_crew"] = {
-                "worker_names": names,
-                "headcount": int(float(c.get("headcount") or 0)) or len(names),
-                "hours_per_person": c.get("hours_per_person"),
-                "trade": c.get("trade") or "",
-                "report_date": date_by_report.get(c.get("daily_report_id"), ""),
-            }
+        if not names:
+            continue
+        crew = {
+            "worker_names": names,
+            "headcount": int(float(c.get("headcount") or 0)) or len(names),
+            "hours_per_person": c.get("hours_per_person"),
+            "trade": c.get("trade") or "",
+            "report_date": date_by_report.get(c.get("daily_report_id"), ""),
+        }
+        if e["last_crew"] is None:
+            e["last_crew"] = crew
+        # The few most recent named crews (one per report date), newest
+        # first, so a report filled in for an earlier day takes names from
+        # a crew on or before that day, never from a later one.
+        recent = e.setdefault("recent_crews", [])
+        if len(recent) < 8 and all(r["report_date"] != crew["report_date"] for r in recent):
+            recent.append(crew)
     items = [out[k] for k in order]
     # Linked subcontractors first (alphabetical), then other companies seen on crews.
     items.sort(key=lambda e: (not e["linked"], not e["subcontractor"], e["name"].lower()))

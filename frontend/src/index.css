@@ -5053,6 +5053,8 @@ html[data-theme="dark"] .copilot-artifact-preview {
   .dr-flow-chip {
     background: var(--v4-bg-input); border: 1px solid var(--v4-border); color: var(--v4-fg-secondary);
     border-radius: 999px; padding: 7px 12px; font-size: 12px; cursor: pointer;
+    /* A very long company name wraps inside the chip instead of running off a phone screen. */
+    max-width: 100%; overflow-wrap: anywhere; text-align: left;
   }
   .dr-flow-chip.on { background: rgba(16,185,129,.15); border-color: #10b981; color: #10b981; }
   /* multi-task chip selector (delivery + coordination) — scrollable list */

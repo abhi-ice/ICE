@@ -63,3 +63,34 @@ describe("fill a new crew from the company's last crew", () => {
     expect(crewFill(cos, "metro framing ", { ...fresh, names: a.names, headcount: 5, auto: a.auto })).toBe(null);
   });
 });
+
+describe("names come from a crew on or before the report's date", () => {
+  const { crewFill, crewAsOf } = require("./crewFill");
+  const cos = [{
+    name: "Metro Framing", trade: "Carpentry",
+    last_crew: { worker_names: ["Late Guy"], headcount: 1, hours_per_person: 9, trade: "Carpentry", report_date: "2026-12-01" },
+    recent_crews: [
+      { worker_names: ["Late Guy"], headcount: 1, hours_per_person: 9, trade: "Carpentry", report_date: "2026-12-01" },
+      { worker_names: ["Jose Diaz", "Ana Ruiz"], headcount: 2, hours_per_person: 8, trade: "Carpentry", report_date: "2026-11-28" },
+    ],
+  }];
+  const fresh = { names: [], headcount: 3, hours: 8, trade: "" };
+  test("a report dated before the newest crew uses the older crew", () => {
+    const f = crewFill(cos, "Metro Framing", { ...fresh, asOf: "2026-11-30" });
+    expect(f.names).toEqual(["Jose Diaz", "Ana Ruiz"]);
+    expect(f.fromDate).toBe("2026-11-28");
+  });
+  test("same-day and later reports use the newest crew", () => {
+    expect(crewAsOf(cos[0], "2026-12-01").report_date).toBe("2026-12-01");
+    expect(crewAsOf(cos[0], "2026-12-05").report_date).toBe("2026-12-01");
+  });
+  test("no crew that early: nothing filled", () => {
+    const f = crewFill(cos, "Metro Framing", { ...fresh, asOf: "2026-11-01" });
+    expect(f.filledNames).toEqual([]);
+    expect(f.names).toEqual([]);
+  });
+  test("an older saved list without recent crews still works", () => {
+    expect(crewAsOf({ last_crew: cos[0].last_crew }, "2026-12-02").worker_names).toEqual(["Late Guy"]);
+    expect(crewAsOf({ last_crew: cos[0].last_crew }, "2026-11-30")).toBe(null);
+  });
+});
