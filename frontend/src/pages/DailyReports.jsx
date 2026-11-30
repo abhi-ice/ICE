@@ -118,8 +118,9 @@ import { isFieldCreatedCode } from "../lib/fieldActivityCode";
 import ExportDropdown from "../components/ExportDropdown";
 import { noWorkHeading } from "../lib/noWorkDay";
 import { weatherProblem, weatherIsAutomatic, hasWeather } from "../lib/weather";
-import WorkerNamesInput, { cleanNames, missingNames, editStartCount } from "../components/dr/WorkerNamesInput";
-import { loadCrewCompanies, cachedCrewCompanies, crewFill } from "../lib/crewCompanies";
+import WorkerNamesInput, { cleanNames, missingNames, editStartCount, namesMissingByCard } from "../components/dr/WorkerNamesInput";
+import { loadCrewCompanies, cachedCrewCompanies, crewFill, tradeOptions, canonicalTrade, crewSizeProblem, CREW_LIMITS } from "../lib/crewCompanies";
+import { parseCarryGuard, stringifyCarryGuard, tasksToCarry, carryRowsFor, dayGap } from "../lib/crewCarry";
 import { signInUrl, SIGN_IN_LABELS } from "../lib/crewSignIn";
 
 // Names on a saved crew card; flags workers whose names are still missing.
@@ -5785,6 +5786,10 @@ function GuidedDrFlow({
   // Editable "today's planned" activities (Field Work section) in grid order.
   const activities = (grid || []).filter((r) => gridSectionOf(r.work_category) === 2);
   const unplannedRows = activities.filter((r) => isFieldCreatedCode(r.activity_code));
+  // Crews logged on an activity (planned or unplanned work), for the
+  // missing-names reminder; takes {r: gridRow}.
+  const crewOnActivity = ({ r }) => (presence || [])
+    .filter((p) => p.schedule_activity_id && p.schedule_activity_id === r.schedule_activity_id);
   // Screens: 0..N-1 activities, then "unplanned", then "review".
   const N = activities.length;
   const UNPLANNED = N;
@@ -5894,81 +5899,127 @@ function GuidedDrFlow({
   }, [refreshQueueCount]);
 
   // --- CARRY-FORWARD CREW (spec A) --------------------------------
-  // On a DRAFT report's first mobile open with zero presence rows,
-  // fetch the project's most recent PRIOR report's presence and clone
-  // those rows into THIS report once. Guard flag lives in localStorage.
+  // On a DRAFT report, copy the prior report's crews onto each activity the
+  // first time that activity is on today's report. Reports start empty and
+  // activities are added one at a time, so this runs again whenever an
+  // activity is added (it used to run once on open, find no activities and
+  // mark the report done, so crews never carried). The once-only marker
+  // ("ice-dr-carried-<reportId>") lists the activities already handled, so
+  // a crew the supervisor removes is never carried back.
   const [carriedWeekday, setCarriedWeekday] = useState(null);
+  const carryPriorRef = useRef({ reportId: null, promise: null });
+  const carryBusyRef = useRef(false);
+  const carryHandledRef = useRef({ reportId: null, tasks: new Set() });
+  const carryAliveRef = useRef(true);
+  useEffect(() => {
+    carryAliveRef.current = true;
+    return () => { carryAliveRef.current = false; };
+  }, []);
+  const [carryRerun, setCarryRerun] = useState(0);
+  const carryKeyRef = useRef("");
+  const carryTaskKey = activities.map((g) => g.schedule_activity_id).filter(Boolean).join("|");
+  carryKeyRef.current = carryTaskKey;
   useEffect(() => {
     if (locked) return;
-    if (!id || !project?.id) return;
-    if ((presence || []).length > 0) return;
-    // Guard key per spec: "ice-dr-carried-<reportId>".
+    if (!id || !project?.id || !report?.report_date) return;
+    const todayTaskIds = activities.map((g) => g.schedule_activity_id).filter(Boolean).map(String);
+    if (!todayTaskIds.length) return;
+    // A carry is still running: this check runs again when it finishes.
+    if (carryBusyRef.current) return;
     const guardKey = `ice-dr-carried-${id}`;
-    if (localStorage.getItem(guardKey)) return;
-    let cancelled = false;
+    let guard;
+    try { guard = parseCarryGuard(localStorage.getItem(guardKey)); } catch { guard = { all: false, tasks: [] }; }
+    // Also remembered in memory while the report is open (storage can be
+    // blocked or cleared).
+    if (carryHandledRef.current.reportId !== id) carryHandledRef.current = { reportId: id, tasks: new Set() };
+    guard = { ...guard, tasks: [...new Set([...guard.tasks, ...carryHandledRef.current.tasks])] };
+    const saveGuard = () => {
+      todayTaskIds.forEach((t) => carryHandledRef.current.tasks.add(t));
+      try {
+        localStorage.setItem(guardKey, stringifyCarryGuard({ ...guard, tasks: [...guard.tasks, ...todayTaskIds] }));
+      } catch { /* storage blocked: the in-memory list still applies */ }
+    };
+    const pending = tasksToCarry(todayTaskIds, presence, guard);
+    if (!pending.length) {
+      // Activities that already have a crew count as handled, so removing
+      // that crew later never brings the prior report's crew back.
+      if (!guard.all && todayTaskIds.some((t) => !guard.tasks.includes(t))) saveGuard();
+      return;
+    }
+    carryBusyRef.current = true;
+    const reportId = id;
+    const reportDate = report.report_date;
+    const projectId = project.id;
+    const startKey = carryTaskKey;
     (async () => {
       try {
-        const { data: reports } = await api.get(`/projects/${project.id}/daily-reports`);
-        const prior = (reports || [])
-          .filter((r) => r.id !== id && r.report_date < report.report_date)
-          .sort((a, b) => (a.report_date < b.report_date ? 1 : -1))[0];
-        if (!prior) { localStorage.setItem(guardKey, "none"); return; }
-        // Day-1 audit #7 (2026-10-25): only carry crew from a report at most
-        // 3 calendar days older than this one — an older crew list is not
-        // today's crew. Dates are YYYY-MM-DD; compare as UTC midnights so
-        // daylight-saving shifts can't skew the day count.
-        const dayNum = (iso) => {
-          const [y, m, d] = String(iso || "").slice(0, 10).split("-").map(Number);
-          return (y && m && d) ? Date.UTC(y, m - 1, d) / 86400000 : NaN;
-        };
-        const ageDays = dayNum(report.report_date) - dayNum(prior.report_date);
-        if (!(ageDays >= 1 && ageDays <= 3)) { localStorage.setItem(guardKey, "none"); return; }
-        const { data: prevPresence } = await api.get(`/daily-reports/${prior.id}/presence`)
-          .catch(() => ({ data: [] }));
-        // Day-1 audit #7: never create a crew row the phone can't show. Every
-        // phone screen lists crew by task, so a row with no task (or a task
-        // that isn't on TODAY's grid) would be invisible and impossible to
-        // remove here — yet still submitted as today's manpower. Skip them.
-        // Phone crew lists are per Field Work activity (`activities`), so only
-        // those task ids count — paperwork rows have no crew screen here.
-        const todaysTaskIds = new Set(activities.map((g) => g.schedule_activity_id).filter(Boolean));
-        const carryRows = (Array.isArray(prevPresence) ? prevPresence : [])
-          .filter((p) => p.schedule_activity_id && todaysTaskIds.has(p.schedule_activity_id));
-        if (cancelled || !carryRows.length) {
-          localStorage.setItem(guardKey, "none"); return;
+        // The prior report and its crews, fetched once per report.
+        if (carryPriorRef.current.reportId !== reportId || !carryPriorRef.current.promise) {
+          carryPriorRef.current = {
+            reportId,
+            promise: (async () => {
+              const { data: reports } = await api.get(`/projects/${projectId}/daily-reports`);
+              const prior = (reports || [])
+                .filter((r) => r.id !== reportId && r.report_date < reportDate)
+                .sort((a, b) => (a.report_date < b.report_date ? 1 : -1))[0];
+              if (!prior) return null;
+              // Day-1 audit #7 (2026-10-25): only carry crew from a report at
+              // most 3 calendar days older than this one: an older crew list
+              // is not today's crew.
+              const age = dayGap(prior.report_date, reportDate);
+              if (!(age >= 1 && age <= 3)) return null;
+              const { data: rows } = await api.get(`/daily-reports/${prior.id}/presence`);
+              return { prior, rows: Array.isArray(rows) ? rows : [] };
+            })(),
+          };
         }
-        // Mark the guard BEFORE the writes so a mid-flight remount can't
-        // double-carry; if a write fails the super can add crew manually.
-        localStorage.setItem(guardKey, "done");
+        let priorInfo;
+        try {
+          priorInfo = await carryPriorRef.current.promise;
+        } catch (e) {
+          carryPriorRef.current = { reportId: null, promise: null }; // try again next time
+          throw e;
+        }
+        // Mark these activities handled BEFORE the writes so a remount can't
+        // carry twice; if a write fails the supervisor can add the crew.
+        saveGuard();
+        // Day-1 audit #7: only rows on an activity that is on TODAY's report
+        // (a row with no activity would be invisible on the phone).
+        const carryRows = priorInfo ? carryRowsFor(pending, priorInfo.rows) : [];
+        if (!carryRows.length) return;
         for (const p of carryRows) {
-          await api.post(`/daily-reports/${id}/presence`, {
+          await api.post(`/daily-reports/${reportId}/presence`, {
             trade: p.trade || "",
             company_name: p.company_name || "",
-            headcount: Number(p.headcount) || 0,
-            hours_per_person: Number(p.hours_per_person) || 0,
+            headcount: Math.max(1, Number(p.headcount) || 0),
+            hours_per_person: Math.max(0, Number(p.hours_per_person) || 0),
             notes: p.notes || "",
             schedule_activity_id: p.schedule_activity_id,
             shift: p.shift || "first",
             worker_names: Array.isArray(p.worker_names) ? p.worker_names : [],
-            daily_report_id: id,
+            daily_report_id: reportId,
           }).catch(() => { /* skip a bad row, keep going */ });
         }
-        if (cancelled) return;
-        // Show the actual date carried from (e.g. "Tue, Oct 7"), not just a
-        // weekday — a weekday alone can't tell the super how old it is.
-        let fromDate = "";
-        try { fromDate = new Date(`${prior.report_date}T00:00:00`).toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" }); } catch { /* ignore */ }
-        setCarriedWeekday(fromDate || "the prior report");
+        if (!carryAliveRef.current) return;
+        // Show the date carried from, e.g. "Mon 11/30/2026".
+        const pd = String(priorInfo.prior.report_date || "").slice(0, 10);
+        let weekday = "";
+        try { weekday = new Date(`${pd}T00:00:00`).toLocaleDateString("en-US", { weekday: "short" }); } catch { /* ignore */ }
+        const fromDate = [weekday, formatDateDisplay(pd)].filter(Boolean).join(" ") || "the prior report";
+        setCarriedWeekday(fromDate);
         reload();
-        toast.success(`Crew carried forward from ${fromDate || "the prior report"}. Tap a chip to remove anyone who's off.`);
+        toast.success(`Crew carried forward from ${fromDate}. Tap a crew to remove anyone who's off.`);
       } catch {
-        // Non-fatal: leave presence empty, super adds crew by hand.
-        try { localStorage.setItem(guardKey, "error"); } catch { /* ignore */ }
+        // Non-fatal: the supervisor adds crew by hand; checked again when
+        // the next activity is added.
+      } finally {
+        carryBusyRef.current = false;
+        // Activities added while this ran are checked now.
+        if (carryAliveRef.current && carryKeyRef.current !== startKey) setCarryRerun((n) => n + 1);
       }
     })();
-    return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [id, project?.id, locked]);
+  }, [id, project?.id, locked, carryTaskKey, carryRerun]);
 
   // ---- shared write handlers (SAME endpoints as desktop) ----------
   // Day-1 audit #4/#8/#34 (2026-10-25): ported from DrGuidedDesktop's
@@ -6514,11 +6565,13 @@ function GuidedDrFlow({
                   }}
                   title={viewOnly ? "View only" : locked ? "Report submitted: names can't be changed here" : "Tap to edit names or remove"}>
                   <CheckCircle2 className="h-3.5 w-3.5 dr-flow-ck" />
-                  {(p.company_name || p.trade)}{p.headcount ? ` · ${p.headcount}×${p.hours_per_person || 0}h` : ""}
-                  {(p.worker_names || []).length > 0 && <span className="dr-flow-crewnames"> · {p.worker_names.join(", ")}</span>}
-                  {missingNames(p.worker_names, p.headcount) > 0 && (
-                    <span className="dr-flow-crewmissing"> · {missingNames(p.worker_names, p.headcount)} name{missingNames(p.worker_names, p.headcount) === 1 ? "" : "s"} missing</span>
-                  )}
+                  <span className="dr-flow-crewtext">
+                    {(p.company_name || p.trade)}{p.headcount ? ` · ${p.headcount}×${p.hours_per_person || 0}h` : ""}
+                    {(p.worker_names || []).length > 0 && <span className="dr-flow-crewnames"> · {p.worker_names.join(", ")}</span>}
+                    {missingNames(p.worker_names, p.headcount) > 0 && (
+                      <span className="dr-flow-crewmissing"> · {missingNames(p.worker_names, p.headcount)} name{missingNames(p.worker_names, p.headcount) === 1 ? "" : "s"} missing</span>
+                    )}
+                  </span>
                 </button>
               ))}
               {/* Crew add: available on a live DR, and on a locked/submitted DR
@@ -6673,10 +6726,9 @@ function GuidedDrFlow({
         {/* Worker names lock when the report is submitted, so point out any
             crew still missing names (a reminder only; submit is not blocked). */}
         {!locked && !viewOnly && (() => {
-          const gaps = activities.map((r, i) => ({ i, n: (presence || [])
-            .filter((p) => p.schedule_activity_id && p.schedule_activity_id === r.schedule_activity_id)
-            .reduce((t, p) => t + missingNames(p.worker_names || [], Number(p.headcount) || 0), 0) }))
-            .filter((g) => g.n > 0);
+          // Every activity screen, planned and unplanned work alike.
+          const gaps = namesMissingByCard(activities.map((r, i) => ({ i, r })), crewOnActivity)
+            .map((g) => ({ i: g.mm.i, n: g.n }));
           if (!gaps.length) return null;
           const total = gaps.reduce((t, g) => t + g.n, 0);
           return (
@@ -6736,6 +6788,21 @@ function GuidedDrFlow({
                   <span className="dr-flow-rev-name">{r.activity_description || r.activity_code}</span>
                   <span className="dr-flow-pill dr-flow-pill-am" style={{ marginLeft: "auto" }}>field</span>
                 </div>
+                {(() => {
+                  // Crews on unplanned work need names too.
+                  const [gap] = namesMissingByCard([{ r }], crewOnActivity);
+                  if (!gap) return null;
+                  const at = activities.indexOf(r);
+                  return (
+                    <div className="dr-flow-rev-chips">
+                      <button type="button" className="dr-flow-mc dr-flow-mc-am" data-testid={`dr-flow-rev-unplanned-names-missing-${r.id}`}
+                        style={{ font: "inherit", cursor: at >= 0 ? "pointer" : "default", minHeight: 44 }}
+                        onClick={() => { if (at >= 0) goActivity(at, { returnToReview: true }); }}>
+                        {gap.n} name{gap.n > 1 ? "s" : ""} missing
+                      </button>
+                    </div>
+                  );
+                })()}
               </div>
             ))}
           </div>
@@ -7753,6 +7820,8 @@ function FlowCrewEditForm({ crew, onSaved, onCancel, onRemove }) {
   const [names, setNames] = useState(() => [...(crew.worker_names || [])]);
   const [busy, setBusy] = useState(false);
   const save = async () => {
+    const sizeProblem = crewSizeProblem(headcount);
+    if (sizeProblem) return toast.error(sizeProblem);
     const blankNames = missingNames(names, headcount);
     if (blankNames > 0) return toast.error(blankNames === 1 ? "Type the name of every worker (1 name is blank)" : `Type the name of every worker (${blankNames} names are blank)`);
     setBusy(true);
@@ -7776,9 +7845,9 @@ function FlowCrewEditForm({ crew, onSaved, onCancel, onRemove }) {
       <div className="dr-flow-fld">
         <label>Workers *</label>
         <div className="dr-flow-stp">
-          <button type="button" onClick={() => setHeadcount((n) => Math.max(1, Number(n) - 1))}>−</button>
+          <button type="button" aria-label="Fewer workers" onClick={() => setHeadcount((n) => Math.max(CREW_LIMITS.minWorkers, (Number(n) || 0) - 1))}>−</button>
           <span className="dr-flow-stp-val" data-testid="dr-flow-crewedit-headcount">{headcount}</span>
-          <button type="button" onClick={() => setHeadcount((n) => Number(n) + 1)}>+</button>
+          <button type="button" aria-label="More workers" onClick={() => setHeadcount((n) => Math.min(CREW_LIMITS.maxWorkers, Math.max(CREW_LIMITS.minWorkers, (Number(n) || 0) + 1)))}>+</button>
         </div>
       </div>
       <div className="dr-flow-fld">
@@ -7818,21 +7887,24 @@ function FlowCrewForm({ id, project, report, activity, grid, onSaved, onCancel }
   // the project first) plus companies already logged here, each with its
   // last crew names on this project. Shows the saved list at once, then a
   // fresh one.
+  // Asked for the report's date, so a back-dated report gets each
+  // company's newest crew on or before that day.
+  const asOfDay = report?.report_date ? String(report.report_date).slice(0, 10) : "";
   useEffect(() => {
     let off = false;
     if (!project?.id) return undefined;
-    const cached = cachedCrewCompanies(project.id);
+    const cached = cachedCrewCompanies(project.id, asOfDay);
     if (cached) setSubs(cached);
-    loadCrewCompanies(project.id, { fresh: true }).then((c) => { if (!off && c) setSubs(c); });
+    loadCrewCompanies(project.id, { fresh: true, asOf: asOfDay }).then((c) => { if (!off && c) setSubs(c); });
     return () => { off = true; };
-  }, [project?.id]);
+  }, [project?.id, asOfDay]);
   const applyCompany = (name, list) => {
-    const f = crewFill(list, name, { names, headcount, hours, trade, auto: filled.auto, asOf: report?.report_date });
+    const f = crewFill(list, name, { names, headcount, hours, trade, auto: filled.auto, asOf: asOfDay });
     if (!f) return;
     if ("names" in f) setNames(f.names);
     if ("headcount" in f) setHeadcount(f.headcount);
     if ("hours" in f) setHours(f.hours);
-    if ("trade" in f) setTrade(f.trade || "");
+    if ("trade" in f) setTrade(canonicalTrade(f.trade, COMMON_TRADES) || "");
     setFilled({ names: f.filledNames || [], from: f.fromDate || "", auto: f.auto });
   };
   const pickCompany = (name) => { setCompany(name); applyCompany(name, subs); };
@@ -7841,8 +7913,10 @@ function FlowCrewForm({ id, project, report, activity, grid, onSaved, onCancel }
     if (company.trim() && subs.length) applyCompany(company, subs);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [subs]);
+  const sizeProblem = crewSizeProblem(headcount, hours);
   const save = async () => {
     if (!trade.trim()) return toast.error("Trade is required");
+    if (sizeProblem) return toast.error(sizeProblem);
     const blankNames = missingNames(names, headcount);
     if (blankNames > 0) return toast.error(blankNames === 1 ? "Type the name of every worker (1 name is blank)" : `Type the name of every worker (${blankNames} names are blank)`);
     setBusy(true);
@@ -7850,8 +7924,8 @@ function FlowCrewForm({ id, project, report, activity, grid, onSaved, onCancel }
       const res = await api.post(`/daily-reports/${id}/presence`, {
         trade: trade.trim(),
         company_name: company.trim(),
-        headcount: Number(headcount) || 0,
-        hours_per_person: Number(hours) || 0,
+        headcount: Number(headcount),
+        hours_per_person: Number(hours),
         worker_names: cleanNames(names, headcount),
         notes: "",
         schedule_activity_id: activity?.schedule_activity_id || null,
@@ -7898,7 +7972,7 @@ function FlowCrewForm({ id, project, report, activity, grid, onSaved, onCancel }
       <div className="dr-flow-fld">
         <label>Trade *</label>
         <div className="dr-flow-chipset">
-          {(trade && !COMMON_TRADES.includes(trade) ? [trade, ...COMMON_TRADES] : COMMON_TRADES).map((t) => (
+          {tradeOptions(trade, COMMON_TRADES).map((t) => (
             <button key={t} type="button" className={`dr-flow-chip${trade === t ? " on" : ""}`}
               onClick={() => setTrade(t)}>{t}</button>
           ))}
@@ -7908,20 +7982,21 @@ function FlowCrewForm({ id, project, report, activity, grid, onSaved, onCancel }
         <div className="dr-flow-fld">
           <label>Workers *</label>
           <div className="dr-flow-stp">
-            <button type="button" onClick={() => setHeadcount((n) => Math.max(0, Number(n) - 1))}>−</button>
+            <button type="button" aria-label="Fewer workers" onClick={() => setHeadcount((n) => Math.max(CREW_LIMITS.minWorkers, (Number(n) || 0) - 1))}>−</button>
             <span className="dr-flow-stp-val" data-testid="dr-flow-crew-headcount">{headcount}</span>
-            <button type="button" onClick={() => setHeadcount((n) => Number(n) + 1)}>+</button>
+            <button type="button" aria-label="More workers" onClick={() => setHeadcount((n) => Math.min(CREW_LIMITS.maxWorkers, Math.max(CREW_LIMITS.minWorkers, (Number(n) || 0) + 1)))}>+</button>
           </div>
         </div>
         <div className="dr-flow-fld">
           <label>Hours each *</label>
           <div className="dr-flow-stp">
-            <button type="button" onClick={() => setHours((n) => Math.max(0, Number(n) - 0.5))}>−</button>
-            <span className="dr-flow-stp-val">{hours}</span>
-            <button type="button" onClick={() => setHours((n) => Number(n) + 0.5)}>+</button>
+            <button type="button" aria-label="Fewer hours" onClick={() => setHours((n) => Math.max(CREW_LIMITS.minHours, (Number(n) || 0) - 0.5))}>−</button>
+            <span className="dr-flow-stp-val" data-testid="dr-flow-crew-hours">{hours}</span>
+            <button type="button" aria-label="More hours" onClick={() => setHours((n) => Math.min(CREW_LIMITS.maxHours, Math.max(CREW_LIMITS.minHours, (Number(n) || 0) + 0.5)))}>+</button>
           </div>
         </div>
       </div>
+      {sizeProblem && <div className="dr-flow-muted-note dr-flow-crew-problem" role="alert" data-testid="dr-flow-crew-size-problem">{sizeProblem}</div>}
       <div className="dr-flow-fld">
         <label>Worker names *</label>
         {filled.names.length > 0 && (

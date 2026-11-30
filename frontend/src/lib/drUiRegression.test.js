@@ -49,7 +49,7 @@ describe("who may approve or change a submitted report", () => {
 describe("warning when a later draft shows less progress", () => {
   const row = { progress_later_draft: 22, progress_later_draft_from: "2026-11-30" };
   test("warns above the later draft only", () => {
-    expect(laterDraftWarning(row, 61)).toMatch(/11\/30 report \(not submitted yet\) shows 22%/);
+    expect(laterDraftWarning(row, 61)).toMatch(/11\/30\/2026 report \(not submitted yet\) shows 22%/);
     expect(laterDraftWarning(row, 22)).toBe("");
     expect(laterDraftWarning({}, 90)).toBe("");
     expect(progressLimitNote(row, 61)).toMatch(/backwards/);

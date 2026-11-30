@@ -5088,6 +5088,17 @@ html[data-theme="dark"] .copilot-artifact-preview {
     /* A very long company name wraps inside the chip instead of running off a phone screen. */
     max-width: 100%; overflow-wrap: anywhere; text-align: left;
   }
+  /* The global "buttons don't wrap" rule (button:not(.allow-wrap)...,
+     specificity 0-2-1) beats a plain class, so match it with the same
+     weight here (later in the file wins): chips and crew chips wrap. */
+  .dr-flow-chipset > button.dr-flow-chip,
+  .dr-flow-crewline > button.dr-flow-crewchip { white-space: normal; overflow-wrap: anywhere; }
+  /* Crew chip: the text sits in one box that can shrink and wrap next to
+     the check mark (a flex item can't shrink below its longest word
+     without min-width: 0). Same 20px rounding as the one-line pill. */
+  .dr-flow-crewline > button.dr-flow-crewchip { border-radius: 20px; }
+  .dr-flow-crewtext { min-width: 0; flex: 1 1 auto; overflow-wrap: anywhere; }
+  .dr-flow-crew-problem { color: var(--v4-status-blocker-fg); font-weight: 600; margin-top: 4px; }
   .dr-flow-chip.on { background: rgba(16,185,129,.15); border-color: #10b981; color: #10b981; }
   /* multi-task chip selector (delivery + coordination) — scrollable list */
   .dr-flow-taskchips-q {
