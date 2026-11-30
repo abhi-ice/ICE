@@ -5,6 +5,7 @@ import TopBar from "./TopBar";
 import CopilotPanel from "./ai/CopilotPanel";
 import ConfirmActionDialog from "./ConfirmActionDialog";
 import { Bot } from "lucide-react";
+import { fabShouldShow, FAB_NARROW_QUERY } from "../lib/fabVisibility";
 
 // AppLayout (2026-05-24 rev 3) — fixed-sidebar shell.
 // Sidebar is position:fixed on the left so it never scrolls with the
@@ -31,6 +32,46 @@ export default function AppLayout() {
     document.body.classList.toggle("copilot-open", copilotOpen);
     return () => document.body.classList.remove("copilot-open");
   }, [copilotOpen]);
+  // Phones and tablets (<1024px): the assistant button only shows when it
+  // would sit over the empty strip reserved at the end of the page (or the
+  // page is too short to scroll), so it never covers a row button while the
+  // reader scrolls. Desktop keeps it visible all the time (fabShouldShow
+  // returns true there).
+  const [fabAway, setFabAway] = useState(false);
+  useEffect(() => {
+    if (typeof window === "undefined" || !window.matchMedia) return undefined;
+    const mq = window.matchMedia(FAB_NARROW_QUERY);
+    let frame = 0;
+    const update = () => {
+      frame = 0;
+      const doc = document.documentElement;
+      const show = fabShouldShow({
+        narrow: mq.matches,
+        scrollY: window.scrollY || doc.scrollTop || 0,
+        viewportH: window.innerHeight || doc.clientHeight || 0,
+        docH: Math.max(doc.scrollHeight, document.body ? document.body.scrollHeight : 0),
+      });
+      setFabAway(!show);
+    };
+    const schedule = () => { if (!frame) frame = window.requestAnimationFrame(update); };
+    update();
+    window.addEventListener("scroll", schedule, { passive: true });
+    window.addEventListener("resize", schedule);
+    if (mq.addEventListener) mq.addEventListener("change", schedule);
+    // Page height changes when data loads, without any scroll.
+    let ro = null;
+    if (typeof ResizeObserver !== "undefined" && document.body) {
+      ro = new ResizeObserver(schedule);
+      ro.observe(document.body);
+    }
+    return () => {
+      window.removeEventListener("scroll", schedule);
+      window.removeEventListener("resize", schedule);
+      if (mq.removeEventListener) mq.removeEventListener("change", schedule);
+      if (ro) ro.disconnect();
+      if (frame) window.cancelAnimationFrame(frame);
+    };
+  }, []);
   useEffect(() => {
     if (!navOpen) return undefined;
     const onKey = (e) => { if (e.key === "Escape") setNavOpen(false); };
@@ -71,8 +112,13 @@ export default function AppLayout() {
            body.has-sticky-submit is set (DR detail page).
            Day-1 round 2: on phones (<768px) it is hidden while a daily
            report is open (body.dr-detail-open, set by DailyReports) so it
-           never covers the Save / Add crew / Submit buttons there. */
-        className="copilot-fab fixed bottom-5 right-5 h-12 w-12 rounded-full bg-[#10b981] text-white grid place-items-center shadow-[0_8px_28px_-6px_rgba(16,185,129,0.55)] hover:scale-105 hover:bg-[#059669] transition z-20 max-md:[body.dr-detail-open_&]:hidden"
+           never covers the Save / Add crew / Submit buttons there.
+           Regression round 2: below 1024px `copilot-fab-away` hides it
+           unless it sits over the empty strip at the end of the page
+           (see fabVisibility.js and index.css). */
+        aria-hidden={fabAway || undefined}
+        tabIndex={fabAway ? -1 : undefined}
+        className={`copilot-fab${fabAway ? " copilot-fab-away" : ""} fixed bottom-5 right-5 h-12 w-12 rounded-full bg-[#10b981] text-white grid place-items-center shadow-[0_8px_28px_-6px_rgba(16,185,129,0.55)] hover:scale-105 hover:bg-[#059669] transition z-20 max-md:[body.dr-detail-open_&]:hidden`}
         title="AI Copilot"
       >
         <Bot className="h-5 w-5" strokeWidth={1.6} />

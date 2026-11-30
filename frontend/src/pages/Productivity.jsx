@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { Activity } from "lucide-react";
 import api from "../lib/api";
 import { useProjects } from "../lib/projects";
+import { productivityLocationLabel } from "../lib/productivityLabels";
 
 export default function Productivity() {
   const { activeId, projects } = useProjects();
@@ -61,15 +62,15 @@ export default function Productivity() {
             {(data?.rates || []).map((r, i) => (
               <tr key={i} data-testid={`prod-row-${i}`}>
                 <td className="font-mono text-xs col-primary" data-label="Trade">{r.trade || "—"}</td>
-                <td className="text-xs text-slate-500" data-label="Location">{r.location_id?.slice(0, 8) || "—"}</td>
-                <td className="font-semibold tabular-nums" data-label="Hrs/pt">{r.hours_per_pct_point}</td>
-                <td className="tabular-nums" data-label="Sample">{r.sample_size}</td>
-                <td className="tabular-nums" data-label="Total hrs">{r.total_hours}</td>
+                <td className="text-xs text-slate-500" data-label="Location">{productivityLocationLabel(r)}</td>
+                <td className="font-semibold tabular-nums" data-label="Hours / % point">{r.hours_per_pct_point}</td>
+                <td className="tabular-nums" data-label="Sample size">{r.sample_size}</td>
+                <td className="tabular-nums" data-label="Total hours">{r.total_hours}</td>
               </tr>
             ))}
             {!data?.rates?.length && (
               <tr><td colSpan="5" className="text-center py-12 text-sm text-slate-500">
-                No productivity observations yet. Update daily report rows with hours_worked + pct_complete to populate.
+                No productivity readings yet. They appear once daily reports record hours worked and a change in percent complete.
               </td></tr>
             )}
           </tbody>
@@ -78,8 +79,8 @@ export default function Productivity() {
       </div>
 
       <div className="text-xs text-slate-500">
-        Productivity observations are written automatically when daily-report rows update <code>pct_complete_end_of_day</code>
-        with non-zero <code>hours_worked</code>. The AI agent uses these rates to predict recovery durations.
+        A reading is saved automatically each time a daily report changes an activity's end-of-day percent complete
+        and records hours worked. The assistant uses these rates to estimate how long recovery work will take.
       </div>
     </div>
   );

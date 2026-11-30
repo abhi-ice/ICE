@@ -245,10 +245,15 @@ export default function ScheduleReview() {
       </div>
       {!activeId ? <div className="text-sm opacity-70">Select a project first.</div> : (
         <Tabs defaultValue="logic">
-          <TabsList>
-            <TabsTrigger value="logic" data-testid="tab-logic">Logic changes</TabsTrigger>
-            <TabsTrigger value="names" data-testid="tab-names">Activity names</TabsTrigger>
-            <TabsTrigger value="digest" data-testid="tab-digest">Weekly digest</TabsTrigger>
+          {/* Phones (<768px): the three tabs share the full width as equal
+              columns and their labels may wrap onto two lines, so all three
+              are always in view (the third used to sit off the right edge
+              with no sign it was there). 44px tall for tapping. Desktop
+              keeps the max-md-only classes inert, so it is unchanged. */}
+          <TabsList className="max-md:grid max-md:grid-cols-3 max-md:w-full max-md:h-auto max-md:gap-1" data-testid="schedule-review-tabs">
+            <TabsTrigger value="logic" data-testid="tab-logic" className="max-md:min-h-[44px] max-md:!whitespace-normal max-md:text-center max-md:leading-tight max-md:px-1">Logic changes</TabsTrigger>
+            <TabsTrigger value="names" data-testid="tab-names" className="max-md:min-h-[44px] max-md:!whitespace-normal max-md:text-center max-md:leading-tight max-md:px-1">Activity names</TabsTrigger>
+            <TabsTrigger value="digest" data-testid="tab-digest" className="max-md:min-h-[44px] max-md:!whitespace-normal max-md:text-center max-md:leading-tight max-md:px-1">Weekly digest</TabsTrigger>
           </TabsList>
           <TabsContent value="logic" className="mt-4 focus-visible:ring-0 focus-visible:ring-offset-0"><LogicTab projectId={activeId} /></TabsContent>
           <TabsContent value="names" className="mt-4 focus-visible:ring-0 focus-visible:ring-offset-0"><NamesTab projectId={activeId} /></TabsContent>
