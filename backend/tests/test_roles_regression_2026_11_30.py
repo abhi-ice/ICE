@@ -314,3 +314,64 @@ def test_ai_flagged_photos_panel_follows_the_switch(client, db, monkeypatch):
     runtime_settings.reset_cache_for_tests()
     r = client.get(f"/api/projects/{P2}/photos-flagged-by-ai", headers=_h("super1"))
     assert r.status_code == 404
+
+
+# ------------------------------------------- review follow-ups (11/30/2026)
+def test_request_filed_by_a_manager_can_still_be_approved(client, db):
+    # A project manager can already edit any report; approving their request
+    # is harmless and must not get the "did not submit" refusal.
+    db.edit_requests.docs.append({
+        "id": "er-pm", "tenant_id": D.A, "project_id": P1, "daily_report_id": "dr1s",
+        "event_type": "activity", "event_id": "x", "requested_by": "pm1",
+        "requested_at": "2026-11-01", "reason": "fix the count please", "status": "pending"})
+    r = client.post("/api/edit-requests/er-pm/approve", json={}, headers=_h("admin1"))
+    assert r.status_code == 200, r.text[:200]
+
+
+def test_viewer_cannot_create_resources(db, monkeypatch):
+    from fastapi import APIRouter
+    rr = importlib.import_module("routers.resources_router")
+    monkeypatch.setattr(rr, "get_db", lambda: db)
+    api = APIRouter(prefix="/api")
+    api.include_router(rr.router)
+    app = FastAPI()
+    app.add_exception_handler(auth.RoleReadOnlyError, auth.role_read_only_handler)
+    app.include_router(api)
+    c = TestClient(app)
+    for path, body in [("/api/crews", {"crew_code": "C1", "name": "Crew", "trade": "general"}),
+                       ("/api/equipment", {"asset_tag": "L1", "type": "lift"}),
+                       ("/api/people", {"first_name": "A", "last_name": "B"}),
+                       ("/api/certifications", {"person_id": "p", "certification_type": "osha",
+                                                  "issued_date": "2026-01-01"})]:
+        _records_refusal(c.post(path, json=body, headers=_h("viewer1")), path)
+
+
+def test_assistant_floor_and_location_tools_are_for_the_office():
+    ct = importlib.import_module("services.copilot_tools")
+    for role in ("super", "pe", "foreman"):
+        for tool, args in [("create_floor", {}), ("create_location", {}),
+                           ("update_entity", {"entity_type": "location", "id": "l",
+                                              "fields": {"name": "x"}}),
+                           ("delete_entity", {"entity_type": "floor", "id": "f"})]:
+            msg = ct._role_refusal(tool, args, role)
+            assert msg and "only an admin or a project manager" in msg, (role, tool)
+    for role in ("admin", "pm", "px"):
+        assert ct._role_refusal("create_floor", {}, role) is None
+    # A superintendent keeps the field tools.
+    assert ct._role_refusal("create_delay", {}, "super") is None
+
+
+def test_assistant_delete_follows_the_delete_own_rule(db, monkeypatch):
+    ct = importlib.import_module("services.copilot_tools")
+    monkeypatch.setattr(ct, "get_db", lambda: db)
+    db.delays.docs.append({"id": "dl-own", "tenant_id": D.A, "project_id": P1,
+                           "reported_by": "super1"})
+
+    def ctx(uid, role):
+        return {"tenant_id": D.A, "user": {"id": uid, "role": role}}
+    assert _run(ct._delete_own_refusal(ctx("super1", "super"), "delay", "delays", "dl-own")) is None
+    assert _run(ct._delete_own_refusal(ctx("pm1", "pm"), "delay", "delays", "dl-own")) is None
+    refused = _run(ct._delete_own_refusal(ctx("pe1", "pe"), "delay", "delays", "dl-own"))
+    assert refused and refused["error"].startswith("Not done: Only the person who logged this")
+    # Not a field record: no extra rule here.
+    assert _run(ct._delete_own_refusal(ctx("pe1", "pe"), "crew", "crews", "c")) is None

@@ -201,6 +201,7 @@ def test_guard_checks_the_record_the_delete_will_hit(db, monkeypatch):  # noqa: 
     db.project_members.docs.append({"id": "pm-super1-p2", "tenant_id": A, "project_id": P2,
                                     "user_id": "super1", "role_on_project": "super",
                                     "added_at": "2026-11-01T00:00:00+00:00"})
+    _rfi(db, "r3")["created_by"] = "super1"  # their own record (delete-own rule)
     args = {"entity_type": "rfi", "rfi_number": "RFI-1"}
     ctx = {**_ctx("super1"), "project_id": P2}
     row, err = run(ct._find_by_code(ctx, "rfi", args))

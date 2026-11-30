@@ -12,6 +12,7 @@ import { getToken } from "../lib/auth";
 import { useProjects } from "../lib/projects";
 import { Box, Eye, EyeOff, MoveHorizontal, Layers as LayersIcon, ImageIcon, Scissors } from "lucide-react";
 import SectionViewDialog from "../components/spatial/SectionViewDialog";
+import { toast } from "../components/ui/sonner";
 
 pdfjs.GlobalWorkerOptions.workerSrc = `https://cdnjs.cloudflare.com/ajax/libs/pdf.js/${pdfjs.version}/pdf.worker.min.js`;
 
@@ -492,12 +493,18 @@ function BindElevationDialog({ drawings, meta, onClose }) {
   const metaByRev = Object.fromEntries(meta.map((m) => [`${m.drawing_revision_id}|${m.page_number || 1}`, m]));
 
   const setFace = async (rev, type) => {
-    await api.post("/drawings-spatial-metadata", {
-      drawing_revision_id: rev.id,
-      page_number: 1,
-      drawing_type: type,
-      calibrated: false,
-    });
+    try {
+      await api.post("/drawings-spatial-metadata", {
+        drawing_revision_id: rev.id,
+        page_number: 1,
+        drawing_type: type,
+        calibrated: false,
+      });
+    } catch (e) {
+      // A refusal (only an admin or a project manager can change drawing
+      // setup) is shown as a plain message, never left as an uncaught error.
+      toast.error(e?.response?.data?.detail || "Couldn't save the building face. Try again.");
+    }
   };
 
   return (

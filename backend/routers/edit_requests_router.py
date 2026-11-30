@@ -207,6 +207,29 @@ async def list_edit_requests(
     return [EditRequest(**d) for d in docs]
 
 
+async def _requester_is_privileged(ctx: dict, user_id: Optional[str]) -> bool:
+    """Is the person who filed a request an admin or project manager in this
+    company? Their membership row decides, then their own user record."""
+    if not user_id:
+        return False
+    db = get_db()
+    try:
+        tu = await db.tenant_users.find_one(
+            {"tenant_id": ctx["tenant_id"], "user_id": user_id},
+            {"_id": 0, "role": 1},
+        )
+        role = (tu or {}).get("role")
+        if not role:
+            u = await db.users.find_one(
+                {"id": user_id, "tenant_id": ctx["tenant_id"]},
+                {"_id": 0, "role": 1},
+            )
+            role = (u or {}).get("role")
+    except Exception:
+        return False
+    return (role or "").strip().lower() in PRIVILEGED_ROLES
+
+
 def _require_reviewer(ctx: dict) -> None:
     role = (ctx["user"].get("role") or "").lower()
     if role not in PRIVILEGED_ROLES:
@@ -240,7 +263,10 @@ async def approve_edit_request(
         tenant_filter(ctx["tenant_id"], {"id": before.get("daily_report_id")}),
         {"_id": 0, "submitted_by": 1},
     )
-    if dr and dr.get("submitted_by") != before.get("requested_by"):
+    if (dr and dr.get("submitted_by") != before.get("requested_by")
+            and not await _requester_is_privileged(ctx, before.get("requested_by"))):
+        # (An admin or project manager may file one too; they can already
+        # edit any report, so approving theirs is harmless.)
         raise HTTPException(
             409,
             "This request was filed by someone who did not submit the report, "

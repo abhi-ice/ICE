@@ -385,6 +385,10 @@ def test_copilot_query_is_limited_and_cannot_be_widened(db, enforced):
 def test_copilot_delete_and_update_check_the_record_project(db, enforced):
     ct = importlib.import_module("services.copilot_tools")
     ctx = _ctx("super1")
+    # super1 logged these RFIs (a superintendent deletes only their own
+    # field records, 2026-11-30).
+    for d in db.rfis.docs:
+        d["created_by"] = "super1"
     out = run(ct._tool_delete_entity(ctx, {"entity_type": "rfi", "id": "r2"}))
     assert out["error"] == pa.NOT_ASSIGNED
     assert db.rfis.docs[1].get("status") == "sent"
@@ -398,6 +402,8 @@ def test_copilot_delete_and_update_check_the_record_project(db, enforced):
 
 def test_copilot_delete_switch_off_records(db):
     ct = importlib.import_module("services.copilot_tools")
+    for d in db.rfis.docs:
+        d["created_by"] = "super1"  # their own record (delete-own rule)
     out = run(ct._tool_delete_entity(_ctx("super1"), {"entity_type": "rfi", "id": "r2"}))
     assert out == {"deleted": {"resource": "rfi", "id": "r2"}}
     rows = _watch(db, "super1", P2)
@@ -432,19 +438,20 @@ def test_copilot_turn_write_tools_follow_the_caller(db, enforced, monkeypatch):
     monkeypatch.setattr(ai_agents, "_master_doc_block", _blank)
     monkeypatch.setattr(ai_agents, "_kb_block", _blank)
     monkeypatch.setattr(spec_search, "search_all_specs_in_project", _no_specs)
+    # Floors are project setup (admin / project manager since 11/30/2026).
     plan = json.dumps({"actions": [{"tool": "create_floor",
                                     "args": {"floor_number": 1, "floor_name": "L1"}}],
                        "reply": "x"})
     plans.append(plan)
     res = run(ct.execute_copilot_turn(
-        tenant_id=A, project_id=P2, user_id="super1", user_role="super",
-        session_id="s", message="add a floor", access_ctx=_ctx("super1")))
+        tenant_id=A, project_id=P2, user_id="pm1", user_role="pm",
+        session_id="s", message="add a floor", access_ctx=_ctx("pm1")))
     assert res["tool_results"][0]["result"]["error"] == pa.NOT_ASSIGNED
     assert not db.floors.docs
     plans.append(plan)
     res = run(ct.execute_copilot_turn(
-        tenant_id=A, project_id=P1, user_id="super1", user_role="super",
-        session_id="s", message="add a floor", access_ctx=_ctx("super1")))
+        tenant_id=A, project_id=P1, user_id="pm1", user_role="pm",
+        session_id="s", message="add a floor", access_ctx=_ctx("pm1")))
     assert "created" in res["tool_results"][0]["result"]
     assert [f["project_id"] for f in db.floors.docs] == [P1]
     assert db.copilot_messages.docs[-1]["project_id"] == P1

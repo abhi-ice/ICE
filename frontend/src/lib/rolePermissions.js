@@ -76,7 +76,7 @@ export const PAGE_RULES = {
   },
   "/schedule-review": {
     allow: (u) => ["admin", "pm", "pe", "scheduling_engineer"].includes(roleOf(u)),
-    message: "Only admins, project managers and scheduling engineers can see this page.",
+    message: "Only admins, project managers, professional engineers and scheduling engineers can see this page.",
   },
 };
 
