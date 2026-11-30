@@ -152,7 +152,28 @@ async def list_audit(
         for field in ("before_data", "after_data"):
             if d.get(field):
                 d[field] = redact_secrets(d[field], extra)
+    # 2026-11-30: show who did it by name, not by user ID number. Only
+    # users who belong to this company are looked up; anyone else (system
+    # jobs, removed users) keeps the plain ID.
+    actor_ids = sorted({d.get("actor_id") for d in docs if d.get("actor_id")})
+    if actor_ids:
+        names = await _actor_names(db, ctx["tenant_id"], actor_ids)
+        for d in docs:
+            if d.get("actor_id") in names:
+                d["actor_name"] = names[d["actor_id"]]
     return docs
+
+
+async def _actor_names(db, tenant_id: str, user_ids: list) -> dict:
+    """{user id: display name} for the company's own users."""
+    out = {}
+    async for u in db.users.find(
+            tenant_filter(tenant_id, {"id": {"$in": user_ids}}),
+            {"_id": 0, "id": 1, "full_name": 1, "name": 1, "email": 1}):
+        label = (u.get("full_name") or u.get("name") or u.get("email") or "").strip()
+        if label:
+            out[u["id"]] = label
+    return out
 
 
 # project-scope: tenant-level (company-wide audit log; all-projects admins only)
