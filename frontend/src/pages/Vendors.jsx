@@ -263,10 +263,11 @@ function VendorTable({ kind }) {
         {/* pt.37: header-only vertical dividers via
             .dense-table-bordered. Vendors is 5 columns (small-table
             tier) per the table-column-lines mockup recommendation. */}
-        {/* Mobile-only horizontal scroll so the 5-col table never clips
-            inside the overflow-hidden surface on phones; emits zero CSS
-            >=768px (max-md variant), so desktop is byte-identical. */}
-        <div className="max-md:overflow-x-auto">
+        {/* vendor-cards: on phones (<768px) each row becomes a card that
+            fits a 390px screen (name on top, then trades / contact / phone
+            with labels, then Edit and Delete), so nothing needs sideways
+            scrolling. The class is inert >=768px, so desktop is unchanged. */}
+        <div className="vendor-cards" data-testid="vendor-table-wrap">
         <table className="w-full text-sm dense-table-bordered">
           <thead className="bg-white/[0.03] border-b border-white/[0.06]">
             <tr className="text-xs text-slate-400">
@@ -281,14 +282,14 @@ function VendorTable({ kind }) {
             {rows.map((v) => (
               <tr key={v.id} data-testid={`vendor-row-${v.id}`}
                 className="border-b border-white/[0.04] hover:bg-white/[0.02]">
-                <td className="px-3 py-2 font-medium">{v.name}</td>
-                <td className="px-3 py-2 text-slate-300">{(v.trades || []).join(", ") || "—"}</td>
-                <td className="px-3 py-2 text-slate-400">
+                <td className="px-3 py-2 font-medium vendor-name" data-label="Name">{v.name}</td>
+                <td className="px-3 py-2 text-slate-300" data-label="Trades">{(v.trades || []).join(", ") || "—"}</td>
+                <td className="px-3 py-2 text-slate-400" data-label="Contact">
                   {v.contact_name || "—"}
                   {v.contact_email && <div className="text-xs text-slate-500">{v.contact_email}</div>}
                 </td>
-                <td className="px-3 py-2 text-slate-400">{v.contact_phone || "—"}</td>
-                <td className="px-3 py-2 text-right">
+                <td className="px-3 py-2 text-slate-400" data-label="Phone">{v.contact_phone || "—"}</td>
+                <td className="px-3 py-2 text-right vendor-actions">
                   {perms.isManager && (
                     <button onClick={() => openEdit(v)} className="text-xs text-slate-400 hover:text-white mr-3 inline-flex items-center gap-1 max-md:min-h-[44px] max-md:px-3">
                       <Pencil className="h-3 w-3" /> Edit

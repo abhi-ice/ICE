@@ -544,8 +544,8 @@ td {{ padding: 5px 6px; border-bottom: 1px solid #e2e8f0; }}
 <div class='kv'><b>{rollup['daily_report_count']}</b><span>Reports</span></div>
 <div class='kv'><b>{rollup['ppc']}%</b><span>Planned work done</span></div>
 <div class='kv'><b>{rollup['total_hours_worked']:.1f}</b><span>Hours</span></div>
-<div class='kv'><b>{rollup['delay_minutes']}</b><span>Delay min</span></div>
-<div class='kv'><b>{rollup['weather_impact_minutes']}</b><span>Weather min</span></div>
+<div class='kv'><b>{rollup['delay_minutes']}</b><span>Delay minutes</span></div>
+<div class='kv'><b>{rollup['weather_impact_minutes']}</b><span>Weather minutes</span></div>
 <div class='kv'><b>{rollup['activities_completed']}/{rollup['total_planned_activities']}</b><span>Activities done</span></div>
 </div>
 <h2>Hours by trade</h2>

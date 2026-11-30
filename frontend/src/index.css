@@ -697,6 +697,70 @@ html[data-theme="dark"] .page-shell::before { display: none; }
 }
 
 /* ============================================================
+   VENDORS LIST CARDS -- phones only (<=767.98px), regression round 2.
+   The Vendors table (Name / Trades / Contact / Phone / actions) needed
+   sideways scrolling on a 390px phone. Each row becomes a card: the name
+   on top, then each field on its own line with its label (from the
+   cell's data-label), then Edit and Delete as full 44px buttons. Desktop
+   (>=768px) is unchanged: everything is inside the query.
+   ============================================================ */
+@media (max-width: 767.98px) {
+    .vendor-cards { padding: 8px; }
+    .vendor-cards table,
+    .vendor-cards tbody { display: block; width: 100%; }
+    .vendor-cards thead { display: none; }
+    .vendor-cards tr {
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+        margin: 0 0 8px;
+        padding: 10px 12px;
+        border: 1px solid var(--v4-border, #e2ddd3) !important;
+        border-radius: 10px;
+        background: var(--v4-bg-surface, #fff);
+    }
+    .vendor-cards tr:last-child { margin-bottom: 0; }
+    .vendor-cards td {
+        display: block;
+        padding: 0 !important;
+        text-align: left !important;
+        font-size: 13px;
+        min-width: 0;
+        white-space: normal;
+        overflow-wrap: anywhere;
+        word-break: break-word;
+    }
+    .vendor-cards td > div { font-size: 12px; }
+    .vendor-cards td[data-label]:not(.vendor-name)::before {
+        content: attr(data-label) ": ";
+        font-weight: 600;
+        color: var(--v4-fg-muted, #6b7280);
+    }
+    .vendor-cards td.vendor-name {
+        font-size: 14px;
+        font-weight: 600;
+        color: var(--v4-fg-primary, #111827);
+    }
+    .vendor-cards td.vendor-actions {
+        display: flex;
+        gap: 8px;
+        margin-top: 6px;
+    }
+    .vendor-cards td.vendor-actions button {
+        flex: 1;
+        justify-content: center;
+        min-height: 44px;
+        margin: 0 !important;
+        border: 1px solid var(--v4-border, #e2ddd3);
+        border-radius: 8px;
+        font-size: 13px;
+    }
+    /* empty-state message row is a message, not a card */
+    .vendor-cards tr:has(td[colspan]) { padding: 0; border: 0 !important; background: none; }
+    .vendor-cards td[colspan] { text-align: center !important; padding: 14px 4px !important; }
+}
+
+/* ============================================================
    GLOBAL TABLE SCROLL SAFETY (2026-06-29) -- phones only (<=767.98px).
    Any .dense-table NOT reflowed to cards (the dense schedule/data grids
    -- Projects, Tasks, Lookahead, Submittals, Resource Leveling, etc.)
@@ -1133,6 +1197,34 @@ html[data-theme="dark"] .page-shell::before { display: none; }
    FAB doesn't clip the sheet's bottom-right corner (the sheet's z-50 is trapped
    below the FAB's z-20 by an ancestor stacking context). Desktop unaffected. */
 @media (max-width: 767.98px) { body.blocker-sheet-open .copilot-fab { display: none; } }
+
+/* ============================================================
+   FLOATING ASSISTANT BUTTON on phones and tablets (<1024px),
+   regression round 2. The page keeps an empty strip at its bottom
+   (88px = FAB_RESERVE_PX in lib/fabVisibility.js) and the button is
+   shrunk to the 44px tap size. AppLayout adds .copilot-fab-away unless
+   the reader is at the end of the page, where the button sits over that
+   empty strip, so it never covers a row button while scrolling.
+   Desktop (>=1024px) is unchanged: everything is inside the query.
+   ============================================================ */
+@media (max-width: 1023.98px) {
+    .app-main > main { padding-bottom: calc(88px + env(safe-area-inset-bottom, 0px)); }
+    button.copilot-fab {
+        width: 44px;
+        height: 44px;
+        right: 12px;
+        bottom: calc(12px + env(safe-area-inset-bottom, 0px));
+        transition: opacity 0.18s ease-out, transform 0.18s ease-out, visibility 0s linear 0s;
+    }
+    button.copilot-fab.copilot-fab-away {
+        opacity: 0;
+        transform: translateY(16px) scale(0.9);
+        pointer-events: none;
+        visibility: hidden;
+        transition: opacity 0.18s ease-out, transform 0.18s ease-out, visibility 0s linear 0.18s;
+    }
+}
+
 /* Prevent an accidental pull-to-refresh / overscroll-bounce from wiping an
    in-progress form (e.g. a half-filled Daily Report) on phones. Only affects
    behavior at the scroll boundary; normal scrolling is unchanged. Gated to

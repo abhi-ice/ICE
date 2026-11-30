@@ -1923,10 +1923,12 @@ function WeeklyRollupTab() {
       {data && (
         <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
           <Stat label="Reports" value={data.daily_report_count} />
-          <Stat label="PPC" value={`${data.ppc}%`} />
+          {/* Spelled out (was "PPC"): the share of this week's planned
+              activities that were finished. */}
+          <Stat label="Percent plan complete" value={`${data.ppc}%`} hint="Share of this week's planned activities that were finished" />
           <Stat label="Hours" value={data.total_hours_worked} />
-          <Stat label="Delay min" value={data.delay_minutes} />
-          <Stat label="Weather min" value={data.weather_impact_minutes} />
+          <Stat label="Delay minutes" value={data.delay_minutes} />
+          <Stat label="Weather minutes" value={data.weather_impact_minutes} />
           <Stat label="Activities completed" value={`${data.activities_completed} / ${data.total_planned_activities}`} />
         </div>
       )}
@@ -2500,8 +2502,8 @@ function ReportModal({ report, onClose, onFinalize, onExport, isAdminOrPm }) {
 }
 
 
-const Stat = ({ label, value }) => (
-  <div className="bg-card border border-border rounded-lg p-4">
+const Stat = ({ label, value, hint }) => (
+  <div className="bg-card border border-border rounded-lg p-4" title={hint || undefined}>
     <div className="text-xs text-muted-foreground">{label}</div>
     <div className="text-2xl font-semibold tabular-nums mt-1">{value}</div>
   </div>

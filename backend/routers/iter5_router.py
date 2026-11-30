@@ -309,6 +309,18 @@ async def productivity_rates(project_id: Optional[str] = None, days: int = 90, c
                 "sample_size": r["sample_size"],
                 "total_hours": hours,
             })
+    # Location names so the page never shows a raw id. One look-up for all
+    # rows, limited to this company; a missing location gives None and the
+    # page shows a plain "Location not found" instead.
+    loc_ids = sorted({r["location_id"] for r in rates if r.get("location_id")})
+    names = {}
+    if loc_ids:
+        async for loc in db.locations.find(
+                tenant_filter(ctx["tenant_id"], {"id": {"$in": loc_ids}}),
+                {"_id": 0, "id": 1, "name": 1, "code": 1}):
+            names[loc["id"]] = loc.get("name") or loc.get("code")
+    for r in rates:
+        r["location_name"] = names.get(r.get("location_id")) if r.get("location_id") else None
     return {
         "window_days": days,
         "computed_at": utc_now().isoformat(),
