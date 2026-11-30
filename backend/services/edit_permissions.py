@@ -132,6 +132,32 @@ STATUS_TRANSITION_CONFIGS: dict[str, dict] = {
 }
 
 
+# Closing statuses per record type: the only status changes that a later
+# report may make on an item logged on an older, locked report.
+CLOSE_OUT_STATUSES: dict[str, set] = {
+    "delay": {"resolved"},
+    "qc": {"resolved", "closed"},
+    "rfi": {"answered", "closed"},
+    "delivery": {"received"},
+    "safety": {"closed"},
+}
+
+
+def is_close_out(event_type: str, updates: dict, before: dict) -> bool:
+    """True when the patch only closes the item out: the status moves to a
+    closing value it did not already have, and every field sent is one of
+    the type's status-only fields (nothing else rides along)."""
+    cfg = STATUS_TRANSITION_CONFIGS.get(event_type) or {}
+    closing = CLOSE_OUT_STATUSES.get(event_type)
+    if not cfg or not closing or not updates:
+        return False
+    trigger = cfg["trigger"]
+    new = updates.get(trigger)
+    if new not in closing or before.get(trigger) == new:
+        return False
+    return set(updates) <= set(cfg["allowed"])
+
+
 def _projection_equal(before_v, updates_v) -> bool:
     """Bug #49 hotfix 2 (2026-05-13). True iff updates_v is consistent
     with before_v under "frontend echoes a thin projection of stored
@@ -626,13 +652,16 @@ async def enforce_locked_dr_edit_policy(
         )
 
     # Closing out an open item (resolving a delay, answering an RFI,
-    # receiving a delivery, closing a QC item) is a NEW fact that happens on
-    # a later day, not a rewrite of the earlier report the item was logged
-    # on. It must not depend on that old report's 24-hour edit window or on
-    # who wrote it: a superintendent resolves a carried-over delay from
-    # today's report. Any role that may write daily reports may do it; the
-    # change is still stamped in the record's edit history by the caller.
-    if status_only:
+    # receiving a delivery, closing a QC item or safety event) is a NEW fact
+    # that happens on a later day, not a rewrite of the earlier report the
+    # item was logged on. It must not depend on that old report's 24-hour
+    # edit window or on who wrote it: a superintendent resolves a
+    # carried-over delay from today's report. Any role that may write daily
+    # reports may do it; the change is still stamped in the record's edit
+    # history by the caller. Only the closing direction qualifies (see
+    # is_close_out): reopening, other statuses ("deleted", "voided") and any
+    # extra field keep the old rules.
+    if status_only and is_close_out(event_type, updates or {}, before or {}):
         from auth import ensure_daily_report_writer
         ensure_daily_report_writer(ctx)
         log.info(
