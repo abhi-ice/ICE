@@ -15,7 +15,13 @@ percent range is:
               A back-dated report can't claim more than a later submitted
               report already said, or progress would seem to go backwards.
 
-Drafts never lock anything. Only rows whose end-of-day a person entered
+Drafts never lock anything. They are only reported back as a warning
+(2026-11-30): later_draft = the lowest end-of-day percent on a LATER report
+that is still a draft (later_draft_from = its date), so the screens can say
+"the 11/30 report (not submitted yet) shows 22%" before a back-dated draft
+is set above it. Nothing is refused for it; the later report's submit is.
+
+Only rows whose end-of-day a person entered
 count (services.schedule_feedback.progress_rows), the same notion the
 back-dated report logic uses. A value outside the range is refused with a
 422 whose body is {"detail": <plain message>, "code": "progress_out_of_range",
@@ -60,7 +66,8 @@ def fmt_day(iso: Optional[str]) -> str:
 
 
 def no_limits() -> dict:
-    return {"floor": 0.0, "floor_from": None, "ceiling": 100.0, "ceiling_from": None}
+    return {"floor": 0.0, "floor_from": None, "ceiling": 100.0, "ceiling_from": None,
+            "later_draft": None, "later_draft_from": None}
 
 
 def limits_from_history(history: list, report_date, exclude_dr_id: Optional[str] = None) -> dict:
@@ -74,12 +81,16 @@ def limits_from_history(history: list, report_date, exclude_dr_id: Optional[str]
     if rd is None:
         return out
     for r in progress_rows(history or []):
-        if r.get("_report_status") not in LOCKED_REPORT_STATUSES:
-            continue
         if exclude_dr_id and r.get("_report_id") == exclude_dr_id:
             continue
         eod = float(r.get("pct_complete_end_of_day") or 0)
         when = r["_report_date"]
+        if r.get("_report_status") not in LOCKED_REPORT_STATUSES:
+            # A later draft: a warning only (lowest value; on a tie the
+            # earliest report, the one the person would look at first).
+            if when > rd and (out["later_draft_from"] is None or eod < out["later_draft"]):
+                out["later_draft"], out["later_draft_from"] = eod, when.isoformat()
+            continue
         if when < rd:
             # Highest earlier value; on a tie name the earliest report, since
             # lowering that one first is what frees the others.

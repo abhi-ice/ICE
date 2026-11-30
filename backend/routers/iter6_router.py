@@ -144,6 +144,21 @@ async def export_daily_report_pdf(
         }),
         {"_id": 0, "created_at": 1, "op": 1, "actor_id": 1},
     ).sort("created_at", -1).limit(50).to_list(50)
+    # Conversations logged on this report (2026-11-30), internal copy only.
+    coordination = await db.coordination_events.find(
+        tenant_filter(ctx["tenant_id"], {"linked_daily_report_id": daily_report_id,
+                                         "status": {"$ne": "deleted"}, "deleted_at": None}),
+        {"_id": 0},
+    ).sort("occurred_at", 1).to_list(100) if mode == "internal" else []
+    # People's names for the audit trail instead of user ID numbers.
+    _actor_ids = list({a.get("actor_id") for a in audit_log if a.get("actor_id")})
+    actor_names: dict = {}
+    if _actor_ids:
+        for u in await db.users.find({"id": {"$in": _actor_ids}},
+                                     {"_id": 0, "id": 1, "full_name": 1, "email": 1}).to_list(len(_actor_ids)):
+            actor_names[u["id"]] = u.get("full_name") or u.get("email") or "Unknown person"
+    from services.date_format import format_date_mmddyyyy as _fmt_date, format_datetime_display as _fmt_dt, plain_code as _plain
+    _site_tz = (proj or {}).get("timezone") or "America/New_York"
 
     # Reminders — open/in_progress delays whose linked tasks intersect today's grid
     grid_task_ids = {r["schedule_activity_id"] for r in grid if r.get("schedule_activity_id")}
@@ -183,7 +198,9 @@ async def export_daily_report_pdf(
 
     def _task_label(task_id: str) -> str:
         t = task_lookup.get(task_id) or {}
-        code = t.get("wbs") or t.get("activity_code") or (task_id[:8] if task_id else "?")
+        # The activity code (E110) people use on site, not the work-
+        # breakdown letter (E); the letter only when no code is recorded.
+        code = t.get("activity_code") or t.get("wbs") or (task_id[:8] if task_id else "?")
         desc = t.get("description") or ""
         return f"{code} — {desc}" if desc else code
 
@@ -201,7 +218,7 @@ async def export_daily_report_pdf(
         f"<td>{_html_escape(r.get('location_name') or '—')}</td>"
         f"<td class='num'>{_html_escape(r.get('pct_complete_start_of_day') or 0)}%</td>"
         f"<td class='num'>{_html_escape(r.get('pct_complete_end_of_day') or 0)}%</td>"
-        f"<td>{_html_escape(r.get('status_at_end_of_day') or 'not_started')}</td></tr>"
+        f"<td>{_html_escape(_plain(r.get('status_at_end_of_day') or 'not_started'))}</td></tr>"
         + (f"<tr><td></td><td colspan='5' class='muted'><b>Note:</b> {_html_escape(r.get('notes'))}</td></tr>"
            if (r.get('notes') or '').strip() else "")
         for r in grid_field_only
@@ -249,19 +266,32 @@ async def export_daily_report_pdf(
 
     delays_html = event_rows(
         delays,
-        fields=["severity", "status", lambda d: d.get("reason_category") or "—",
+        fields=[lambda d: _plain(d.get("severity")), lambda d: _plain(d.get("status")),
+                lambda d: _plain(d.get("reason_category")),
                 # Render WBS code + description rather than raw UUIDs.
                 lambda d: "; ".join(_task_label(tid) for tid in (d.get("linked_task_ids") or [])) or "—",
                 "description"],
     )
-    qc_html = event_rows(qc, fields=["severity", "status", "description"])
-    safety_html = event_rows(safety, fields=["event_type", "severity", "status", "description"])
-    rfi_html = event_rows(rfis, fields=["rfi_number", "subject", "status",
-                                         lambda r: r.get("date_initiated") or "—"])
+    qc_html = event_rows(qc, fields=[lambda q: _plain(q.get("severity")), lambda q: _plain(q.get("status")),
+                                     "description"])
+    safety_html = event_rows(safety, fields=[lambda s: _plain(s.get("event_type")), lambda s: _plain(s.get("severity")),
+                                             lambda s: _plain(s.get("status")), "description"])
+    rfi_html = event_rows(rfis, fields=["rfi_number", "subject", lambda r: _plain(r.get("status")),
+                                         lambda r: _fmt_date(r.get("date_initiated"))])
     delivery_html = event_rows(
         deliveries,
         fields=["vendor", "description", lambda d: d.get("po_number") or "—",
-                lambda d: d.get("status") or "—"],
+                lambda d: _plain(d.get("status"))],
+    )
+    coordination_html = event_rows(
+        coordination,
+        fields=[lambda c: _fmt_dt(c.get("occurred_at"), _site_tz),
+                lambda c: ", ".join(x for x in (c.get("other_party_name"), c.get("other_party_org")) if x) or "—",
+                lambda c: _plain(c.get("channel")),
+                lambda c: (c.get("topic_other_description") if c.get("topic") == "other" and c.get("topic_other_description")
+                           else _plain(c.get("topic"))),
+                lambda c: c.get("summary") or "—",
+                lambda c: _plain(c.get("outcome"))],
     )
     # Item 4 (2026-05-06) — embed real thumbnails in a 3-col grid rather
     # than printing IDs in a table. Loads each photo's stored bytes,
@@ -315,7 +345,7 @@ async def export_daily_report_pdf(
         if isinstance(raw_caption, str) and raw_caption.strip().lower().startswith("[dev stub]"):
             raw_caption = ""
         caption = _html_escape(raw_caption or "No caption")
-        captured = _html_escape(p.get("captured_at") or "—")
+        captured = _html_escape(_fmt_dt(p.get("captured_at"), _site_tz))
         if uri:
             img_tag = f"<img src='{uri}' alt='photo'/>"
         else:
@@ -326,16 +356,19 @@ async def export_daily_report_pdf(
             f"<div class='photo-meta'>{captured}</div></div>"
         )
     photo_html = "".join(photo_cards) or "<div class='muted'>No photos.</div>"
+    _AUDIT_OPS = {"INSERT": "Created", "UPDATE": "Changed", "DELETE": "Deleted"}
     audit_html = event_rows(
         audit_log,
-        fields=["op", lambda a: a.get("actor_id") or "—", "created_at"],
+        fields=[lambda a: _AUDIT_OPS.get(str(a.get("op") or "").upper()) or _plain(a.get("op")),
+                lambda a: actor_names.get(a.get("actor_id")) or ("Unknown person" if a.get("actor_id") else "—"),
+                lambda a: _fmt_dt(a.get("created_at"), _site_tz)],
     )
 
     reminder_html = ""
     if is_internal and reminders:
         cards = "".join(
             f"<div class='reminder'>"
-            f"<b>{_html_escape(d.get('severity'))}</b> · "
+            f"<b>{_html_escape(_plain(d.get('severity')))}</b> · "
             f"{_html_escape((d.get('description') or '')[:140])} · "
             f"{len(d.get('linked_task_ids') or [])} tasks linked"
             f"</div>"
@@ -407,7 +440,7 @@ h2 {{ font-size: 11pt; margin: 18px 0 6px; color: #1e293b; border-bottom: 1px so
     <th>Signature</th><td>{_html_escape(signer_name)}</td>
   </tr>
 </table>
-<div class='meta'>Date: <b>{_html_escape(dr['report_date'])}</b> · Status: <span class='pill'>{_html_escape(dr['status'])}</span></div>
+<div class='meta'>Date: <b>{_html_escape(_fmt_date(dr['report_date']))}</b> · Status: <span class='pill'>{_html_escape(_plain(dr['status']))}</span></div>
 <div class='banner'>
   <b>Weather:</b> {_html_escape(dr.get('weather_conditions') or 'n/a')} ·
   high {_html_escape(dr.get('weather_temp_high_f') or '—')}°F / low {_html_escape(dr.get('weather_temp_low_f') or '—')}°F ·
@@ -425,7 +458,7 @@ h2 {{ font-size: 11pt; margin: 18px 0 6px; color: #1e293b; border-bottom: 1px so
 
 <h2>Today's activity ({len(grid_field_only)})</h2>
 <table>
-<thead><tr><th>Code</th><th>Description</th><th>Location</th><th class='num'>SOD</th><th class='num'>EOD</th><th>Status</th></tr></thead>
+<thead><tr><th>Code</th><th>Description</th><th>Location</th><th class='num'>Start of day</th><th class='num'>End of day</th><th>Status</th></tr></thead>
 <tbody>{grid_rows_html}</tbody>
 </table>
 
@@ -438,6 +471,8 @@ h2 {{ font-size: 11pt; margin: 18px 0 6px; color: #1e293b; border-bottom: 1px so
 {("<h2>QC issues (" + str(len(qc)) + ")</h2><table><thead><tr><th>Severity</th><th>Status</th><th>Description</th></tr></thead><tbody>" + qc_html + "</tbody></table>") if is_internal else ""}
 
 {("<h2>Safety events (" + str(len(safety)) + ")</h2><table><thead><tr><th>Type</th><th>Severity</th><th>Status</th><th>Description</th></tr></thead><tbody>" + safety_html + "</tbody></table>") if is_internal else ""}
+
+{("<h2>Coordination (" + str(len(coordination)) + ")</h2><table><thead><tr><th>When</th><th>With</th><th>How</th><th>Topic</th><th>Summary</th><th>Outcome</th></tr></thead><tbody>" + coordination_html + "</tbody></table>") if is_internal else ""}
 
 <h2>RFIs ({len(rfis)})</h2>
 <table>
@@ -456,7 +491,7 @@ h2 {{ font-size: 11pt; margin: 18px 0 6px; color: #1e293b; border-bottom: 1px so
 
 {"<h2>Notes</h2><div>" + _html_escape(dr.get('notes') or '').replace(chr(10), '<br/>') + "</div>" if dr.get('notes') else ""}
 
-{("<h2>Audit trail (" + str(len(audit_log)) + ")</h2><table><thead><tr><th>Op</th><th>Actor</th><th>When</th></tr></thead><tbody>" + audit_html + "</tbody></table>") if is_internal else ""}
+{("<h2>Audit trail (" + str(len(audit_log)) + ")</h2><table><thead><tr><th>Change</th><th>Who</th><th>When</th></tr></thead><tbody>" + audit_html + "</tbody></table>") if is_internal else ""}
 </body></html>"""
     pdf = await arender_pdf(html)
     suffix = "internal" if is_internal else "external"
@@ -504,10 +539,10 @@ td {{ padding: 5px 6px; border-bottom: 1px solid #e2e8f0; }}
 .num {{ text-align: right; font-variant-numeric: tabular-nums; }}
 </style></head><body>
 <h1>Weekly Rollup — {_html_escape(proj['name'] if proj else project_id)}</h1>
-<div>Week: <b>{_html_escape(rollup['week_starting'])} → {_html_escape(rollup['week_ending'])}</b></div>
+<div>Week: <b>{_html_escape(format_date_mmddyyyy(rollup['week_starting']))} → {_html_escape(format_date_mmddyyyy(rollup['week_ending']))}</b></div>
 <div style='margin-top: 12px'>
 <div class='kv'><b>{rollup['daily_report_count']}</b><span>Reports</span></div>
-<div class='kv'><b>{rollup['ppc']}%</b><span>PPC</span></div>
+<div class='kv'><b>{rollup['ppc']}%</b><span>Planned work done</span></div>
 <div class='kv'><b>{rollup['total_hours_worked']:.1f}</b><span>Hours</span></div>
 <div class='kv'><b>{rollup['delay_minutes']}</b><span>Delay min</span></div>
 <div class='kv'><b>{rollup['weather_impact_minutes']}</b><span>Weather min</span></div>

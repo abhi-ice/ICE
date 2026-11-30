@@ -78,15 +78,15 @@ export default function Specs() {
 
   return (
     <div data-testid="specs-page" className="space-y-4">
-      <div className="flex items-center justify-between">
-        <div>
+      <div className="flex items-center justify-between gap-3">
+        <div className="wrap-anywhere">
           <h1 className="text-2xl font-semibold tracking-tight">Specifications</h1>
-          <p className="text-sm text-slate-500">{project?.name}</p>
+          <p className="text-sm text-slate-500 wrap-anywhere">{project?.name}</p>
         </div>
         {perms.isManager && (<Dialog open={open} onOpenChange={setOpen}>
           <DialogTrigger asChild>
             {/* pt.40: primary sbtn, no Plus icon. */}
-            <button data-testid="new-spec" className="sbtn sbtn-sm sbtn-primary">New spec</button>
+            <button data-testid="new-spec" className="sbtn sbtn-sm sbtn-primary shrink-0">New spec</button>
           </DialogTrigger>
           <DialogContent>
             <DialogHeader><DialogTitle>New spec</DialogTitle></DialogHeader>

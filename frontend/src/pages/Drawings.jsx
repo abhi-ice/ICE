@@ -61,15 +61,15 @@ export default function Drawings() {
 
   return (
     <div data-testid="drawings-page" className="space-y-4">
-      <div className="flex items-center justify-between">
-        <div>
+      <div className="flex items-center justify-between gap-3">
+        <div className="wrap-anywhere">
           <h1 className="text-2xl font-semibold tracking-tight">Drawings</h1>
-          <p className="text-sm text-slate-500">{project?.name}</p>
+          <p className="text-sm text-slate-500 wrap-anywhere">{project?.name}</p>
         </div>
         {perms.isManager && (<Dialog open={open} onOpenChange={setOpen}>
           <DialogTrigger asChild>
             {/* pt.40: primary sbtn, no Plus icon. */}
-            <button data-testid="new-drawing" className="sbtn sbtn-sm sbtn-primary">New drawing</button>
+            <button data-testid="new-drawing" className="sbtn sbtn-sm sbtn-primary shrink-0">New drawing</button>
           </DialogTrigger>
           <DialogContent>
             <DialogHeader><DialogTitle>New drawing</DialogTitle></DialogHeader>

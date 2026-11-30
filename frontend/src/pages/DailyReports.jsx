@@ -14,7 +14,8 @@ import { useNavigate, Link, useLocation } from "react-router-dom";
 import api, { extractApiError } from "../lib/api";
 import { useProjects } from "../lib/projects";
 import { setActiveDailyReportId, subscribeDescriptionInsert } from "../lib/copilotContext";
-import { localTodayISO, localISODate, formatDateDisplay } from "../lib/dateUtil";
+import { localTodayISO, localTomorrowISO, localISODate, formatDateDisplay, whenOnReportDay } from "../lib/dateUtil";
+import { createReportForDate, isReportStartCancelled } from "../lib/todaysDr";
 // Offline round 2 (2026-07-06): provisional DR create + queued-save detection.
 import { createDrOffline } from "../lib/drOfflineCreate";
 import { resolveOfflineId, getQueue, getQueueSize, drainOfflineQueue } from "../lib/drOfflineSync";
@@ -116,6 +117,7 @@ import { isFieldCreatedCode } from "../lib/fieldActivityCode";
 // flow's DR header (landing + review). The DR exports via /pdf-rich.
 import ExportDropdown from "../components/ExportDropdown";
 import { noWorkHeading } from "../lib/noWorkDay";
+import { weatherProblem, weatherIsAutomatic, hasWeather } from "../lib/weather";
 import WorkerNamesInput, { cleanNames, missingNames, editStartCount } from "../components/dr/WorkerNamesInput";
 import { loadCrewCompanies, cachedCrewCompanies, crewFill } from "../lib/crewCompanies";
 import { signInUrl, SIGN_IN_LABELS } from "../lib/crewSignIn";
@@ -439,10 +441,14 @@ export default function DailyReports() {
   // just returns that DR; no duplicates.
   const createForDate = async () => {
     if (!pickerDate) return toast.error("Pick a date first");
+    if (pickerDate > localTomorrowISO()) {
+      return toast.error("You can start a report for today or tomorrow only, not a later date.");
+    }
     try {
-      const { data } = await api.post("/daily-reports", {
-        project_id: activeId, report_date: pickerDate,
-      });
+      // Asks to confirm a date before the project's notice to proceed;
+      // a project marked complete or cancelled is refused with a plain
+      // message (lib/todaysDr.createReportForDate).
+      const data = await createReportForDate(activeId, pickerDate);
       const existed = reports.some((r) => r.report_date === pickerDate);
       // CPM Part G (2026-05-15) -- format report_date MM/DD/YYYY in
       // toast text. The DB-level comparison above stays ISO.
@@ -453,6 +459,7 @@ export default function DailyReports() {
       setOpenId(data.id);
       load();
     } catch (e) {
+      if (isReportStartCancelled(e)) return;
       // Offline (no response): open a PROVISIONAL report (lib/drOfflineCreate)
       // — the queued create syncs + id-remaps on reconnect. An existing report
       // for that date opens from its cached bundle instead when we have one.
@@ -561,6 +568,7 @@ export default function DailyReports() {
             <label className="text-xs">
               <div className="text-slate-500">Date</div>
               <input data-testid="dr-new-date" type="date" value={pickerDate}
+                max={localTomorrowISO()}
                 onChange={(e) => setPickerDate(e.target.value)}
                 className="mt-1 h-9 px-2 dr-mp-input rounded text-sm" />
             </label>
@@ -1610,6 +1618,7 @@ function DailyReportDetail({ id, intakeMode = "manual", onBack }) {
           <CoordinationEventForm
             projectId={project.id}
             linkedDailyReportId={id}
+            reportDate={report?.report_date}
             abbreviated={true}
             isLocked={locked}
             lockedAddReason={locked ? coordAddReason : null}
@@ -2293,7 +2302,7 @@ function WeatherPanel({ report, dailyReportId, locked, reload }) {
     }
   };
 
-  const fetchedAt = report.weather_fetched_at ? new Date(report.weather_fetched_at).toLocaleTimeString() : null;
+  const fetchedAt = weatherIsAutomatic(report) ? new Date(report.weather_fetched_at).toLocaleTimeString() : null;
   return (
     <div data-testid="dr-weather-panel" className="surface px-4 py-3 dr-section">
       <div className={`flex items-center gap-2 flex-wrap ${expanded ? "mb-2" : "mb-2 max-md:mb-0"}`}><Cloud className="h-4 w-4 text-[#34D399]" strokeWidth={1.8} />
@@ -6287,8 +6296,10 @@ function GuidedDrFlow({
           ) : (
             <div className="dr-flow-empty">
               <ClipboardList className="h-8 w-8" style={{ color: "var(--v4-fg-faint)" }} />
-              <div className="dr-flow-empty-t">No activities yet</div>
-              {!viewOnly && (
+              <div className="dr-flow-empty-t">{report.is_no_work_day ? "No work was done on this day" : "No activities yet"}</div>
+              {/* A no-work-day report: no prompts to add activities or to
+                  file a no-work day again. */}
+              {!viewOnly && !report.is_no_work_day && (
                 <>
                   <div className="dr-flow-empty-s">Add the activities being worked today. Log work done off-schedule, or file a no-work day.</div>
                   <button className="dr-flow-cta" data-testid="dr-flow-empty-add-activity" onClick={() => setPickerOpen(true)}>
@@ -6299,7 +6310,7 @@ function GuidedDrFlow({
                   </button>
                 </>
               )}
-              {!locked && (
+              {!locked && !report.is_no_work_day && (
                 <button className="dr-flow-alt" data-testid="dr-flow-empty-nowork" onClick={submitAndReturn}>
                   File as no-work day
                 </button>
@@ -6361,7 +6372,7 @@ function GuidedDrFlow({
                 (report.weather_temp_high_f != null || report.weather_temp_low_f != null)
                   ? `${report.weather_temp_high_f != null ? Math.round(report.weather_temp_high_f) : "—"}° / ${report.weather_temp_low_f != null ? Math.round(report.weather_temp_low_f) : "—"}°`
                   : null,
-                report.weather_fetched_at ? "auto-added" : null,
+                weatherIsAutomatic(report) ? "auto-added" : (hasWeather(report) ? "entered by hand" : null),
               ].filter(Boolean).join(" · ") || (locked ? "Not set" : "Not set — tap to add")}
             </div>
           </div>
@@ -7248,7 +7259,7 @@ function FlowSheets({
           locked={locked} lockedReason={addReason} onSaved={doneAndClose} onCancel={close} />
       )}
       {kind === "coordination" && (
-        <FlowCoordForm id={id} project={project} activity={activity}
+        <FlowCoordForm id={id} project={project} activity={activity} reportDate={reportDate}
           locked={locked} lockedReason={addReason} onSaved={doneAndClose} onCancel={close} />
       )}
     </FlowSheet>
@@ -8037,6 +8048,8 @@ function FlowWeatherSheet({ open, id, report, onClose, reload }) {
     color: "var(--v4-fg-primary)", borderRadius: 11, padding: 11, fontSize: 16, fontFamily: "inherit",
   };
   const save = async () => {
+    const problem = weatherProblem(wx);
+    if (problem) { toast.error(problem); return; }
     setBusy("save");
     const fields = {
       weather_conditions: (wx.cond || "").trim() || null,
@@ -8214,7 +8227,7 @@ const FLOW_COORD_TOPICS = ["tenant_access", "building_coordination", "a_e_clarif
 const FLOW_COORD_OUTCOMES = ["agreement", "disagreement", "pending", "informational", "escalation_required"];
 const _flowTitleCase = (s) => String(s).replace(/_/g, " ").replace(/\b\w/, (c) => c.toUpperCase());
 
-function FlowCoordForm({ id, project, activity, locked, lockedReason, onSaved, onCancel }) {
+function FlowCoordForm({ id, project, activity, reportDate, locked, lockedReason, onSaved, onCancel }) {
   const [channel, setChannel] = useState("phone");
   const [direction, setDirection] = useState("inbound");
   const [party, setParty] = useState("");
@@ -8236,8 +8249,8 @@ function FlowCoordForm({ id, project, activity, locked, lockedReason, onSaved, o
     }
     setBusy(true);
     try {
-      const _now = new Date();
-      const occurred_at = `${localISODate(_now)}T${String(_now.getHours()).padStart(2, "0")}:${String(_now.getMinutes()).padStart(2, "0")}`;
+      // The report's own day (not today) on a back-dated report.
+      const occurred_at = whenOnReportDay(reportDate);
       const res = await api.post(`/coordination-events`, {
         project_id: project.id,
         linked_daily_report_id: id,

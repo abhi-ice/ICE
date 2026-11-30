@@ -69,7 +69,7 @@ export default function Productivity() {
             ))}
             {!data?.rates?.length && (
               <tr><td colSpan="5" className="text-center py-12 text-sm text-slate-500">
-                No productivity observations yet. Update daily report rows with hours_worked + pct_complete to populate.
+                No productivity figures yet. They appear once daily reports record crew hours and progress for activities.
               </td></tr>
             )}
           </tbody>

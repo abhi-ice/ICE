@@ -108,7 +108,7 @@ export default function Imports() {
         </Banner>
       ) : (
         <Banner color="slate" testid="imports-active-project">
-          Importing into <strong>{activeProject?.name}</strong>. To switch, use the project picker in the top bar.
+          Importing into <strong className="wrap-anywhere">{activeProject?.name}</strong>. To switch, use the project picker in the top bar.
         </Banner>
       )}
 

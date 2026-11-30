@@ -17,6 +17,7 @@
 //     onSave(answers) -> may return a Promise}
 import { useEffect, useMemo, useRef, useState } from "react";
 import WorkerNamesInput, { cleanNames, missingNames } from "./WorkerNamesInput";
+import { formatDateDisplay, formatDateTimeDisplay } from "../../lib/dateUtil";
 
 function hasVal(v) {
   if (v === undefined || v === null) return false;
@@ -381,6 +382,9 @@ function FlowRunner({ flow, fromChooser, onClose, closeReq }) {
         filled.forEach((fd) => {
           let v = answers[fd.k];
           if (fd.t === "names") v = cleanNames(v, answers[fd.countKey]).filter(Boolean);
+          // Dates read MM/DD/YYYY in the summary (2026-11-30).
+          if (fd.t === "date") v = formatDateDisplay(v);
+          if (fd.t === "datetime") v = formatDateTimeDisplay(v);
           if (fd.opts && fd.opts.length && typeof fd.opts[0] === "object") {
             const toLabel = (val) => { const o = fd.opts.find((x) => x.value === val); return o ? o.label : val; };
             v = Array.isArray(v) ? v.map(toLabel) : toLabel(v);

@@ -25,7 +25,7 @@ emit MM/DD/YYYY.
 from __future__ import annotations
 
 from datetime import date, datetime
-from typing import Any
+from typing import Any, Optional
 import re
 
 # Strict YYYY-MM-DD match. We anchor both ends so an ID like
@@ -80,3 +80,52 @@ def format_date_mmddyyyy(v: Any, default: str = "—") -> str:
         return default
     yyyy, mm, dd = m.groups()
     return f"{mm}/{dd}/{yyyy}"
+
+
+def format_datetime_display(v: Any, tz_name: Optional[str] = None, default: str = "—") -> str:
+    """Render a date and time as "MM/DD/YYYY h:mm AM" (2026-11-30).
+
+    A value that carries a time zone (an audit or photo timestamp in
+    universal time) is shown in `tz_name` (the project's site time zone,
+    default America/New_York). A value without one (a time a person typed,
+    such as a coordination "when") is shown as written. A date with no
+    time falls back to format_date_mmddyyyy. Never raises."""
+    if v is None or v == "":
+        return default
+    if isinstance(v, datetime):
+        dt = v
+    else:
+        s = str(v).strip()
+        if len(s) <= 10:
+            return format_date_mmddyyyy(s, default)
+        try:
+            dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
+        except ValueError:
+            return format_date_mmddyyyy(s, default)
+    if dt.tzinfo is not None:
+        try:
+            from zoneinfo import ZoneInfo
+            dt = dt.astimezone(ZoneInfo(tz_name or "America/New_York"))
+        except Exception:
+            pass
+    hour = dt.hour % 12 or 12
+    return f"{dt.strftime('%m/%d/%Y')} {hour}:{dt.minute:02d} {'PM' if dt.hour >= 12 else 'AM'}"
+
+
+# Stored codes that read better as other words than the generic rule gives.
+_PLAIN_CODE_WORDS = {
+    "a_e_clarification": "Architect / engineer clarification",
+    "tm": "Time and materials",
+}
+
+
+def plain_code(v: Any, default: str = "—") -> str:
+    """A stored code as plain words: "in_progress" -> "In progress",
+    "near_miss" -> "Near miss", "scheduled" -> "Scheduled" (2026-11-30)."""
+    if v is None or v == "":
+        return default
+    s = str(v).strip()
+    if s.lower() in _PLAIN_CODE_WORDS:
+        return _PLAIN_CODE_WORDS[s.lower()]
+    words = s.replace("_", " ").strip()
+    return (words[:1].upper() + words[1:].lower()) if words else default

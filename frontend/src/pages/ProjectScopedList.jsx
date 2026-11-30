@@ -18,13 +18,16 @@ import { Button } from "../components/ui/button";
 import { toast } from "../components/ui/sonner";
 import GalleryActivityChips from "../components/photos/GalleryActivityChips";
 import { useUrlState } from "../lib/useUrlState";
-import { navigateToTodaysDrForCreate, resolveTodaysDr } from "../lib/todaysDr";
+import { navigateToTodaysDrForCreate, resolveTodaysDr, isReportStartCancelled } from "../lib/todaysDr";
 import api from "../lib/api";
 // CPM Part G (2026-05-15) -- report_date rendered MM/DD/YYYY in toasts.
 import { formatDateDisplay } from "../lib/dateUtil";
 import { useCurrentUser } from "../lib/drPermissions";
 import { canWriteRecordKind, readOnlyNote } from "../lib/recordPermissions";
 import { useRolePermissions } from "../lib/rolePermissions";
+
+// Columns that hold a plain date (YYYY-MM-DD) and are shown as MM/DD/YYYY.
+const DATE_COLUMN_KEYS = new Set(["date", "date_initiated", "delivery_date", "due_date", "resolved_date"]);
 
 const TRADE_OPTIONS = [
   "general", "concrete", "masonry", "steel", "framing", "drywall",
@@ -295,6 +298,10 @@ const KIND_TO_CREATE_EVENT = {
   rfis: "rfi", "qc-issues": "qc", "safety-events": "safety",
   deliveries: "delivery",
 };
+// The same events in plain words, for messages.
+const CREATE_EVENT_WORDS = {
+  rfi: "request for information", qc: "quality issue", safety: "safety event", delivery: "delivery",
+};
 
 // Bug #55 (2026-05-14) -- federal-defensibility fix.
 //
@@ -378,13 +385,14 @@ export default function ProjectScopedList({ kind }) {
     try {
       const { url, locked, dr } = await navigateToTodaysDrForCreate(activeId, createEvent);
       if (locked) {
-        toast.info(`Today's DR (${formatDateDisplay(dr.report_date)}) is locked. Use Supplements panel on the parent DR to add ${createEvent}.`);
+        toast.info(`Today's daily report (${formatDateDisplay(dr.report_date)}) is already submitted. Opening it: add the ${CREATE_EVENT_WORDS[createEvent] || "entry"} there and give a reason for the late change.`);
         navigate(`/daily-reports?openId=${dr.id}`);
       } else {
         navigate(url);
       }
     } catch (e) {
-      toast.error(e.response?.data?.detail || "Couldn't resolve today's DR");
+      if (isReportStartCancelled(e)) return;
+      toast.error(e.response?.data?.detail || "Couldn't open today's daily report");
     } finally { setRouting(false); }
   };
   if (kind === "delays") return <DelayList />;
@@ -440,10 +448,14 @@ export default function ProjectScopedList({ kind }) {
         render: (r) => r.daily_report_id ? (
           <Link to={`/daily-reports?openId=${r.daily_report_id}&openEvent=${r.id}&openEventType=${eventType}`}
             className="text-blue-700 hover:underline font-mono text-xs">
-            {r.date}
+            {formatDateDisplay(r.date)}
           </Link>
-        ) : <span className="font-mono text-xs">{r.date || "—"}</span>,
+        ) : <span className="font-mono text-xs">{formatDateDisplay(r.date)}</span>,
       };
+    }
+    // Plain date columns show MM/DD/YYYY (2026-11-30).
+    if (!c.render && DATE_COLUMN_KEYS.has(c.key)) {
+      return { ...c, render: (r) => formatDateDisplay(r[c.key]) };
     }
     return c;
   });
@@ -475,11 +487,11 @@ export default function ProjectScopedList({ kind }) {
               (flex-1) + Clear share the next row on phones so the input doesn't
               compress to nothing next to the label. Desktop keeps one row. */}
           <div className="flex items-center gap-2 max-md:flex-wrap">
-            <label className="uppercase tracking-wide text-xs max-md:w-full max-md:normal-case">Filter by activity id</label>
+            <label className="uppercase tracking-wide text-xs max-md:w-full max-md:normal-case">Filter by activity</label>
             <input data-testid={`${kind}-affected-activity-filter`}
               value={affectedActivityId}
               onChange={(e) => setAffectedActivityId(e.target.value)}
-              placeholder="paste a daily_report_activity.id"
+              placeholder="Filled in when you open this list from a daily report activity"
               className="h-7 px-2 rounded border border-slate-300 bg-white text-xs flex-1 max-md:min-h-[44px]" />
             {affectedActivityId && (
               <button onClick={() => setAffectedActivityId("")}
@@ -569,7 +581,7 @@ function AiFlaggedSafetyPhotosBanner({ projectId }) {
       const dr = await resolveTodaysDr(projectId);
       if (dr.status === "submitted" || dr.status === "approved") {
         toast.info(
-          `Today's DR (${formatDateDisplay(dr.report_date)}) is locked. File the safety event via Supplements on the parent DR.`,
+          `Today's daily report (${formatDateDisplay(dr.report_date)}) is already submitted. Open it to add the safety event there, with a reason for the late change.`,
         );
         return;
       }
@@ -581,6 +593,7 @@ function AiFlaggedSafetyPhotosBanner({ projectId }) {
       );
       reload();
     } catch (e) {
+      if (isReportStartCancelled(e)) return;
       toast.error(e.response?.data?.detail || "Could not create safety event");
     } finally {
       setBusyId(null);

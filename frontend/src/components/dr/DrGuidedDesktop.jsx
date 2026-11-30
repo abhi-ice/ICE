@@ -17,7 +17,7 @@ import { previewDelayThenConfirm } from "../../lib/delayPreview";
 import CarriedDelaysCard from "./CarriedDelaysCard";
 import { toast } from "../ui/sonner";
 import { getUser } from "../../lib/auth";
-import { localTodayISO, formatDateDisplay } from "../../lib/dateUtil";
+import { localTodayISO, formatDateDisplay, whenOnReportDay } from "../../lib/dateUtil";
 import { queuePhoto } from "../../lib/drPhotoQueue";
 import { compressImage } from "../../lib/imageCompress";
 import { drainOfflineQueue, PROGRESS_DROP_EVENT } from "../../lib/drOfflineSync";
@@ -29,6 +29,7 @@ import "./drGuidedDesktop.css";
 import { sectionLabel } from "../../lib/sectionLabel";
 import { isFieldCreatedCode } from "../../lib/fieldActivityCode";
 import { noWorkHeading } from "../../lib/noWorkDay";
+import { weatherProblem, hasWeather, weatherHint, weatherKind } from "../../lib/weather";
 import { cleanNames, missingNames, editStartCount } from "./WorkerNamesInput";
 import { loadCrewCompanies, crewFill } from "../../lib/crewCompanies";
 import { downloadCrewSignIn, SIGN_IN_LABELS } from "../../lib/crewSignIn";
@@ -108,13 +109,6 @@ function gridSectionOf(cat) {
   return 2;
 }
 function trunc(s, n) { s = String(s || "").trim(); return s.length > n ? s.slice(0, n - 1) + "…" : s; }
-// "YYYY-MM-DDTHH:mm" in LOCAL time for datetime-local inputs (mobile parity:
-// coordination defaults to when it's being logged, not a canned time).
-function nowLocalISO() {
-  const d = new Date();
-  d.setMinutes(d.getMinutes() - d.getTimezoneOffset());
-  return d.toISOString().slice(0, 16);
-}
 function fmtErr(e, what) {
   // 2026-08-XX (prod-bug-fix) -- when the backend event loop is blocked
   // and Cloudflare returns a 520/522 HTML error page, axios stores the
@@ -187,13 +181,28 @@ function AuthThumb({ photoId }) {
   return src ? <img src={src} alt="" /> : null;
 }
 
-const WeatherIcon = () => (
+// The icon follows the recorded conditions (sun, cloud, rain or snow).
+const WeatherIcon = ({ kind = "cloud" }) => (
   <svg className="sun" viewBox="0 0 48 48" aria-hidden="true">
-    <circle cx="17" cy="20" r="9" fill="#f2c14e" />
-    <path d="M8 34a9 9 0 0 1 1-18 12 12 0 0 1 23 2 8 8 0 0 1-2 16z" fill="#cdd8e2" />
-    <line x1="16" y1="40" x2="14" y2="45" stroke="#9aa1a8" strokeWidth="3" strokeLinecap="round" />
-    <line x1="26" y1="40" x2="24" y2="45" stroke="#9aa1a8" strokeWidth="3" strokeLinecap="round" />
-    <line x1="36" y1="40" x2="34" y2="45" stroke="#9aa1a8" strokeWidth="3" strokeLinecap="round" />
+    {kind === "sun" ? (
+      <>
+        <circle cx="24" cy="24" r="10" fill="#f2c14e" />
+        {[0, 45, 90, 135, 180, 225, 270, 315].map((a) => (
+          <line key={a} x1="24" y1="6" x2="24" y2="10" stroke="#f2c14e" strokeWidth="3" strokeLinecap="round"
+            transform={`rotate(${a} 24 24)`} />
+        ))}
+      </>
+    ) : (
+      <>
+        <path d="M8 34a9 9 0 0 1 1-18 12 12 0 0 1 23 2 8 8 0 0 1-2 16z" fill="#cdd8e2" />
+        {kind === "rain" && [16, 26, 36].map((x) => (
+          <line key={x} x1={x} y1="40" x2={x - 2} y2="45" stroke="#9aa1a8" strokeWidth="3" strokeLinecap="round" />
+        ))}
+        {kind === "snow" && [16, 26, 36].map((x) => (
+          <circle key={x} cx={x - 1} cy="42" r="2" fill="#9aa1a8" />
+        ))}
+      </>
+    )}
   </svg>
 );
 
@@ -215,6 +224,15 @@ export default function DrGuidedDesktop({
   // re-read when lib/api.js refreshes the signed-in user.
   const drPerms = useDailyReportPermissions(report);
   const viewOnly = drPerms.viewOnly;
+  // A report filed as a no-work day: no prompts to add activities or to
+  // file a no-work day again.
+  const noWorkDay = !!report?.is_no_work_day;
+  // Lift the floating assistant button and pop-up messages above the
+  // bottom bar while this view is open (index.css, body.drgx-bar-open).
+  useEffect(() => {
+    document.body.classList.add("drgx-bar-open");
+    return () => document.body.classList.remove("drgx-bar-open");
+  }, []);
   const [dlg, setDlg] = useState(null);
   const [wxEdit, setWxEdit] = useState(false);
   const [wx, setWx] = useState({});
@@ -808,7 +826,7 @@ export default function DrGuidedDesktop({
       { q: "More details (for the office) — optional", optional: 1,
         gloss: "Skip this if you're not sure — the office can fill it in later.",
         fields: [{ k: "when", label: "When", mini: "(when the conversation happened)", t: "datetime",
-                   def: nowLocalISO() },
+                   def: whenOnReportDay(reportDate) },
                  { k: "ctrade", label: "Trade", t: "chips", opts: OPT.coordTrade },
                  { k: "detail", label: "Detail", t: "textarea", ph: "A longer narrative — what was discussed, what was agreed, next steps." },
                  { k: "ltasks", label: "Linked tasks (optional)", t: "multichips",
@@ -823,7 +841,7 @@ export default function DrGuidedDesktop({
       if (!linked.length) { toast.error("This activity has no linked schedule task"); throw new Error("no-task"); }
       const res = await api.post(`/coordination-events`, {
         project_id: project.id, linked_daily_report_id: id,
-        occurred_at: a.when || nowLocalISO(),
+        occurred_at: a.when || whenOnReportDay(reportDate),
         channel: a.chan, direction: a.dir,
         other_party_name: a.party.trim(), other_party_org: (a.org || "").trim() || null,
         other_party_role: null, other_party_email: null, other_party_phone: null,
@@ -1156,6 +1174,8 @@ export default function DrGuidedDesktop({
   };
   const saveWx = async () => {
     if (needReason()) return;
+    const problem = weatherProblem(wx);
+    if (problem) { toast.error(problem); return; }
     try {
       const num = (v) => (v === "" || v === null ? null : Number(v));
       const res = await api.patch(`/daily-reports/${id}`, {
@@ -1705,21 +1725,16 @@ export default function DrGuidedDesktop({
         <div className="card" data-testid="drgx-weather">
           <div className="sec-title">Weather</div>
           <div className="weather">
-            <WeatherIcon />
+            <WeatherIcon kind={weatherKind(report?.weather_conditions)} />
             <div className="now">
               {wxLine}
-              {!viewOnly && (
+              {!viewOnly && hasWeather(report) && (
                 <button className="wok" onClick={() => toast.success("Weather confirmed. Thanks!")}>&#10003; Looks right</button>
               )}
             </div>
             {!viewOnly && <div className="push"><button className="btn link" onClick={openWxEdit}>Change</button></div>}
           </div>
-          <div className="hint">
-            {viewOnly
-              ? (wxTime ? `Filled in automatically at ${wxTime}.` : "No weather recorded yet.")
-              : wxTime ? `Filled in automatically at ${wxTime}. Tap "Change" only if it looks wrong.`
-                : `Tap "Change" to fill in today's weather.`}
-          </div>
+          <div className="hint">{weatherHint(report, wxTime, !viewOnly)}</div>
           <div className={`wedit${wxEdit && !viewOnly ? " open" : ""}`}>
             <div className="fld"><label className="f">Conditions</label>
               <input className="i" value={wx.cond || ""} onChange={(e) => setWx((p) => ({ ...p, cond: e.target.value }))} /></div>
@@ -1731,9 +1746,9 @@ export default function DrGuidedDesktop({
             </div>
             <div className="g2">
               <div className="fld"><label className="f">Rain (inches)</label>
-                <input className="i" type="number" step="0.1" value={wx.pr} onChange={(e) => setWx((p) => ({ ...p, pr: e.target.value }))} /></div>
+                <input className="i" type="number" step="0.1" min="0" value={wx.pr} onChange={(e) => setWx((p) => ({ ...p, pr: e.target.value }))} /></div>
               <div className="fld"><label className="f">Wind (mph)</label>
-                <input className="i" type="number" value={wx.wi} onChange={(e) => setWx((p) => ({ ...p, wi: e.target.value }))} /></div>
+                <input className="i" type="number" min="0" value={wx.wi} onChange={(e) => setWx((p) => ({ ...p, wi: e.target.value }))} /></div>
             </div>
             <div style={{ display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap" }}>
               <button className="btn accent small" onClick={saveWx}>Save</button>
@@ -1752,7 +1767,7 @@ export default function DrGuidedDesktop({
               Everything for each activity lives on its card — progress, crew, issues &amp; deliveries, photos.
             </div>
           </div>
-          {!viewOnly && (
+          {!viewOnly && !noWorkDay && (
             <button type="button" className="btn accent" data-testid="drgx-add-activity" onClick={() => setPickerOpen(true)}>
               + Add activity
             </button>
@@ -1766,14 +1781,17 @@ export default function DrGuidedDesktop({
         <fieldset disabled={viewOnly} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
         <div className="actsgrid">
           {model.length === 0
-            ? <div className="card emptyday"><span className="none">No activities yet. Use “Add activity” to pick what's being worked today, log unplanned work below, or file a no-work day.</span></div>
+            ? <div className="card emptyday"><span className="none" data-testid="drgx-empty-day">{noWorkDay
+              ? "No work was done on this day, so there are no activities to report."
+              : (viewOnly ? "No activities on this report."
+                : "No activities yet. Use “Add activity” to pick what's being worked today, log unplanned work below, or file a no-work day.")}</span></div>
             : model.map(renderCard)}
         </div>
         </fieldset>
 
         {/* ============ Unplanned work + Voice notes (site-wide, paired) ============ */}
         <div className="sitegrid">
-          {!viewOnly && (
+          {!viewOnly && !noWorkDay && (
             <div className="card" data-testid="drgx-unplanned">
               <div className="sec-title">Unplanned work</div>
               <div className="sec-sub">Did the crew do something that wasn't on the schedule? Log it here. The office will review it.</div>
@@ -1829,7 +1847,7 @@ export default function DrGuidedDesktop({
               setExportOpen(false);
             }}>Daily notes</button>
           </div>
-          {!locked && !viewOnly && (
+          {!locked && !viewOnly && !noWorkDay && (
             <button className="btn link" onClick={() => openFlow(FLOW_nowork())}>File as no-work day</button>
           )}
           <div style={{ position: "relative" }}>
@@ -1848,6 +1866,10 @@ export default function DrGuidedDesktop({
           </div>
           {viewOnly ? (
             <span className="status" data-testid="drgx-view-only-status">View only</span>
+          ) : (report.status === "submitted" && !drPerms.canApprove) ? (
+            // Only an admin or project manager can approve (the server
+            // refuses everyone else), so nobody else is offered the button.
+            <span className="status" data-testid="drgx-awaiting-approval">Submitted — waiting for approval</span>
           ) : (
             <button className="btn green" disabled={busy} onClick={openReview} data-testid="drgx-submit">
               {greenLabel}
