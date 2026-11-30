@@ -451,7 +451,7 @@ async def generate_friday_recovery(
         f"Friday Recovery Report for week of {period_start.isoformat()}."
     )
     narrative_lines.append(
-        f"PPC: {variance['ppc_pct']}% across "
+        f"Planned work done: {variance['ppc_pct']}% across "
         f"{weekly.get('daily_report_count', 0)} daily report(s)."
     )
     if variance["delay_count"]:

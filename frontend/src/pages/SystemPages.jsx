@@ -1925,7 +1925,7 @@ function WeeklyRollupTab() {
           <Stat label="Reports" value={data.daily_report_count} />
           {/* Spelled out (was "PPC"): the share of this week's planned
               activities that were finished. */}
-          <Stat label="Percent plan complete" value={`${data.ppc}%`} hint="Share of this week's planned activities that were finished" />
+          <Stat label="Planned work done" value={`${data.ppc}%`} hint="Share of this week's planned activities that were finished" />
           <Stat label="Hours" value={data.total_hours_worked} />
           <Stat label="Delay minutes" value={data.delay_minutes} />
           <Stat label="Weather minutes" value={data.weather_impact_minutes} />

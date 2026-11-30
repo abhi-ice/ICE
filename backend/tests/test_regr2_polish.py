@@ -6,7 +6,7 @@ its own documents):
   * Productivity rates carry the location's name, so the page never has to
     show a raw id; a location from another company with the same id is never
     used, and a missing location gives no name.
-  * The weekly report PDF spells out "Percent plan complete" (no "PPC"),
+  * The weekly report PDF spells out "Planned work done" (no "PPC"),
     writes minutes in full and shows the week as MM/DD/YYYY.
 """
 import asyncio
@@ -103,7 +103,7 @@ def test_weekly_pdf_spells_out_percent_plan_complete(monkeypatch):
     _run(body)
 
     html = captured["html"]
-    assert "Percent plan complete" in html
+    assert "Planned work done" in html
     assert ">PPC<" not in html
     assert "Delay minutes" in html and "Weather minutes" in html
     assert "11/29/2026" in html and "12/05/2026" in html

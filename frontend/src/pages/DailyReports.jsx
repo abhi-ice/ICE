@@ -2117,7 +2117,7 @@ function Header({ report, project, userLabels, ppc,
           hours come from the Manpower Log, per-activity hours retired. */}
       {/* Desktop KPI band (unchanged) — hidden on phones. */}
       <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-7 gap-2 max-md:hidden">
-        <KPI label="PPC" value={`${ppc}%`} testid="kpi-ppc" />
+        <KPI label="Planned work done" value={`${ppc}%`} testid="kpi-ppc" />
         <KPI label="Headcount" value={totalHeadcount} testid="kpi-headcount" />
         <KPI label="Crew hours" value={totalCrewHours.toFixed(1)} testid="kpi-crew-hours" />
         <KPI label="Delays" value={delaysCount} testid="kpi-delays" />
@@ -2128,7 +2128,7 @@ function Header({ report, project, userLabels, ppc,
       {/* Mobile KPI grid (approved mockup): compact 4-across cells with the
           mockup's short labels. md:hidden. */}
       <div className="md:hidden grid grid-cols-4 gap-1.5 mt-2" data-testid="dr-kpis-m">
-        <KPI label="PPC" value={`${ppc}%`} testid="kpi-m-ppc" />
+        <KPI label="Planned work done" value={`${ppc}%`} testid="kpi-m-ppc" />
         <KPI label="Workers" value={totalHeadcount} testid="kpi-m-workers" />
         <KPI label="Hours" value={totalCrewHours.toFixed(1)} testid="kpi-m-hours" />
         <KPI label="Delays" value={delaysCount} testid="kpi-m-delays" />
