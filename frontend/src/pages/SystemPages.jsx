@@ -18,6 +18,9 @@ import { deleteWithUndo } from "../lib/deleteWithUndo";
 // chokepoint. Budget reset_at (toLocaleDateString) is a datetime
 // + time-aware display and stays untouched.
 import { formatDateDisplay, localTodayISO, localISODate } from "../lib/dateUtil";
+import {
+  formatAuditWhen, actorLabel, auditErrorMessage, describeChainCheck, AUDIT_ADMIN_ONLY_TEXT,
+} from "../lib/auditDisplay";
 
 // Bucket H Phase 5 (2026-05-08) -- audit op filter dropdown options.
 // Grouped for legibility; "(all)" sentinel left as empty string so the
@@ -296,6 +299,11 @@ export function AuditLog() {
   const [opFilter, setOpFilter] = useState("");
   const [tableFilter, setTableFilter] = useState("");
   const [loading, setLoading] = useState(false);
+  // 11/30/2026: a refused or failed load used to look like an empty log
+  // ("No audit entries."). Now the reason is shown instead.
+  const [loadError, setLoadError] = useState(null);
+  const [forbidden, setForbidden] = useState(false);
+  const [checking, setChecking] = useState(false);
   const load = async () => {
     setLoading(true);
     try {
@@ -304,14 +312,41 @@ export function AuditLog() {
       if (tableFilter) params.table_name = tableFilter;
       const { data } = await api.get("/audit-log", { params });
       setRows(Array.isArray(data) ? data : []);
-    } catch { setRows([]); }
+      setLoadError(null);
+      setForbidden(false);
+    } catch (e) {
+      setRows([]);
+      setLoadError(auditErrorMessage(e));
+      setForbidden(e?.response?.status === 403);
+    }
     finally { setLoading(false); }
   };
-  useEffect(() => { load(); /* eslint-disable-next-line */ }, [opFilter, tableFilter]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => { load(); }, [opFilter, tableFilter]);
   const check = async () => {
-    const { data } = await api.get("/audit-log/verify");
-    setVerify(data);
+    setChecking(true);
+    try {
+      const { data } = await api.get("/audit-log/verify");
+      setVerify({ result: describeChainCheck(data) });
+    } catch (e) {
+      setVerify({ error: auditErrorMessage(e) });
+    } finally { setChecking(false); }
   };
+  if (forbidden) {
+    return (
+      <div data-testid="audit-page" className="space-y-4">
+        <div className="flex items-center gap-2">
+          <History className="h-5 w-5" />
+          <h1 className="text-2xl font-semibold">Audit log</h1>
+        </div>
+        <div data-testid="audit-forbidden"
+          className="p-3 border rounded text-sm bg-slate-50 text-slate-700 border-slate-200">
+          {AUDIT_ADMIN_ONLY_TEXT}
+        </div>
+      </div>
+    );
+  }
+  const verifyTone = verify?.error ? "broken" : verify?.result?.tone;
   return (
     <div data-testid="audit-page" className="space-y-4">
       <div className="flex items-center justify-between flex-wrap gap-2">
@@ -324,15 +359,33 @@ export function AuditLog() {
               Project-scoped: requires an active project. Filters
               from the current view propagate via the export call. */}
           <AuditExtractExport opFilter={opFilter} tableFilter={tableFilter} />
-          <button data-testid="verify-chain" onClick={check}
-            className="h-9 px-3 rounded bg-primary text-primary-foreground text-sm">
-            Verify hash chain
+          <button data-testid="verify-chain" onClick={check} disabled={checking}
+            className="h-9 px-3 rounded bg-primary text-primary-foreground text-sm disabled:opacity-60">
+            {checking ? "Checking…" : "Verify hash chain"}
           </button>
         </div>
       </div>
       {verify && (
-        <div data-testid="verify-result" className={`p-3 border rounded text-sm ${verify.valid ? "bg-emerald-50 text-emerald-800 border-emerald-200" : "bg-red-50 text-red-800 border-red-200"}`}>
-          {verify.valid ? `✓ Chain valid. Verified ${verify.entries_checked} entries.` : `✗ Chain broken at ${verify.broken_at}`}
+        <div data-testid="verify-result" className={`p-3 border rounded text-sm ${
+          verifyTone === "broken" ? "bg-red-50 text-red-800 border-red-200"
+            : verifyTone === "notes" ? "bg-amber-50 text-amber-900 border-amber-200"
+              : verifyTone === "empty" ? "bg-slate-50 text-slate-700 border-slate-200"
+                : "bg-emerald-50 text-emerald-800 border-emerald-200"}`}>
+          {verify.error ? verify.error : (
+            <>
+              <div>{verify.result.tone === "broken" ? "✗ " : verify.result.tone === "empty" ? "" : "✓ "}{verify.result.headline}</div>
+              {verify.result.notes.length > 0 && (
+                <ul className="mt-1 list-disc pl-5 text-xs space-y-0.5">
+                  {verify.result.notes.map((n) => <li key={n}>{n}</li>)}
+                </ul>
+              )}
+            </>
+          )}
+        </div>
+      )}
+      {loadError && (
+        <div data-testid="audit-load-error" className="p-3 border rounded text-sm bg-red-50 text-red-800 border-red-200">
+          {loadError}
         </div>
       )}
       {/* Phase 5 -- filter row. */}
@@ -376,15 +429,15 @@ export function AuditLog() {
           <tbody>
             {rows.map((r) => (
               <tr key={r.id}>
-                <td className="font-mono text-xs">{new Date(r.created_at).toLocaleString()}</td>
+                <td className="text-xs whitespace-nowrap tabular-nums" title={r.created_at}>{formatAuditWhen(r.created_at)}</td>
                 <td><span className={`pill ${r.op === "INSERT" ? "pill-green" : r.op === "UPDATE" ? "pill-blue" : "pill-red"}`}>{r.op}</span></td>
                 <td className="font-mono text-xs">{r.table_name}</td>
                 <td className="font-mono text-xs truncate max-w-[180px]">{r.record_id}</td>
-                <td className="font-mono text-xs truncate max-w-[140px]">{r.actor_id || "—"}</td>
+                <td className="text-xs truncate max-w-[160px]" title={r.actor_name ? r.actor_id : undefined}>{actorLabel(r)}</td>
                 <td className="font-mono text-xs text-muted-foreground truncate max-w-[160px]">{r.hash?.slice(0, 24)}…</td>
               </tr>
             ))}
-            {!rows.length && <tr><td colSpan="6" className="text-center py-6 text-sm text-muted-foreground">No audit entries.</td></tr>}
+            {!rows.length && !loading && !loadError && <tr><td colSpan="6" className="text-center py-6 text-sm text-muted-foreground">No audit entries.</td></tr>}
           </tbody>
         </table>
       </div>

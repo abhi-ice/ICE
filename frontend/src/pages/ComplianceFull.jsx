@@ -4,14 +4,24 @@ import { useEffect, useState } from "react";
 import { ShieldCheck, FileCheck, AlertTriangle, Check } from "lucide-react";
 import api from "../lib/api";
 import { Button } from "../components/ui/button";
+import { auditErrorMessage, describeChainCheck } from "../lib/auditDisplay";
 
 export default function Compliance() {
   const [nist, setNist] = useState(null);
+  const [nistError, setNistError] = useState(null);
   const [chain, setChain] = useState(null);
+  // 11/30/2026: a refused or failed check used to throw an uncaught error
+  // and leave the card empty. The reason is now shown in plain words, and
+  // the button stays off for someone the server will always refuse.
+  const [chainError, setChainError] = useState(null);
+  const [forbidden, setForbidden] = useState(false);
   const [verifying, setVerifying] = useState(false);
 
   useEffect(() => {
-    api.get("/compliance/nist-800-171").then(({ data }) => setNist(data));
+    api.get("/compliance/nist-800-171")
+      .then(({ data }) => setNist(data))
+      .catch((e) => setNistError(e?.response?.data?.detail && typeof e.response.data.detail === "string"
+        ? e.response.data.detail : "Could not load the control list. Please try again."));
   }, []);
 
   const runVerify = async () => {
@@ -19,10 +29,17 @@ export default function Compliance() {
     try {
       const { data } = await api.get("/audit-log/verify-chain");
       setChain(data);
+      setChainError(null);
+    } catch (e) {
+      setChain(null);
+      setChainError(auditErrorMessage(e));
+      setForbidden(e?.response?.status === 403);
     } finally { setVerifying(false); }
   };
 
   useEffect(() => { runVerify(); }, []);
+  const summary = describeChainCheck(chain);
+  const divergences = Array.isArray(chain?.divergences) ? chain.divergences : [];
 
   return (
     <div data-testid="compliance-page" className="space-y-4 max-w-6xl">
@@ -36,24 +53,43 @@ export default function Compliance() {
         <div className="flex items-center justify-between mb-3">
           <div>
             <div className="flex items-center gap-2"><FileCheck className="h-4 w-4" /><b>Audit log integrity</b></div>
-            <p className="text-xs text-slate-500">SHA-256 hash chain — every audit row hashes prev_hash + canonical_payload.</p>
+            <p className="text-xs text-slate-500">Each audit entry carries a fingerprint (a SHA-256 hash) of its own content and of the entry before it, so a changed or removed entry shows up here.</p>
           </div>
-          <Button data-testid="audit-verify" onClick={runVerify} disabled={verifying} className="bg-blue-600 hover:bg-blue-700">{verifying ? "Verifying…" : "Verify chain"}</Button>
+          <Button data-testid="audit-verify" onClick={runVerify} disabled={verifying || forbidden} className="bg-blue-600 hover:bg-blue-700">{verifying ? "Verifying…" : "Verify chain"}</Button>
         </div>
-        {chain && (
-          <div className="grid grid-cols-3 gap-3">
-            <Metric label="Rows examined" value={chain.rows_examined} testid="audit-rows" />
-            <Metric label="Divergences" value={chain.divergences.length} bad={chain.divergences.length > 0} testid="audit-divergences" />
-            <Metric label="Status" value={chain.ok ? "OK" : "FAILED"} good={chain.ok} bad={!chain.ok} testid="audit-status" />
+        {chainError && (
+          <div data-testid="audit-chain-error"
+            className={`p-3 rounded border text-sm ${forbidden ? "bg-slate-50 border-slate-200 text-slate-700" : "bg-red-50 border-red-200 text-red-800"}`}>
+            {chainError}
           </div>
         )}
-        {chain && !chain.ok && (
-          <div className="mt-3 bg-red-50 border border-red-200 rounded p-3 text-xs">
-            <AlertTriangle className="inline h-3.5 w-3.5 text-red-600 mr-1" />
-            Chain integrity lost at index <b>{chain.first_failure_index}</b>. Investigate immediately — data may have been tampered with.
+        {chain && (
+          <div className="grid grid-cols-3 gap-3">
+            <Metric label="Rows examined" value={chain.rows_examined ?? 0} testid="audit-rows" />
+            <Metric label="Divergences" value={divergences.length} bad={divergences.length > 0} testid="audit-divergences" />
+            <Metric label="Status"
+              value={summary?.tone === "broken" ? "FAILED" : summary?.tone === "notes" ? "OK, with notes" : summary?.tone === "empty" ? "No entries" : "OK"}
+              good={summary?.tone === "ok"} bad={summary?.tone === "broken"} testid="audit-status" />
+          </div>
+        )}
+        {summary && (
+          <div data-testid="audit-chain-summary"
+            className={`mt-3 rounded border p-3 text-xs ${summary.tone === "broken" ? "bg-red-50 border-red-200"
+              : summary.tone === "notes" ? "bg-amber-50 border-amber-200" : "bg-slate-50 border-slate-200"}`}>
+            {summary.tone === "broken" && <AlertTriangle className="inline h-3.5 w-3.5 text-red-600 mr-1" />}
+            {summary.headline}
+            {summary.tone === "broken" && " Investigate now: an entry may have been changed or removed."}
+            {summary.notes.length > 0 && (
+              <ul className="mt-1 list-disc pl-5 space-y-0.5">
+                {summary.notes.map((n) => <li key={n}>{n}</li>)}
+              </ul>
+            )}
           </div>
         )}
       </div>
+      {nistError && (
+        <div data-testid="nist-error" className="p-3 rounded border text-sm bg-red-50 border-red-200 text-red-800">{nistError}</div>
+      )}
 
       {/* NIST 800-171 mapping */}
       <div className="surface overflow-hidden">

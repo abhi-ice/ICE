@@ -83,6 +83,17 @@ class _Cursor:
     async def to_list(self, n=None, length=None):
         return [dict(d) for d in self.docs]
 
+    # The audit chain check reads rows one at a time (11/30/2026).
+    def __aiter__(self):
+        self._it = iter([dict(d) for d in self.docs])
+        return self
+
+    async def __anext__(self):
+        try:
+            return next(self._it)
+        except StopIteration:
+            raise StopAsyncIteration
+
 
 class _Coll:
     def __init__(self):
@@ -254,7 +265,13 @@ def test_audit_extract_project_filter_reads_after_data(db):
     assert [r["id"] for r in out["rows"]] == []
 
 
-def test_verify_chain_admin_only(db):
+def test_verify_chain_admin_only(db, monkeypatch):
+    # The check now runs audit.verify_chain (11/30/2026). Another test file
+    # may leave a stand-in `audit` module without it; use the real one here.
+    import sys
+    stub = sys.modules.get("audit")
+    if stub is not None and not hasattr(stub, "verify_chain"):
+        monkeypatch.delitem(sys.modules, "audit")
     assert _status(iter7_router.verify_audit_chain(PM, limit=10)) == 403
     out = _run(iter7_router.verify_audit_chain(ADMIN, limit=10))
     assert out["ok"] is True

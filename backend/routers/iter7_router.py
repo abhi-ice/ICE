@@ -660,7 +660,7 @@ NIST_800_171 = [
      "implementation": "Explicit allow-list of AI providers (Anthropic, OpenAI and Gemini keys held as server environment variables); CORS allow-list.",
      "evidence_endpoint": "/api/system/info"},
     {"id": "3.3.1", "family": "AU", "name": "Create and retain audit records",
-     "implementation": "audit_logs collection with hash-chain (audit.py); every write logs actor+entity+diff.",
+     "implementation": "audit_log collection with hash-chain (audit.py); every write logs actor+entity+diff.",
      "evidence_endpoint": "/api/audit-log/recent, /api/audit-log/verify-chain"},
     {"id": "3.3.2", "family": "AU", "name": "Trace actions to a user",
      "implementation": "actor_user_id field on every audit row; tied to JWT 'sub' claim.",
@@ -723,7 +723,7 @@ async def nist_controls(ctx: dict = Depends(require_tenant)):
 
 # project-scope: tenant-level (company-wide audit log; all-projects admins only)
 @router.get("/audit-log/verify-chain")
-async def verify_audit_chain(ctx: dict = Depends(require_tenant), limit: int = 5000):
+async def verify_audit_chain(ctx: dict = Depends(require_tenant), limit: int = 20000):
     """Walk the audit-log hash chain forwards. Each row's stored hash must
     equal SHA-256(prev_hash + canonical_payload). Returns first divergence
     (if any) plus total verified count.
@@ -732,25 +732,29 @@ async def verify_audit_chain(ctx: dict = Depends(require_tenant), limit: int = 5
     chain covers every project in the company, so an admin limited to
     specific projects cannot run it."""
     require_full_admin(ctx)
-    import hashlib
-    db = get_db()
-    rows = await db.audit_logs.find(
-        tenant_filter(ctx["tenant_id"]), {"_id": 0},
-    ).sort("created_at", 1).limit(limit).to_list(limit)
-    prev = "0" * 64
-    bad: list[dict] = []
-    for i, r in enumerate(rows):
-        payload = {k: v for k, v in r.items() if k not in ("hash",)}
-        canonical = json.dumps(payload, sort_keys=True, default=str)
-        expected = hashlib.sha256((prev + canonical).encode()).hexdigest()
-        if r.get("hash") and r["hash"] != expected:
-            bad.append({"index": i, "id": r.get("id"), "expected": expected, "got": r["hash"]})
-        prev = r.get("hash") or expected
+    # 2026-11-30 regression fix: this used to read a collection that does
+    # not exist (audit_logs, plural) with its own hashing recipe, so it
+    # always said "OK" after checking 0 rows. It now runs the same check as
+    # the Audit log page (/audit-log/verify) on the real audit_log rows, and
+    # keeps the field names the Compliance page already reads.
+    from audit import verify_chain
+    res = await verify_chain(ctx["tenant_id"], limit=max(1, min(int(limit or 20000), 20000)),
+                             db=get_db())
+    divergences = []
+    if res.get("broken_at"):
+        divergences.append({
+            "index": res.get("entries_checked", 0),
+            "id": res["broken_at"],
+            "reason": res.get("broken_reason"),
+            "created_at": res.get("broken_at_created_at"),
+        })
     return {
-        "rows_examined": len(rows),
-        "divergences": bad,
-        "ok": not bad,
-        "first_failure_index": bad[0]["index"] if bad else None,
+        **res,
+        "rows_examined": res.get("entries_checked", 0) + res.get("unchained_entries", 0)
+                         + (1 if res.get("broken_at") else 0),
+        "divergences": divergences,
+        "ok": bool(res.get("valid")),
+        "first_failure_index": divergences[0]["index"] if divergences else None,
     }
 
 
