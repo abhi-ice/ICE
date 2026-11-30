@@ -88,8 +88,10 @@ def test_future_report_date_returns_json_422():
     r = client.post("/dr", json={"project_id": "p1", "report_date": future})
     assert r.status_code == 422, r.text
     body = r.json()
-    assert "report_date" in body["detail"]
-    assert "more than 1 day in the future" in body["detail"]
+    # Plain words only: no field name, no "Value error," (2026-11-30).
+    assert "report_date" not in body["detail"]
+    assert "Value error" not in body["detail"]
+    assert "today or tomorrow only" in body["detail"]
     for e in body["errors"]:
         assert "input" not in e and "url" not in e
 
@@ -98,7 +100,7 @@ def test_plain_missing_field_still_named_in_detail():
     client = TestClient(_validation_app(), raise_server_exceptions=False)
     r = client.post("/dr", json={"report_date": date.today().isoformat()})
     assert r.status_code == 422
-    assert "project_id: Field required" in r.json()["detail"]
+    assert "Project id is required." in r.json()["detail"]
 
 
 # ------------------------------------------------------------------

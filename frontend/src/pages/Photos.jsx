@@ -8,7 +8,7 @@ import { Link, useNavigate } from "react-router-dom";
 import api, { API } from "../lib/api";
 import { useProjects } from "../lib/projects";
 import { useUrlState } from "../lib/useUrlState";
-import { navigateToTodaysDrForCreate } from "../lib/todaysDr";
+import { navigateToTodaysDrForCreate, isReportStartCancelled } from "../lib/todaysDr";
 import { Camera, AlertTriangle, FileImage, Upload, HelpCircle, Download, Loader2 } from "lucide-react";
 import { toast } from "../components/ui/sonner";
 import { getToken } from "../lib/auth";
@@ -168,13 +168,14 @@ function PhotoNewButton({ projectId }) {
     try {
       const { url, locked, dr } = await navigateToTodaysDrForCreate(projectId, "photo");
       if (locked) {
-        toast.info(`Today's DR is locked. Upload photos via the Photo tray instead.`);
+        toast.info("Today's daily report is already submitted. Upload photos from the Photo tray instead.");
         navigate(`/daily-reports?openId=${dr.id}`);
       } else {
         navigate(url);
       }
     } catch (e) {
-      toast.error(e.response?.data?.detail || "Couldn't resolve today's DR");
+      if (isReportStartCancelled(e)) return;
+      toast.error(e.response?.data?.detail || "Couldn't open today's daily report");
     } finally { setRouting(false); }
   };
   return (

@@ -131,7 +131,7 @@ export default function ActivityPickerDialog({ open, onOpenChange, reportId, rep
             {blocked.delays.map((d) => (
               <div key={d.id} className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-sm" data-testid={`activity-picker-delay-${d.id}`}>
                 <div className="flex items-center gap-2 font-medium"><AlertTriangle className="h-4 w-4 text-amber-400" />
-                  {d.impact_days} impact day{d.impact_days === 1 ? "" : "s"} · logged {String(d.logged_date || "").slice(0, 10)}</div>
+                  {d.impact_days} impact day{d.impact_days === 1 ? "" : "s"} · logged {formatDateDisplay(d.logged_date)}</div>
                 {d.description && <div className="mt-1 opacity-80">{d.description}</div>}
               </div>
             ))}

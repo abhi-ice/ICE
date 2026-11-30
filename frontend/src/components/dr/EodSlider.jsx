@@ -16,7 +16,7 @@ import { useEffect, useRef, useState } from "react";
 import { Lock } from "lucide-react";
 import { getUser } from "../../lib/auth";
 import { toast } from "../ui/sonner";
-import { progressLimitsOf, progressLimitNote } from "../../lib/progressLimits";
+import { progressLimitsOf, progressLimitNote, laterDraftWarning } from "../../lib/progressLimits";
 import { PROGRESS_DROP_EVENT } from "../../lib/drOfflineSync";
 
 // Progress lock (2026-11-16): `limitsRow` is the grid row; its
@@ -100,6 +100,9 @@ export default function EodSlider({ rowId, initialValue, locked, updateRow, acti
     }
     setVal(n);
     lastSentRef.current = n;
+    // A later report that is still a draft shows less: warn (not refused).
+    const later = laterDraftWarning(limitsRow, n);
+    if (later) toast.warning(later, { id: `later-${rowId}` });
     const sent = updateRow(rowId, payload);
     // updateRow resolves false when the save was refused or failed; forget
     // the value then so releasing on the same number tries again.

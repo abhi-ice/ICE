@@ -11,8 +11,9 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from "../components/
 import { toast } from "../components/ui/sonner";
 import CoordinationEventForm from "../components/forms/CoordinationEventForm";
 import { useUrlState } from "../lib/useUrlState";
+import { formatDateTimeDisplay } from "../lib/dateUtil";
 import { useNavigate } from "react-router-dom";
-import { navigateToTodaysDrForCreate } from "../lib/todaysDr";
+import { navigateToTodaysDrForCreate, isReportStartCancelled } from "../lib/todaysDr";
 
 const TOPIC_LABELS = {
   tenant_access: "Tenant access",
@@ -161,7 +162,7 @@ export default function CoordinationEvents() {
                 : r.outcome === "pending" ? "pill-amber" : "pill-slate";
               return (
                 <tr key={r.id} data-testid={`coord-row-${r.id}`}>
-                  <td className="font-mono text-xs whitespace-nowrap" data-label="When">{(r.occurred_at || "").slice(0, 16).replace("T", " ")}</td>
+                  <td className="font-mono text-xs whitespace-nowrap" data-label="When">{formatDateTimeDisplay(r.occurred_at)}</td>
                   <td className="text-xs" data-label="Channel">
                     <span className="inline-flex items-center gap-1">
                       <Icon className="h-3 w-3 text-slate-500" /> {r.channel.replace(/_/g, " ")}
@@ -227,12 +228,13 @@ function CoordinationNewButton({ projectId, fallbackOpen }) {
     try {
       const { url, locked } = await navigateToTodaysDrForCreate(projectId, "coordination");
       if (locked) {
-        toast.info("Today's DR is locked. Opening project-wide log here.");
+        toast.info("Today's daily report is already submitted. Opening the project-wide log here.");
         fallbackOpen();
       } else {
         navigate(url);
       }
     } catch (e) {
+      if (isReportStartCancelled(e)) return;
       // If today's DR can't be resolved (no project, network error),
       // fall back to the standalone dialog rather than blocking the user.
       fallbackOpen();

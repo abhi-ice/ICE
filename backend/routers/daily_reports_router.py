@@ -277,6 +277,42 @@ async def _prepopulate_grid(tenant_id: str, project_id: str, daily_report_id: st
     return inserted
 
 
+# Project statuses that mean the job is over: no new daily reports.
+CLOSED_PROJECT_STATUSES = ("complete", "cancelled")
+BEFORE_NTP_CODE = "before_notice_to_proceed"
+
+
+def _check_project_open_for_new_report(proj: dict, payload) -> None:
+    """Before a NEW report is created (2026-11-30):
+      * a project marked complete or cancelled gets no new reports (409);
+      * a report dated before the project's notice to proceed (or its start
+        date when no notice to proceed is recorded) needs the person to
+        confirm: 409 code "before_notice_to_proceed" when the screen sent
+        confirm_before_start=False. Left out (older screens, queued offline
+        saves) the report is created, so a queued save is never refused.
+    Opening a report that already exists is never refused."""
+    from services.date_format import format_date_mmddyyyy
+    status = str((proj or {}).get("status") or "").lower()
+    if status in CLOSED_PROJECT_STATUSES:
+        word = "complete" if status == "complete" else "cancelled"
+        raise HTTPException(409, {
+            "code": "project_closed",
+            "message": (f"This project is marked {word}, so new daily reports can't be started. "
+                        "An admin or project manager can change the project's status on the Projects page."),
+        })
+    if payload.confirm_before_start is False:
+        start = (proj or {}).get("ntp_date") or (proj or {}).get("start_date")
+        start_s = str(start)[:10] if start else ""
+        if start_s and payload.report_date.isoformat() < start_s:
+            label = "notice to proceed" if (proj or {}).get("ntp_date") else "start date"
+            raise HTTPException(409, {
+                "code": BEFORE_NTP_CODE,
+                "message": (f"This report is dated {format_date_mmddyyyy(payload.report_date)}, before the "
+                            f"project's {label} ({format_date_mmddyyyy(start_s)}). Start it anyway?"),
+                "start_date": start_s,
+            })
+
+
 @router.post("/daily-reports", response_model=DailyReport, dependencies=[Depends(require_daily_report_writer)])
 async def create_or_get_daily_report(payload: DailyReportCreate, ctx: dict = Depends(require_tenant)):
     db = get_db()
@@ -293,7 +329,9 @@ async def create_or_get_daily_report(payload: DailyReportCreate, ctx: dict = Dep
     )
     if existing:
         return DailyReport(**existing)
+    _check_project_open_for_new_report(proj, payload)
     doc = payload.model_dump(mode="json")
+    doc.pop("confirm_before_start", None)
     # Report ownership (2026-11-16): the author of a draft is the only field
     # user who may change it. An admin or project manager who opens the day
     # first (for example "+ New" in a gallery, or the date picker) is not
@@ -561,13 +599,14 @@ async def get_daily_report(daily_report_id: str, ctx: dict = Depends(require_ten
     # The starter's name, for the "Started by ..." note another field user
     # sees on this draft. Best-effort: a missing user leaves it empty.
     author_id = doc.get("prepared_by") or doc.get("created_by")
-    if author_id:
-        try:
-            u = await db.users.find_one({"id": author_id}, {"_id": 0, "full_name": 1, "email": 1})
-            if u:
-                doc["prepared_by_name"] = u.get("full_name") or u.get("email")
-        except Exception:
-            pass
+    try:
+        labels = await _user_label_map(db, ctx["tenant_id"], [author_id, doc.get("submitted_by")])
+        if author_id and labels.get(author_id):
+            doc["prepared_by_name"] = labels[author_id]
+        if doc.get("submitted_by") and labels.get(doc["submitted_by"]):
+            doc["submitted_by_name"] = labels[doc["submitted_by"]]
+    except Exception:
+        pass
     return DailyReport(**doc)
 
 
@@ -625,7 +664,9 @@ async def _enrich_grid_rows(db, tenant_id: str, rows: list) -> list:
 def _limits_fields(lim: dict) -> dict:
     """Progress-lock range (services/progress_ratchet) as grid row fields."""
     return {"progress_floor": lim.get("floor"), "progress_floor_from": lim.get("floor_from"),
-            "progress_ceiling": lim.get("ceiling"), "progress_ceiling_from": lim.get("ceiling_from")}
+            "progress_ceiling": lim.get("ceiling"), "progress_ceiling_from": lim.get("ceiling_from"),
+            "progress_later_draft": lim.get("later_draft"),
+            "progress_later_draft_from": lim.get("later_draft_from")}
 
 
 async def _stamp_progress_limits(db, tenant_id: str, dr: dict, rows: list) -> list:
@@ -2136,6 +2177,28 @@ _CLEARABLE_WEATHER_FIELDS = (
     "weather_precipitation_in", "weather_wind_mph",
 )
 
+# Sensible limits for weather typed by hand (2026-11-30).
+WEATHER_TEMP_MIN_F, WEATHER_TEMP_MAX_F = -60, 140
+
+
+def weather_values_problem(merged: dict) -> Optional[str]:
+    """Plain message when the weather a person typed can't be right, else
+    None. `merged` is the report's weather after the change."""
+    hi, lo = merged.get("weather_temp_high_f"), merged.get("weather_temp_low_f")
+    for v in (hi, lo):
+        if v is not None and not (WEATHER_TEMP_MIN_F <= float(v) <= WEATHER_TEMP_MAX_F):
+            return (f"Temperatures must be between {WEATHER_TEMP_MIN_F}°F and "
+                    f"{WEATHER_TEMP_MAX_F}°F.")
+    if hi is not None and lo is not None and float(hi) < float(lo):
+        return "The high temperature can't be lower than the low temperature."
+    rain = merged.get("weather_precipitation_in")
+    if rain is not None and float(rain) < 0:
+        return "Rain can't be less than 0 inches."
+    wind = merged.get("weather_wind_mph")
+    if wind is not None and float(wind) < 0:
+        return "Wind can't be less than 0 mph."
+    return None
+
 
 @router.patch("/daily-reports/{daily_report_id}", response_model=DailyReport, dependencies=[Depends(require_daily_report_writer)])
 async def patch_daily_report(daily_report_id: str, payload: DailyReportUpdate, ctx: dict = Depends(require_tenant)):
@@ -2157,6 +2220,15 @@ async def patch_daily_report(daily_report_id: str, payload: DailyReportUpdate, c
     for k in _CLEARABLE_WEATHER_FIELDS:
         if k in payload.model_fields_set and raw.get(k) is None:
             updates[k] = None
+    # Weather typed by hand (2026-11-30): check it makes sense, and record
+    # that a person entered it so the card stops saying "Filled in
+    # automatically" over the typed values.
+    if any(k in payload.model_fields_set for k in _CLEARABLE_WEATHER_FIELDS):
+        merged = {k: (updates[k] if k in updates else before.get(k)) for k in _CLEARABLE_WEATHER_FIELDS}
+        problem = weather_values_problem(merged)
+        if problem:
+            raise HTTPException(422, problem)
+        updates["weather_source"] = "manual"
     if not updates:
         return DailyReport(**before)
     # Who last edited it (the access report counts editors as well as
@@ -2531,7 +2603,8 @@ async def weather_autofill(daily_report_id: str, ctx: dict = Depends(require_ten
         dr_fresh = await db.daily_reports.find_one(
             tenant_filter(ctx["tenant_id"], {"id": daily_report_id}), {"_id": 0},
         )
-        if dr_fresh and dr_fresh.get("weather_fetched_at"):
+        if (dr_fresh and dr_fresh.get("weather_fetched_at")
+                and dr_fresh.get("weather_source") != "manual"):
             _fetched_at_raw = dr_fresh["weather_fetched_at"]
             try:
                 _fetched_at = _fetched_at_raw if isinstance(_fetched_at_raw, datetime) else datetime.fromisoformat(
@@ -2605,6 +2678,7 @@ async def weather_autofill(daily_report_id: str, ctx: dict = Depends(require_ten
             if not weather:
                 raise HTTPException(422, _wx_retry_msg)
         weather["weather_fetched_at"] = utc_now().isoformat()
+        weather["weather_source"] = "auto"
         await db.daily_reports.update_one(
             tenant_filter(ctx["tenant_id"], {"id": daily_report_id}), {"$set": weather},
         )
@@ -3037,10 +3111,12 @@ async def _user_label_map(db, tenant_id: str, ids: list[str]) -> dict:
     ids = [i for i in ids if i]
     if not ids:
         return {}
-    docs = await db.users.find({"id": {"$in": list(set(ids))}}, {"_id": 0, "id": 1, "first_name": 1, "last_name": 1, "email": 1}).to_list(len(ids))
+    docs = await db.users.find({"id": {"$in": list(set(ids))}}, {"_id": 0, "id": 1, "full_name": 1, "first_name": 1, "last_name": 1, "email": 1}).to_list(len(ids))
     out = {}
     for d in docs:
-        nm = " ".join([p for p in [d.get("first_name"), d.get("last_name")] if p]).strip() or d.get("email") or d["id"][:8]
+        nm = ((d.get("full_name") or "").strip()
+              or " ".join([p for p in [d.get("first_name"), d.get("last_name")] if p]).strip()
+              or d.get("email") or d["id"][:8])
         out[d["id"]] = nm
     return out
 
@@ -3189,8 +3265,15 @@ async def daily_report_context(daily_report_id: str, ctx: dict = Depends(require
             if pid and pid in parent_dr_dates:
                 r["parent_daily_report_date"] = parent_dr_dates[pid]
 
-    user_ids = [dr.get("prepared_by"), dr.get("submitted_by"), dr.get("approved_by")]
+    user_ids = [dr.get("prepared_by"), dr.get("created_by"), dr.get("submitted_by"), dr.get("approved_by")]
     user_labels = await _user_label_map(db, ctx["tenant_id"], user_ids)
+    # Names for the "Started by ..." / "Submitted by ..." notes another
+    # field user sees on this report (the screens read them off the report).
+    author_id = dr.get("prepared_by") or dr.get("created_by")
+    if author_id and user_labels.get(author_id):
+        dr["prepared_by_name"] = user_labels[author_id]
+    if dr.get("submitted_by") and user_labels.get(dr["submitted_by"]):
+        dr["submitted_by_name"] = user_labels[dr["submitted_by"]]
 
     return {
         "report": dr,

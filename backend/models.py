@@ -189,7 +189,8 @@ class TokenResponse(ReadModel):
 
 
 # ---------- Projects ----------
-ProjectStatus = Literal["planning", "mobilization", "active", "closeout", "complete", "cancelled"]
+# "on_hold" (2026-11-30): work paused; set from the Projects edit form.
+ProjectStatus = Literal["planning", "mobilization", "active", "on_hold", "closeout", "complete", "cancelled"]
 ContractType = Literal["lump_sum", "cost_plus", "gmp", "unit_price", "tm"]
 # Followup-fix 6 (2026-05-07): basis for the project schedule clock.
 # Picked once at project setup, surfaced in the TIA header (Section 11
@@ -1178,6 +1179,12 @@ class DailyReportCreate(StrictModel):
     weather_conditions: Optional[str] = None
     weather_precipitation_in: Optional[float] = None
     notes: Optional[str] = None
+    # Starting a report dated before the project's notice to proceed
+    # (2026-11-30): the website first sends False, and the server answers
+    # 409 code "before_notice_to_proceed" so the person can confirm; it
+    # then resends True. Left out (older screens, queued offline saves)
+    # the report is created as before, so a queued save is never refused.
+    confirm_before_start: Optional[bool] = None
 
     # Addition 1 -- future-date guard. Pre-staging tomorrow's DR the
     # night before is a real super workflow, so we allow today + 1
@@ -1192,7 +1199,7 @@ class DailyReportCreate(StrictModel):
         max_allowed = _date.today() + _td(days=1)
         if v > max_allowed:
             raise ValueError(
-                "Daily report date cannot be more than 1 day in the future."
+                "You can start a report for today or tomorrow only, not a later date."
             )
         return v
 
@@ -1222,6 +1229,10 @@ class DailyReport(ReadModel):
     weather_precipitation_in: Optional[float] = None
     weather_wind_mph: Optional[float] = None
     weather_fetched_at: Optional[datetime] = None
+    # Who filled the weather last (2026-11-30): "auto" (the weather
+    # service) or "manual" (typed by a person). Empty on older reports,
+    # which count as "auto" when weather_fetched_at is set.
+    weather_source: Optional[str] = None
     notes: Optional[str] = None
     status: str = "draft"
     prepared_by: Optional[str] = None
@@ -1231,6 +1242,9 @@ class DailyReport(ReadModel):
     # to mirror the server's draft-ownership rule (2026-11-16).
     created_by: Optional[str] = None
     prepared_by_name: Optional[str] = None
+    # The submitter's name, for the "Submitted by ..." note another field
+    # user sees on a submitted report (read-time only, never saved).
+    submitted_by_name: Optional[str] = None
     # An admin or project manager who opened the day before any field
     # writer did: recorded here, not as the author (see the create route).
     opened_by: Optional[str] = None
@@ -1408,6 +1422,11 @@ class DailyReportActivity(ReadModel):
     progress_floor_from: Optional[str] = None
     progress_ceiling: Optional[float] = None
     progress_ceiling_from: Optional[str] = None
+    # Warning only (2026-11-30): the lowest percent on a LATER report that
+    # is still a draft, and its date. The screens warn when this row is set
+    # above it (progress would go backwards on that later day).
+    progress_later_draft: Optional[float] = None
+    progress_later_draft_from: Optional[str] = None
     # Bucket C3a Phase 2 — constraint capture (controlled vocab + ref to
     # the gating entity that's blocking this row, or free-text "other").
     # constraint_auto_filled marks rows where the system pre-populated

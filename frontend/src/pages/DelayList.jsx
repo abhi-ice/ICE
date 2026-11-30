@@ -12,7 +12,7 @@ import { toast } from "../components/ui/sonner";
 import DelayForm from "../components/forms/DelayForm";
 import GalleryActivityChips from "../components/photos/GalleryActivityChips";
 import { useUrlState } from "../lib/useUrlState";
-import { navigateToTodaysDrForCreate } from "../lib/todaysDr";
+import { navigateToTodaysDrForCreate, isReportStartCancelled } from "../lib/todaysDr";
 // CPM Part G (2026-05-15) -- delay.date rendered MM/DD/YYYY via chokepoint.
 import { formatDateDisplay } from "../lib/dateUtil";
 import PageHelp from "../components/PageHelp";
@@ -68,13 +68,14 @@ export default function DelayList() {
     try {
       const { url, locked, dr } = await navigateToTodaysDrForCreate(activeId, "delay");
       if (locked) {
-        toast.info(`Today's DR is locked. Use Supplements panel on the parent DR to add a delay.`);
+        toast.info("Today's daily report is already submitted. Add the delay from the Supplements panel on that report.");
         navigate(`/daily-reports?openId=${dr.id}`);
       } else {
         navigate(url);
       }
     } catch (e) {
-      toast.error(e.response?.data?.detail || "Couldn't resolve today's DR");
+      if (isReportStartCancelled(e)) return;
+      toast.error(e.response?.data?.detail || "Couldn't open today's daily report");
     } finally { setRouting(false); }
   };
   const startEdit = (r) => { setEditing(r); setOpen(true); };
@@ -138,11 +139,11 @@ export default function DelayList() {
           2-line filter instead of three stacked full-width elements. Desktop
           keeps the single inline row. */}
       <div className="rounded border border-slate-200 bg-slate-50 p-2 text-xs text-slate-600 flex items-center gap-2 max-md:flex-wrap">
-        <label className="uppercase tracking-wide text-xs max-md:w-full max-md:normal-case">Filter by activity id</label>
+        <label className="uppercase tracking-wide text-xs max-md:w-full max-md:normal-case">Filter by activity</label>
         <input data-testid="delays-affected-activity-filter"
           value={affectedActivityId}
           onChange={(e) => setAffectedActivityId(e.target.value)}
-          placeholder="paste a daily_report_activity.id"
+          placeholder="Filled in when you open this list from a daily report activity"
           className="h-7 px-2 rounded border border-slate-300 bg-white text-xs flex-1 max-md:min-h-[44px]" />
         {affectedActivityId && (
           <button onClick={() => setAffectedActivityId("")}

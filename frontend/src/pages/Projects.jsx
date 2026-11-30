@@ -44,7 +44,28 @@ const EMPTY_FORM = {
   // Schedule engine dropdown (2026-07-02) -- one UI choice fans out to the
   // backend pair {schedule_engine, schedule_mode} in submit().
   engine_choice: "impact_days",
+  // Project status (2026-11-30) -- shown on the edit form only; a new
+  // project starts as "planning" on the server. "" is never sent.
+  status: "",
 };
+
+// Project status (2026-11-30): plain labels for the stored values
+// (backend models.ProjectStatus). "Complete" and "Cancelled" close the
+// project: no new daily reports can be started on it.
+const PROJECT_STATUS_LABELS = {
+  planning: "Planning",
+  mobilization: "Mobilizing",
+  active: "Active",
+  on_hold: "On hold",
+  closeout: "Closing out",
+  complete: "Complete",
+  cancelled: "Cancelled",
+};
+
+function projectStatusLabel(status) {
+  if (!status) return "—";
+  return PROJECT_STATUS_LABELS[status] || String(status).replace(/_/g, " ");
+}
 
 // MS Project file pipeline (2026-07-02) -- display labels for the locked
 // (read-only) engine row. Must mirror the <select> options in the dialog.
@@ -289,6 +310,7 @@ export default function Projects() {
       timezone: p.timezone || "America/New_York",
       subcontractor_ids: p.subcontractor_ids || [],
       supplier_ids: p.supplier_ids || [],
+      status: p.status || "",
       engine_choice: p.schedule_mode === "mode2"
         ? "ms_project"
         : (p.schedule_engine === "enterprise" ? "enterprise" : "impact_days"),
@@ -383,6 +405,22 @@ export default function Projects() {
                 <FieldLabel required className="field-label">Project name</FieldLabel>
                 <input data-testid="np-name" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} className="w-full h-9 px-3 rounded border border-input bg-background" />
               </div>
+              {editId && (
+                <div>
+                  <FieldLabel optional className="field-label">Status</FieldLabel>
+                  <select data-testid="np-status" value={form.status}
+                    onChange={(e) => setForm({ ...form, status: e.target.value })}
+                    className="w-full h-9 px-3 rounded border border-input bg-background">
+                    {!form.status && <option value="">—</option>}
+                    {Object.entries(PROJECT_STATUS_LABELS).map(([v, label]) => (
+                      <option key={v} value={v}>{label}</option>
+                    ))}
+                  </select>
+                  <p className="text-xs text-muted-foreground mt-1">
+                    Mark the project Complete (or Cancelled) to close it out. No new daily reports can be started on a closed project.
+                  </p>
+                </div>
+              )}
               {/* Feature DR Header Auto-Population (2026-05-20) -- the
                   four contract / client fields are surfaced (read-only)
                   in every Daily Report header. All optional. */}
@@ -453,7 +491,7 @@ export default function Projects() {
                   TIA Section 1 falls back to nulls until populated. */}
               <details className="border-t border-border pt-3 mt-3">
                 <summary className="cursor-pointer text-sm font-medium text-slate-700">
-                  TIA header (agency, NTP, contract days, calendar basis)
+                  Contract dates for the delay analysis (agency, notice to proceed, contract days, calendar basis)
                 </summary>
                 <div className="mt-3 space-y-3">
                   <div>
@@ -464,7 +502,7 @@ export default function Projects() {
                   </div>
                   <div className="grid grid-cols-1 max-md:grid-cols-2 sm:grid-cols-3 gap-3">
                     <div>
-                      <FieldLabel optional className="field-label">NTP date</FieldLabel>
+                      <FieldLabel optional className="field-label">Notice to proceed date</FieldLabel>
                       <input data-testid="np-ntp" type="date"
                         value={form.ntp_date} onChange={(e) => setForm({ ...form, ntp_date: e.target.value })}
                         className="w-full h-9 px-3 rounded border border-input bg-background" />
@@ -607,7 +645,7 @@ export default function Projects() {
                   <td className="font-mono text-xs" data-label="Contract #">{p.contract_number || "—"}</td>
                   <td data-label="Client">{p.client_name || "—"}</td>
                   <td className="text-xs col-hide-m" data-label="Location">{loc || <span className="text-muted-foreground">—</span>}</td>
-                  <td data-label="Status"><span className={`pill ${p.status === "active" ? "pill-green" : "pill-slate"}`}>{p.status}</span></td>
+                  <td data-label="Status"><span className={`pill ${p.status === "active" ? "pill-green" : "pill-slate"}`}>{projectStatusLabel(p.status)}</span></td>
                   <td className="tabular-nums" data-label="Value">{p.contract_value_usd ? `$${(p.contract_value_usd / 1_000_000).toFixed(2)}M` : "—"}</td>
                   <td className="font-mono text-xs" data-label="Plan finish">{formatDateDisplay(p.planned_completion_date)}</td>
                   <td className="text-right pr-3 col-fullwidth">

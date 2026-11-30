@@ -2805,6 +2805,23 @@ body.has-sticky-submit { padding-bottom: 60px; }
 /* Lift the Copilot FAB above the sticky submit bar on DR detail */
 body.has-sticky-submit .copilot-fab { bottom: 70px; }
 
+/* 2026-11-30 (staging check): the floating assistant button and pop-up
+   messages must never cover buttons.
+   - Desktop daily report: DrGuidedDesktop sets body.drgx-bar-open while its
+     bottom bar (Submit / Export) is on screen; lift the assistant button
+     and the bottom-right pop-up messages above that bar.
+   - Phone: leave room under every page so the last row's buttons can be
+     scrolled clear of the assistant button (it is hidden on an open daily
+     report, which has its own bottom bar). */
+body.drgx-bar-open .copilot-fab { bottom: 96px; }
+/* A long name with no spaces (a project name, say) breaks onto the next
+   line instead of pushing the page's buttons off a phone screen. */
+.wrap-anywhere { overflow-wrap: anywhere; min-width: 0; }
+body.drgx-bar-open [data-sonner-toaster][data-y-position="bottom"] { --offset-bottom: 104px !important; }
+@media (max-width: 767.98px) {
+  body:not(.dr-detail-open) .app-main > main { padding-bottom: 88px; }
+}
+
 /* =========================================================================
    V4 SPINE — vertical rail with numbered status nodes on DR detail
    (2026-05-26). The big visual missing piece from the v4 mockup.

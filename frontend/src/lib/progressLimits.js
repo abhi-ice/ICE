@@ -41,8 +41,28 @@ export function clampToProgressLimits(row, n) {
   return v;
 }
 
-/** Plain note for under the slider when it sits at a limit, else "". */
+/** Warning when `value` is above what a LATER report that is still a
+ *  draft shows for this activity (progress would go backwards on that
+ *  day), else "". The server only refuses it when that later report is
+ *  submitted, so this is the early warning (2026-11-30). */
+export function laterDraftWarning(row, value) {
+  const r = row || {};
+  const from = r.progress_later_draft_from || null;
+  const later = typeof r.progress_later_draft === "number" ? r.progress_later_draft : null;
+  const v = Number(value);
+  if (!from || later == null || !Number.isFinite(v) || v <= later) return "";
+  const day = reportDay(from);
+  return `The ${day} report (not submitted yet) shows ${later}% for this activity, so progress would go backwards that day. Lower this, or raise the ${day} report.`;
+}
+
+/** Plain note for under the slider: why it stops at a limit, or the
+ *  later-draft warning; else "". */
 export function progressLimitNote(row, value) {
+  return progressStopNote(row, value) || laterDraftWarning(row, value);
+}
+
+/** Plain note for under the slider when it sits at a limit, else "". */
+function progressStopNote(row, value) {
   const { floor, floorFrom, ceiling, ceilingFrom } = progressLimitsOf(row);
   const v = Number(value);
   if (floorFrom && floor > 0 && v <= floor) {

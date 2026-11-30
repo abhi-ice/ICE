@@ -35,6 +35,13 @@ export function notAuthorText(name) {
   return `${who} — only they, an admin or a project manager can change it.`;
 }
 
+/** Banner text for a submitted or approved report someone else submitted. */
+export function notSubmitterText(name, status) {
+  const verb = status === "approved" ? "Approved report" : "Submitted report";
+  const who = name ? `${verb}, submitted by ${name}` : `${verb}, submitted by someone else`;
+  return `${who} — only they, an admin or a project manager can change it.`;
+}
+
 function roleOf(user) {
   return String(user?.role || "").trim().toLowerCase();
 }
@@ -67,6 +74,23 @@ export function canChangeDraft(report, user = currentUser()) {
   return !!user?.id && authors.includes(user.id);
 }
 
+/** May the user change this report once it is submitted or approved?
+ *  Mirrors backend check_edit_permission: an admin or project manager
+ *  always; anyone else only on a report they submitted themselves (the
+ *  24-hour window and edit requests are still checked by the server).
+ *  Always true for a draft (canChangeDraft decides those). */
+export function canChangeLockedReport(report, user = currentUser()) {
+  if (!report || !LOCKED_STATUSES.has(report.status)) return true;
+  if (PRIVILEGED_ROLES.has(roleOf(user))) return true;
+  return !!user?.id && !!report.submitted_by && report.submitted_by === user.id;
+}
+
+/** May the user approve submitted reports? Admin or project manager only,
+ *  the same rule the server applies. */
+export function canApproveReports(user = currentUser()) {
+  return PRIVILEGED_ROLES.has(roleOf(user));
+}
+
 /** May the user delete this report? Submitted or approved: admin or project
  *  manager only. Draft: also its author (or anyone who may write, when no
  *  author is recorded). */
@@ -93,23 +117,33 @@ export function useCurrentUser() {
  *                draft someone else started).
  *  roleViewOnly- the read-only role case alone.
  *  notAuthor   - the "someone else's draft" case alone.
+ *  notSubmitter- the "someone else's submitted / approved report" case.
+ *  canApprove  - whether to offer Approve (admin or project manager).
  *  bannerText  - plain text for the view-only banner (null when editable).
  *  canDelete   - whether to show Delete report.
  * `authorName` is the starter's name when the page knows it.
  */
-export function useDailyReportPermissions(report, authorName = null) {
-  const user = useCurrentUser();
+export function reportPermissions(report, user, authorName = null) {
   const roleViewOnly = isDailyReportViewOnly(user);
   const notAuthor = !roleViewOnly && !!report && !canChangeDraft(report, user);
+  const notSubmitter = !roleViewOnly && !notAuthor && !!report && !canChangeLockedReport(report, user);
   let bannerText = null;
   if (roleViewOnly) bannerText = DR_VIEW_ONLY_TEXT;
   else if (notAuthor) bannerText = notAuthorText(authorName || report?.prepared_by_name);
+  else if (notSubmitter) bannerText = notSubmitterText(report?.submitted_by_name, report?.status);
   return {
     user,
     roleViewOnly,
     notAuthor,
-    viewOnly: roleViewOnly || notAuthor,
+    notSubmitter,
+    viewOnly: roleViewOnly || notAuthor || notSubmitter,
     bannerText,
+    canApprove: canApproveReports(user),
     canDelete: !!report && canDeleteReport(report, user),
   };
+}
+
+export function useDailyReportPermissions(report, authorName = null) {
+  const user = useCurrentUser();
+  return reportPermissions(report, user, authorName);
 }

@@ -141,7 +141,9 @@ export default function PolygonEditor() {
             {locations.map((l) => <option key={l.id} value={l.id}>{l.code} {l.name}{l.polygon_geojson ? " ✓" : ""}</option>)}
           </select>
         </div>
-        <div className="flex items-end gap-2">
+        {/* flex-wrap: the toolbar buttons move to a new line instead of
+            running off the card on a narrow screen (2026-11-30). */}
+        <div className="flex items-end gap-2 flex-wrap min-w-0">
           <Button data-testid="pe-undo" onClick={undo} variant="outline" disabled={!points.length} className="gap-1"><Undo2 className="h-4 w-4" /> Undo</Button>
           <Button data-testid="pe-clear" onClick={clear} variant="outline" disabled={!points.length} className="gap-1"><Trash2 className="h-4 w-4" /> Clear</Button>
           <Button data-testid="pe-suggest" onClick={async () => {
@@ -162,7 +164,7 @@ export default function PolygonEditor() {
               } else { toast.error("Could not parse a polygon"); }
             } catch (e) { toast.error(e.response?.data?.detail || "Suggestion failed"); }
           }} variant="outline" disabled={!revisionId || !selectedLoc} className="gap-1">
-            <Wand2 className="h-4 w-4" /> AI suggest 1
+            <Wand2 className="h-4 w-4" /> Suggest this room
           </Button>
           <Button data-testid="pe-detect-all" onClick={async () => {
             if (!revisionId || !floorId) { toast.error("Pick floor + drawing first"); return; }

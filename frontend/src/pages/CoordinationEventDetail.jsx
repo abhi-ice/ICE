@@ -16,7 +16,7 @@ import { confirmAction } from "../lib/confirmAction";
 import BackButton from "../components/BackButton";
 import { Button } from "../components/ui/button";
 // CPM Part G (2026-05-15) -- last_edited_at displayed MM/DD/YYYY.
-import { formatDateDisplay } from "../lib/dateUtil";
+import { formatDateDisplay, formatDateTimeDisplay } from "../lib/dateUtil";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "../components/ui/dialog";
 import { toast } from "../components/ui/sonner";
 import CoordinationEventForm from "../components/forms/CoordinationEventForm";
@@ -103,14 +103,16 @@ export default function CoordinationEventDetail() {
       <BackButton to="/coordination" label="Coordination log" />
 
       <div className="surface p-4">
-        <div className="flex items-start gap-3">
-          <div className="flex-1">
+        {/* flex-wrap: on a phone the outcome and the Edit / Delete buttons
+            drop below the text instead of being cut off (2026-11-30). */}
+        <div className="flex items-start gap-3 flex-wrap">
+          <div className="flex-1 min-w-[min(100%,260px)]">
             <div className="text-xs text-slate-500">
               {TOPIC_LABELS[ev.topic] || ev.topic} · {ev.channel.replace(/_/g, " ")} · {ev.direction}
             </div>
             <div className="text-base font-semibold mt-1">{ev.summary}</div>
             <div className="text-xs text-slate-500 mt-1">
-              {(ev.occurred_at || "").slice(0, 16).replace("T", " ")} · with <b>{ev.other_party_name}</b>
+              {formatDateTimeDisplay(ev.occurred_at)} · with <b>{ev.other_party_name}</b>
               {ev.other_party_org && ` (${ev.other_party_org})`}
               {ev.other_party_role && ` · ${ev.other_party_role}`}
             </div>

@@ -245,7 +245,9 @@ export default function ScheduleReview() {
       </div>
       {!activeId ? <div className="text-sm opacity-70">Select a project first.</div> : (
         <Tabs defaultValue="logic">
-          <TabsList>
+          {/* Scrolls sideways on a narrow screen so the third tab is never
+              cut off (2026-11-30). */}
+          <TabsList className="max-w-full overflow-x-auto justify-start">
             <TabsTrigger value="logic" data-testid="tab-logic">Logic changes</TabsTrigger>
             <TabsTrigger value="names" data-testid="tab-names">Activity names</TabsTrigger>
             <TabsTrigger value="digest" data-testid="tab-digest">Weekly digest</TabsTrigger>

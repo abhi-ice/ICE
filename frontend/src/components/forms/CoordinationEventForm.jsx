@@ -20,7 +20,7 @@ import TaskPicker from "./TaskPicker";
 import JigsawField from "./JigsawField";
 import FieldLabel from "./FieldLabel";
 import { getUser } from "../../lib/auth";
-import { localISODate } from "../../lib/dateUtil";
+import { whenOnReportDay } from "../../lib/dateUtil";
 
 const CHANNELS = ["email", "phone", "in_person", "formal_letter",
                    "text_message", "meeting", "system_notification"];
@@ -42,11 +42,11 @@ const TRADES = ["general", "sitework", "demolition", "concrete", "masonry",
                  "roofing", "plumbing", "mechanical", "electrical",
                  "fire_protection", "elevators", "abatement", "other"];
 
-function defaultsFromInitial(initial, linkedDailyReportId) {
-  // Local wall-clock "now" (YYYY-MM-DDTHH:MM) for the datetime-local default,
+function defaultsFromInitial(initial, linkedDailyReportId, reportDate) {
+  // Local wall-clock time (YYYY-MM-DDTHH:MM) for the datetime-local default,
   // NOT toISOString() (UTC), which shows next-day/shifted time for late US entry.
-  const _now = new Date();
-  const localNowMinute = `${localISODate(_now)}T${String(_now.getHours()).padStart(2, "0")}:${String(_now.getMinutes()).padStart(2, "0")}`;
+  // On a daily report the default day is the report's date (2026-11-30).
+  const localNowMinute = whenOnReportDay(reportDate);
   return {
     occurred_at: initial?.occurred_at?.slice(0, 16) || localNowMinute,
     channel: initial?.channel || "phone",
@@ -88,8 +88,9 @@ const COORD_STATUS_ONLY_FIELDS = new Set(["outcome", "outcome_notes"]);
 export default function CoordinationEventForm({ projectId, initial, linkedDailyReportId,
                                                  abbreviated = false,
                                                  onSaved, onCancel,
-                                                 isLocked = false, lockedAddReason = null }) {
-  const [form, setForm] = useState(() => defaultsFromInitial(initial, linkedDailyReportId));
+                                                 isLocked = false, lockedAddReason = null,
+                                                 reportDate = null }) {
+  const [form, setForm] = useState(() => defaultsFromInitial(initial, linkedDailyReportId, reportDate));
   const [busy, setBusy] = useState(false);
 
   const set = (k, v) => setForm((f) => ({ ...f, [k]: v }));

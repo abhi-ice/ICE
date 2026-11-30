@@ -13,6 +13,26 @@ export function localTodayISO() {
   return `${yyyy}-${mm}-${dd}`;
 }
 
+// Tomorrow's local date (YYYY-MM-DD): the latest date a daily report may
+// be started for (the server refuses anything later).
+export function localTomorrowISO() {
+  const d = new Date();
+  d.setDate(d.getDate() + 1);
+  return localISODate(d);
+}
+
+// Default "when" (YYYY-MM-DDTHH:MM, for a datetime-local input) for
+// something logged on a daily report: the report's own date at the current
+// time of day, so a back-dated report doesn't record today (2026-11-30).
+// Falls back to today when no report date is known.
+export function whenOnReportDay(reportDate, now = new Date()) {
+  const day = /^\d{4}-\d{2}-\d{2}$/.test(String(reportDate || "").slice(0, 10))
+    ? String(reportDate).slice(0, 10) : localISODate(now);
+  const hh = String(now.getHours()).padStart(2, "0");
+  const mm = String(now.getMinutes()).padStart(2, "0");
+  return `${day}T${hh}:${mm}`;
+}
+
 // Same idea for an arbitrary Date object — local YYYY-MM-DD, not UTC.
 export function localISODate(d) {
   if (!(d instanceof Date)) return "";
@@ -62,6 +82,32 @@ export function formatDateDisplay(iso) {
   if (!m) return s;
   const [, yyyy, mm, dd] = m;
   return `${mm}/${dd}/${yyyy}`;
+}
+
+// Date and time for display (2026-11-30): "MM/DD/YYYY h:mm AM".
+//   "2026-11-24T14:30"            -> "11/24/2026 2:30 PM" (a local time as typed)
+//   "2026-11-24T19:30:00+00:00"   -> shown in the viewer's local time
+//   "2026-11-24" (no time)        -> "11/24/2026"
+//   null / ""                     -> "—"
+export function formatDateTimeDisplay(v) {
+  if (!v) return "—";
+  const s = String(v);
+  const m = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})/.exec(s);
+  if (!m) return formatDateDisplay(s);
+  let y = m[1], mo = m[2], d = m[3], h = Number(m[4]), mi = m[5];
+  if (/(Z|[+-]\d{2}:?\d{2})$/.test(s)) {
+    const dt = new Date(s);
+    if (!Number.isNaN(dt.getTime())) {
+      y = String(dt.getFullYear());
+      mo = String(dt.getMonth() + 1).padStart(2, "0");
+      d = String(dt.getDate()).padStart(2, "0");
+      h = dt.getHours();
+      mi = String(dt.getMinutes()).padStart(2, "0");
+    }
+  }
+  const ampm = h >= 12 ? "PM" : "AM";
+  const h12 = h % 12 || 12;
+  return `${mo}/${d}/${y} ${h12}:${mi} ${ampm}`;
 }
 
 // CPM Part A frontend follow-up (2026-05-15) -- predecessor display
