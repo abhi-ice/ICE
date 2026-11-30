@@ -334,3 +334,47 @@ def test_lookahead_grid_calendar_uses_unlinked_project_calendar():
         ww, hol = await lge._calendar(db, tenant, proj)
         assert DAY_AFTER in hol
     _run_db(body)
+
+
+@needs_db
+def test_stored_and_exported_slip_match_logged_impact_with_project_holiday():
+    # Review of b166fc2: the Slip column and the exports must equal the
+    # impact the superintendent logged. A 3-day delay on a task planned to
+    # finish Tue 11/24 lands on Tue 12/01 (11/26 federal, 11/27 project
+    # holiday, weekend). A federal-only recount would say 4.
+    from services import tasks_exports as tx
+
+    async def body(db, tenant):
+        pid = await _project_with_unlinked_calendar(db, tenant)
+        await db.tasks.insert_one({
+            "id": "t-s", "tenant_id": tenant, "project_id": pid, "activity_code": "S",
+            "description": "Framing", "status": "not_started", "pct_complete": 0,
+            "planned_start": "2026-11-23", "planned_finish": "2026-11-24",
+            "duration_days": 2, "predecessors": []})
+        await db.delays.insert_one({
+            "id": "d-s", "tenant_id": tenant, "project_id": pid, "status": "open",
+            "linked_task_ids": ["t-s"],
+            "per_task_impacts": [{"task_id": "t-s", "projected_impact_days": 3}]})
+        await task_status.compute_projected_finish_dates(
+            db, tenant, pid, data_date=date(2026, 11, 20))
+        t = await db.tasks.find_one({"tenant_id": tenant, "id": "t-s"}, {"_id": 0})
+        assert str(t["projected_finish_date"])[:10] == "2026-12-01"
+        assert t["slip_days"] == 3
+        tx._export_cache.clear()
+        full = await tx.gather_tasks_for_export(tenant_id=tenant, project_id=pid)
+        row = next(r for r in full["rows"] if r["activity_code"] == "S")
+        assert row["slip_wd"] == 3
+        la = await tx.gather_lookahead_for_export(
+            tenant_id=tenant, project_id=pid, days=14, start_date=date(2026, 11, 23))
+        row = next(r for r in la["rows"] if r["activity_code"] == "S")
+        assert row["slip_wd"] == 3
+    _run_db(body)
+
+
+def test_export_slip_prefers_stored_value():
+    from services.tasks_exports import _stored_slip
+    assert _stored_slip({"slip_days": 3}, 4) == 3
+    assert _stored_slip({"slip_days": None}, 4) == 4
+    assert _stored_slip({}, 4) == 4
+    assert _stored_slip({"slip_days": -2}, 0) == 0
+    assert _stored_slip({"slip_days": True}, 4) == 4

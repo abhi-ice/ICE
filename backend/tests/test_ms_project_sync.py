@@ -1322,3 +1322,19 @@ def test_push_change_set_uses_unlinked_project_calendar(monkeypatch):
     out = asyncio.run(mps.enqueue_push_job(T, P))
     job = next(j for j in _STUB.schedule_jobs.rows if j["id"] == out["job_id"])
     assert job["change_set"]["task_updates"][0]["impact_days_total"] == 3
+
+
+def test_ingest_slip_skips_unlinked_project_holiday():
+    # Review of b166fc2: the slip stored from MS Project's computed finish is
+    # counted on the project's own holidays, so it matches the impact logged.
+    # Planned Mon Mar 9 -> computed Fri Mar 13 with project holiday Wed Mar 11:
+    # Mar 9, 10, 12 = 3 working days (4 on the federal calendar alone).
+    _reset()
+    _seed_task("A", "2026-03-02", "2026-03-09")
+    _STUB.calendars.rows.append({
+        "id": "cal-site", "tenant_id": T, "project_id": P, "name": "Site",
+        "holidays": ["2026-03-11"], "created_at": "2026-01-01T00:00:00"})
+    asyncio.run(mps._ingest_push_tasks(_STUB, T, P, [
+        {"text1": "A", "unique_id": 1, "start": "2026-03-02", "finish": "2026-03-13",
+         "critical": False, "total_slack_days": 0}]))
+    assert _STUB.tasks.rows[0]["slip_days"] == 3

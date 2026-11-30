@@ -398,8 +398,11 @@ async def delay_impact_preview(project_id: str, payload: ImpactPreviewIn, ctx: d
     """Which dates WOULD move if this delay were logged (nothing is saved)."""
     from services.task_status import compute_projected_finish_dates
     from services.working_days import working_days_between
+    from services.project_calendar import project_holidays
     db = get_db()
     await _project_or_404(db, ctx, project_id)
+    # Count moved days on the project's own holidays, like the cascade does.
+    hol = await project_holidays(db, ctx["tenant_id"], project_id)
     ids = list({i.task_id for i in payload.impacts})
     if await db.tasks.count_documents(tenant_filter(ctx["tenant_id"], {"project_id": project_id, "id": {"$in": ids}})) != len(ids):
         raise HTTPException(422, "Every activity must belong to this project")
@@ -430,7 +433,7 @@ async def delay_impact_preview(project_id: str, payload: ImpactPreviewIn, ctx: d
         if (cs, cf) == (ns, nf) or not cf:
             continue
         from datetime import date as _d
-        days = working_days_between(_d.fromisoformat(cf), new[1])
+        days = working_days_between(_d.fromisoformat(cf), new[1], hol)
         if days == 0 and cs == ns:
             continue
         meta = info.get(t["id"], {})

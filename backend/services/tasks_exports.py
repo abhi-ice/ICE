@@ -48,6 +48,16 @@ _export_cache: dict[str, tuple[float, bytes, str]] = {}
 _EXPORT_CACHE_MAX = 32
 
 
+def _stored_slip(t: dict, fallback: int) -> int:
+    """The slip the server stored with the projected dates (counted on the
+    project's own calendar, so a project holiday is not counted). The
+    federal-holiday recount is only used when an older row has none."""
+    v = t.get("slip_days")
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return fallback
+    return max(int(round(v)), 0)
+
+
 def _cache_get(key: str) -> Optional[tuple[bytes, str]]:
     v = _export_cache.get(key)
     if v and v[0] > _time.monotonic():
@@ -231,6 +241,7 @@ async def gather_tasks_for_export(
                 )
             except Exception:
                 slip_wd = _date_diff_days(plan_fin_iso, pf_iso)
+            slip_wd = _stored_slip(t, slip_wd)
         # CP marker -- "CP" structural, "CP*" effectively-critical, "" otherwise
         cp_marker = (
             "CP" if t.get("is_critical_path")
@@ -534,6 +545,7 @@ async def gather_lookahead_for_export(
                 )
             except Exception:
                 slip_wd = _date_diff_days(plan_fin, pf_iso)
+            slip_wd = _stored_slip(t, slip_wd)
 
         rows.append({
             "overdue":              overdue,

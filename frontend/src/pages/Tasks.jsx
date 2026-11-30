@@ -9,7 +9,7 @@ import { useProjects } from "../lib/projects";
 // renders dict-shape predecessors {code, type, lag_days} produced by
 // migration 018 (was: bare-string codes pre-018). Without this the
 // Predecessors column shows "[object Object]" via the bare .join.
-import { formatDateDisplay, slipDays, formatPredecessors, localISODate } from "../lib/dateUtil";
+import { formatDateDisplay, taskSlipDays, formatPredecessors, localISODate } from "../lib/dateUtil";
 import { predecessorsToText, parsePredecessorsText, canWriteSchedule, SCHEDULE_VIEW_ONLY_TEXT, recomputeSuccessText, recomputeErrorText, apiErrorText } from "../lib/scheduleEdit";
 import { useCurrentUser } from "../lib/drPermissions";
 // Bug #50 (2026-05-13): added FileText (submittal) icon for the
@@ -206,13 +206,13 @@ export default function Tasks() {
   // CPM Part F (2026-05-15) -- derive the display list. Memoized so
   // toggling sort / filter doesn't recompute on every keystroke.
   // Slip is computed from planned_finish vs projected_finish_date
-  // via the shared slipDays helper, which returns 0 (not NaN) on
+  // via the shared taskSlipDays helper (stored slip_days first), which returns 0 (not NaN) on
   // missing dates -- the "Show only impacted" filter correctly hides
   // tasks with no projection at all.
   const displayTasks = useMemo(() => {
     const enriched = tasks.map((t) => ({
       ...t,
-      _slip: slipDays(t.planned_finish, t.projected_finish_date),
+      _slip: taskSlipDays(t),
     }));
     const filtered = showOnlyImpacted
       ? enriched.filter((t) => t._slip > 0)
@@ -734,7 +734,7 @@ export default function Tasks() {
           </label>
           <span className="text-slate-400">
             ·{" "}
-            {tasks.filter((t) => slipDays(t.planned_finish, t.projected_finish_date) > 0).length}{" "}
+            {tasks.filter((t) => taskSlipDays(t) > 0).length}{" "}
             impacted of {tasks.length}
           </span>
         </div>
@@ -760,8 +760,8 @@ export default function Tasks() {
               {/* CPM Part F -- Impacted Start / Finish / Slip. The
                   Impacted dates come from compute_projected_finish_dates
                   (Bucket C1 Phase 4 + Part F extension); Slip is
-                  derived client-side via slipDays(planned_finish,
-                  projected_finish_date). All three are populated
+                  taken from the stored slip_days via taskSlipDays(t) (fallback: slipDays(planned_finish,
+                  projected_finish_date)). All three are populated
                   on first event (delay / RFI / SLA flip / mitigation
                   choose) that fires auto_recompute_after_event. */}
               <th title="Projected start date when an open delay or RFI pushes the task forward via CPM walk-forward.">Impacted Start</th>

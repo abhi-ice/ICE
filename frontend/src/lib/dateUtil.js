@@ -275,3 +275,18 @@ export function slipDays(plannedIso, projectedIso) {
   const diff = workingDaysBetween(plannedIso, projectedIso);
   return diff > 0 ? diff : 0;
 }
+
+// Slip for a task row. The server stores slip_days next to the
+// projected dates, counted on the project's own calendar (its holidays
+// and no-work days). The browser only knows the federal holidays, so a
+// project holiday inside the slip window would show one day too many.
+// Use the stored number when the row has a projected finish; recompute
+// only when an older row has no stored value.
+export function taskSlipDays(t) {
+  if (!t || !t.planned_finish || !t.projected_finish_date) return 0;
+  const stored = t.slip_days;
+  if (typeof stored === "number" && Number.isFinite(stored)) {
+    return stored > 0 ? Math.round(stored) : 0;
+  }
+  return slipDays(t.planned_finish, t.projected_finish_date);
+}

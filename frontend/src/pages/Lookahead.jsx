@@ -14,7 +14,7 @@ import { Link } from "react-router-dom";
 // Tasks.jsx + Lookahead.jsx + the Gantt projected-shift overlay
 // all share one calendar-day computation. Behavior preserved for
 // the Gantt path (slip > 0 only -- acceleration is not a "slip").
-import { formatDateDisplay, slipDays } from "../lib/dateUtil";
+import { formatDateDisplay, taskSlipDays } from "../lib/dateUtil";
 import { dayIndex as ganttDayIndex, shiftIsoDate, barGeometry } from "../lib/ganttMath";
 import { canWriteSchedule } from "../lib/scheduleEdit";
 import { useCurrentUser } from "../lib/drPermissions";
@@ -79,7 +79,7 @@ export default function Lookahead() {
   const displayRows = useMemo(() => {
     const enriched = rows.map((t) => ({
       ...t,
-      _slip: slipDays(t.planned_finish, t.projected_finish_date),
+      _slip: taskSlipDays(t),
     }));
     const filtered = showOnlyImpacted
       ? enriched.filter((t) => t._slip > 0)
@@ -345,7 +345,7 @@ export default function Lookahead() {
               </label>
               <span className="text-slate-400">
                 ·{" "}
-                {rows.filter((t) => slipDays(t.planned_finish, t.projected_finish_date) > 0).length}{" "}
+                {rows.filter((t) => taskSlipDays(t) > 0).length}{" "}
                 impacted of {rows.length}
               </span>
             </div>
@@ -361,7 +361,7 @@ export default function Lookahead() {
                   slip in the cell text) is replaced by three explicit
                   columns matching the Tasks page contract: Impacted
                   Start, Impacted Finish, Slip (d). Slip uses the
-                  shared slipDays() helper; Impacted dates use
+                  shared taskSlipDays() helper; Impacted dates use
                   formatDateDisplay() so Part G can flip the global
                   format in one place. */}
               <th title="Projected start date when an open delay or RFI pushes the task forward via CPM walk-forward.">Impacted Start</th>
@@ -544,7 +544,7 @@ function GanttView({ rows, days, onRefresh, canEdit = false }) {
             // Projected_finish overlay — extension after the planned bar
             // showing how far the open delays push the finish.
             const projShiftDays = t.projected_finish_date && t.planned_finish && t.projected_finish_date > t.planned_finish
-              ? slipDays(t.planned_finish, t.projected_finish_date) : 0;
+              ? taskSlipDays(t) : 0;
             // The slip overlay starts the day after the bar and is clipped to
             // the window like the bar.
             const projFrom = Math.max(fIdx + 1, 0);

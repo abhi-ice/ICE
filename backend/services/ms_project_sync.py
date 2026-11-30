@@ -871,6 +871,10 @@ async def _ingest_push_tasks(db, tenant_id, project_id, tasks, *, project_rowver
     comes straight from Project's `critical`; float from Project's total_slack.
     """
     changed = 0
+    # Slip is counted on the project's own holidays (federal when it has
+    # no calendar), matching the default engine and the on-screen Slip.
+    from services.project_calendar import project_holidays
+    hol = await project_holidays(db, tenant_id, project_id)
     for mt in tasks:
         code = (mt.get("text1") or "").strip()
         if not code:
@@ -895,7 +899,7 @@ async def _ingest_push_tasks(db, tenant_id, project_id, tasks, *, project_rowver
 
         slip_days = None
         if projected_finish and planned_finish and comp_finish:
-            slip_days = working_days_between(planned_finish, comp_finish)
+            slip_days = working_days_between(planned_finish, comp_finish, hol)
 
         slack = mt.get("total_slack_days")
         total_float = int(round(slack)) if isinstance(slack, (int, float)) else None
