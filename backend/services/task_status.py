@@ -742,8 +742,29 @@ async def compute_projected_finish_dates(
     # are FEDERAL-HOLIDAY-AWARE by default. The projected-date shifts
     # and slip computed below now skip federal holidays, so an
     # Impacted Start / Finish can no longer land on July 4 etc.
-    from services.working_days import add_working_days, working_days_between
-    from services.cpm import _derive_implied_start
+    from services.working_days import FEDERAL_HOLIDAYS
+    from services.working_days import add_working_days as _awd, working_days_between as _wdb
+    from services.cpm import _derive_implied_start as _cpm_implied_start
+    from services.project_calendar import project_holidays
+
+    # Project calendar (2026-11-30 re-check): the impact-day shifts skip the
+    # project's own holidays too, not only the federal ones. A project with
+    # no calendar gets exactly the federal set, so its math is unchanged.
+    proj_holidays = await project_holidays(db, tenant_id, project_id)
+
+    def add_working_days(d, n):
+        return _awd(d, n, holidays=proj_holidays)
+
+    def working_days_between(a, b):
+        return _wdb(a, b, holidays=proj_holidays)
+
+    if proj_holidays == FEDERAL_HOLIDAYS:
+        _derive_implied_start = _cpm_implied_start
+    else:
+        from services.enterprise_cpm import _implied_start
+
+        def _derive_implied_start(p_es, p_ef, rel_type, lag_days, dur_minus_one):
+            return _implied_start(p_es, p_ef, rel_type, lag_days, dur_minus_one, proj_holidays)
 
     def _parse(v):
         if not v:
@@ -1102,6 +1123,9 @@ async def compute_remaining_float_for_tasks(
          "remaining_float_days": 1, "is_currently_critical": 1,
          "planned_finish": 1, "projected_finish_date": 1},
     ).to_list(5000)
+    # Same calendar as the cascade that set projected_finish_date.
+    from services.project_calendar import project_holidays
+    proj_holidays = await project_holidays(db, tenant_id, project_id)
 
     scanned = 0
     changed = 0
@@ -1122,6 +1146,7 @@ async def compute_remaining_float_for_tasks(
                 cascade_slip = working_days_between(
                     date.fromisoformat(str(pf)[:10]),
                     date.fromisoformat(str(proj)[:10]),
+                    holidays=proj_holidays,
                 )
             except Exception:
                 cascade_slip = 0

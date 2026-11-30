@@ -26,7 +26,7 @@ from pydantic import Field
 from services.anthropic_compat import LlmChat, UserMessage
 from database import get_db, tenant_filter
 from models import gen_id, utc_now, StrictModel, ReadModel
-from auth import require_tenant, require_daily_report_writer
+from auth import require_tenant, require_daily_report_writer, can_manage_project_members
 from services.project_scope import require_project, require_project_if_given
 from services.edit_permissions import ensure_can_change_draft, ensure_can_change_linked_report
 from services.project_access import (
@@ -429,12 +429,26 @@ async def create_cal(payload: CalendarCreate, ctx: dict = Depends(require_tenant
     # A company-wide calendar has no project_id and stays allowed; a
     # project calendar must name a project in the caller's company.
     await require_project_if_given(ctx, payload.project_id)
+    if payload.project_id and not can_manage_project_members(ctx["user"].get("role")):
+        # A project calendar becomes the project's working-day calendar
+        # (holidays move delay and look-ahead dates), so it is a project
+        # setting: admin or project manager only, like editing the project.
+        raise HTTPException(
+            403, "Only an admin or project manager can set a project's calendar. Ask your project manager.")
     doc = payload.model_dump(mode="json")
     doc.update({
         "id": gen_id(), "tenant_id": ctx["tenant_id"],
         "created_at": utc_now().isoformat(),
     })
     await db.calendars.insert_one(doc.copy())
+    if payload.project_id:
+        # Creating a calendar for a project makes it that project's
+        # calendar (2026-11-30 re-check: it was never linked, so the
+        # project's holidays were ignored everywhere).
+        await db.projects.update_one(
+            tenant_filter(ctx["tenant_id"], {"id": payload.project_id}),
+            {"$set": {"calendar_id": doc["id"]}},
+        )
     return doc
 
 

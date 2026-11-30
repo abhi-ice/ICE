@@ -49,13 +49,15 @@ async def _build_rows(tenant_id: str, project_id: str,
     Before this, project holidays (Thanksgiving, the day after) and no-work
     reports still showed as working days. See services/project_calendar."""
     db = get_db()
-    from services.project_calendar import project_calendar_rules
+    from services.project_calendar import PROJECT_FIELDS, calendar_rules, find_project_calendar
     proj = await db.projects.find_one(
-        tenant_filter(tenant_id, {"id": project_id}), {"_id": 0, "calendar_id": 1},
+        tenant_filter(tenant_id, {"id": project_id}), PROJECT_FIELDS,
     )
-    workweek, holidays = await project_calendar_rules(db, tenant_id, proj)
-    has_own_calendar = bool(proj and proj.get("calendar_id") and await db.calendars.count_documents(
-        tenant_filter(tenant_id, {"id": proj["calendar_id"]}), limit=1))
+    # The linked calendar, else one created for this project (it used to
+    # be found only when linked, so a project's own holidays were ignored).
+    own_cal = await find_project_calendar(db, tenant_id, proj or {"id": project_id})
+    workweek, holidays = calendar_rules(own_cal)
+    has_own_calendar = own_cal is not None
 
     # Calendar rows
     cal_docs = await db.project_calendar_days.find(

@@ -732,7 +732,10 @@ async def update_delay(delay_id: str, payload: DelayUpdate, ctx: dict = Depends(
             res_d = _parse_d(res_date_raw)
             log_d = _parse_d(logged_raw)
             if res_d and log_d:
-                actual = max(0, working_days_between(log_d, res_d))
+                # Days off on the project's own calendar are not counted.
+                from services.project_calendar import project_holidays
+                hol = await project_holidays(db, ctx["tenant_id"], before.get("project_id"))
+                actual = max(0, working_days_between(log_d, res_d, holidays=hol))
                 updates["actual_impact_days"] = actual
         except Exception as exc:
             import logging
