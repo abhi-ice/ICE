@@ -134,7 +134,7 @@ async def gather_tasks_for_export(
     db = get_db()
     proj = await db.projects.find_one(
         tenant_filter(tenant_id, {"id": project_id}),
-        {"_id": 0, "id": 1, "name": 1, "contract_number": 1},
+        {"_id": 0, "id": 1, "name": 1, "contract_number": 1, "timezone": 1},
     )
     if not proj:
         return {
@@ -240,13 +240,7 @@ async def gather_tasks_for_export(
         # open_blocker_summary may be a list (one entry per blocker) or
         # a pre-joined string depending on schema age; handle both.
         blocker_count = int(t.get("open_blocker_count") or 0)
-        _summary_raw = t.get("open_blocker_summary")
-        if isinstance(_summary_raw, list):
-            blocker_summary = "; ".join(
-                str(s).strip() for s in _summary_raw if s
-            )
-        else:
-            blocker_summary = (str(_summary_raw) if _summary_raw else "").strip()
+        blocker_summary = blocker_summary_text(t.get("open_blocker_summary"))
         if blocker_count and blocker_summary:
             blockers_text = f"{blocker_count} ({blocker_summary})"
         elif blocker_count:
@@ -258,7 +252,7 @@ async def gather_tasks_for_export(
         if g:
             gap_text = (
                 f"{g.get('severity') or '?'} ({g.get('trade') or '?'} on "
-                f"{_iso_date(g.get('date')) or '?'}, gap "
+                f"{_display_date(g.get('date')) or '?'}, gap "
                 f"{g.get('gap') or '?'}"
                 f"{', on CP' if g.get('is_critical_path') else ''})"
             )
@@ -589,14 +583,86 @@ async def gather_lookahead_for_export(
 # XLSX renderers (openpyxl)
 # =====================================================================
 
+# 2026-11-30 staging regression: the Blockers cell printed the raw
+# summary entries (Python dict text with record ids). Each entry is now
+# written as a readable label, for example "RFI 0004: Slab depression".
+_BLOCKER_KIND_LABELS = {
+    "delay": "Delay",
+    "rfi": "RFI",
+    "submittal": "Submittal",
+    "work_item": "Field issue",
+}
+
+
+def blocker_summary_text(summary: Any) -> str:
+    """Readable text for a task's open_blocker_summary (a list of
+    {entity_type, label, ...} entries, or an older pre-joined string)."""
+    if not summary:
+        return ""
+    if not isinstance(summary, list):
+        return str(summary).strip()
+    parts: list[str] = []
+    for entry in summary:
+        if not entry:
+            continue
+        if isinstance(entry, dict):
+            label = str(entry.get("label") or "").strip()
+            kind = _BLOCKER_KIND_LABELS.get(
+                str(entry.get("entity_type") or ""),
+                str(entry.get("entity_type") or "Blocker").replace("_", " ").capitalize(),
+            )
+            # RFI and submittal labels already start with their number.
+            if entry.get("entity_type") in ("rfi", "submittal") and label:
+                parts.append(label)
+            elif label:
+                parts.append(f"{kind}: {label}")
+            else:
+                parts.append(kind)
+        else:
+            text = str(entry).strip()
+            if text:
+                parts.append(text)
+    return "; ".join(parts)
+
+
+def format_generated_at(value: Any, tz_name: Optional[str] = None) -> str:
+    """"Generated" stamp for export headers: MM/DD/YYYY h:mm AM/PM in the
+    project's time zone (default New York), instead of a raw UTC timestamp."""
+    if not value:
+        return ""
+    try:
+        from zoneinfo import ZoneInfo
+        from services.site_time import DEFAULT_SITE_TZ
+        dt = value if isinstance(value, datetime) else datetime.fromisoformat(str(value))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        try:
+            zone = ZoneInfo(tz_name or DEFAULT_SITE_TZ)
+        except Exception:
+            zone = ZoneInfo(DEFAULT_SITE_TZ)
+        local = dt.astimezone(zone)
+    except Exception:
+        from services.date_format import format_date_mmddyyyy
+        return format_date_mmddyyyy(value, default=str(value))
+    hour = local.hour % 12 or 12
+    return (f"{local.month:02d}/{local.day:02d}/{local.year} "
+            f"{hour}:{local.minute:02d} {'AM' if local.hour < 12 else 'PM'} {local.tzname() or ''}").strip()
+
+
+def _display_date(v: Any) -> str:
+    from services.date_format import format_date_mmddyyyy
+    return format_date_mmddyyyy(v, default="")
+
+
 def render_tasks_xlsx(payload: dict) -> bytes:
+    _proj = payload.get('project') or {}
     return _render_xlsx(
         rows=payload.get("rows") or [],
         columns=TASKS_COLUMNS,
         sheet_title="Tasks",
         header_subtitle=(
-            f"Project: {(payload.get('project') or {}).get('name') or '—'} | "
-            f"Generated: {payload.get('generated_at', '')} | "
+            f"Project: {_proj.get('name') or '—'} | "
+            f"Generated: {format_generated_at(payload.get('generated_at'), _proj.get('timezone'))} | "
             f"Tasks: {payload.get('count', 0)}"
         ),
     )
@@ -609,7 +675,9 @@ def render_lookahead_xlsx(payload: dict) -> bytes:
         sheet_title="Look-ahead",
         header_subtitle=(
             f"Project: {(payload.get('project') or {}).get('name') or '—'} | "
-            f"Look-ahead: {payload.get('window_start')} to {payload.get('window_end')} | "
+            f"Look-ahead: {_display_date(payload.get('window_start'))} to "
+            f"{_display_date(payload.get('window_end'))} | "
+            f"Generated: {format_generated_at(payload.get('generated_at'), (payload.get('project') or {}).get('timezone'))} | "
             f"Field activities: {payload.get('count', 0)} | "
             f"Paperwork: {payload.get('paperwork_count', 0)} | "
             f"At-risk: {payload.get('at_risk_count', 0)}"
@@ -673,6 +741,8 @@ def _render_xlsx(
             # render as TRUE / FALSE which is fine.
             if val is None:
                 val = ""
+            elif key in _XLSX_DATE_COLUMN_KEYS:
+                val = _display_date(val)
             cell = ws.cell(row=ri, column=ci)
             # Task names / codes are typed by users: never let them
             # become live formulas in the spreadsheet.
@@ -696,6 +766,8 @@ def _render_xlsx(
             flagged = at_risk_key and bool(row.get(at_risk_key))
             for ci, (key, _) in enumerate(columns, start=1):
                 val = row.get(key)
+                if val is not None and key in _XLSX_DATE_COLUMN_KEYS:
+                    val = _display_date(val)
                 cell = ws.cell(row=next_row, column=ci)
                 set_text_cell(cell, "" if val is None else val)
                 if flagged:
@@ -737,7 +809,7 @@ def render_tasks_pdf(payload: dict) -> bytes:
         "subtitle":    "Generated for operational planning",
         "project_name": proj.get("name") or "—",
         "contract":    proj.get("contract_number") or "—",
-        "generated_at": payload.get("generated_at", ""),
+        "generated_at": format_generated_at(payload.get("generated_at"), proj.get("timezone")),
         "count_label": f"Total tasks: {payload.get('count', 0)}",
         "extra_label": None,
     }
@@ -760,7 +832,7 @@ def render_lookahead_pdf(payload: dict) -> bytes:
         "subtitle":    "Generated for operational planning",
         "project_name": proj.get("name") or "—",
         "contract":    proj.get("contract_number") or "—",
-        "generated_at": payload.get("generated_at", ""),
+        "generated_at": format_generated_at(payload.get("generated_at"), proj.get("timezone")),
         "count_label": (f"Field activities in window: {payload.get('count', 0)} | "
                         f"Paperwork: {payload.get('paperwork_count', 0)}"),
         "extra_label": (
@@ -1106,8 +1178,8 @@ def _date_diff_days(a_iso: str, b_iso: str) -> int:
 
 # CPM Part G (2026-05-15) -- column keys whose cell values are pure
 # ISO YYYY-MM-DD dates. The PDF cell renderer converts these to
-# MM/DD/YYYY via services.date_format.format_date_mmddyyyy; CSV / XLSX
-# cells stay ISO (data-interchange semantic). Datetime columns like
+# MM/DD/YYYY via services.date_format.format_date_mmddyyyy; since
+# 2026-11-30 the XLSX cells do too (see _XLSX_DATE_COLUMN_KEYS). Datetime columns like
 # last_synced_at are intentionally NOT in this set -- they need full
 # date+time and the existing _iso_datetime() rendering handles them.
 _PDF_DATE_COLUMN_KEYS = frozenset({
@@ -1117,6 +1189,12 @@ _PDF_DATE_COLUMN_KEYS = frozenset({
     "impacted_start",
     "impacted_finish",
 })
+
+
+# 2026-11-30 staging regression: the Excel exports now show the same
+# MM/DD/YYYY dates as the screens and the PDF (they used to stay
+# YYYY-MM-DD). Same date columns as the PDF.
+_XLSX_DATE_COLUMN_KEYS = _PDF_DATE_COLUMN_KEYS
 
 
 def _format_cell_html(v: Any, key: str | None = None) -> str:

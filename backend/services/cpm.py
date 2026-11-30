@@ -177,6 +177,19 @@ def _derive_implied_start(
     return add_working_days(next_day, lag_days)
 
 
+def _milestone_fs_start(p_ef: date, lag_days: int) -> date:
+    """Finish-to-start into a zero-length milestone: the milestone falls on
+    the predecessor's finish day (plus any lag), not the day after."""
+    p_ef_anchored = p_ef if is_business_day(p_ef) else prev_business_day(p_ef)
+    return add_working_days(p_ef_anchored, lag_days)
+
+
+def _milestone_fs_late_finish(s_ls: date, lag_days: int) -> date:
+    """Backward-pass mirror of _milestone_fs_start."""
+    s_ls_anchored = s_ls if is_business_day(s_ls) else prev_business_day(s_ls)
+    return add_working_days(s_ls_anchored, -lag_days)
+
+
 def _derive_implied_late_finish(
     s_ls: date, s_lf: date, rel_type: str, lag_days: int,
     dur_minus_one: int,
@@ -223,6 +236,31 @@ def _derive_implied_late_finish(
     s_ls_anchored = s_ls if is_business_day(s_ls) else next_business_day(s_ls)
     prev_day = prev_business_day(s_ls_anchored)
     return add_working_days(prev_day, -lag_days)
+
+
+def _is_zero_length(t: dict) -> bool:
+    """True for a zero-length milestone: duration 0, or flagged as a
+    milestone with no real duration (0, 1 or missing) and starting and
+    finishing on the same day.
+
+    A finish milestone such as "Substantial completion" happens at the end
+    of the day its last predecessor finishes. Without this, the ordinary
+    finish-to-start rule ("start the next working day") pushed the
+    milestone, and so the project finish, one day late (2026-11-30
+    regression)."""
+    dur = t.get("duration_days")
+    try:
+        dur_f = float(dur) if dur is not None else None
+    except (TypeError, ValueError):
+        dur_f = None
+    if dur_f is not None and dur_f == 0:
+        return True
+    if not t.get("is_milestone"):
+        return False
+    if dur_f is not None and dur_f > 1:
+        return False
+    ps, pf = t.get("planned_start"), t.get("planned_finish")
+    return not ps or not pf or str(ps)[:10] == str(pf)[:10]
 
 
 async def compute_cpm(tenant_id: str, project_id: str) -> dict:
@@ -368,11 +406,20 @@ async def compute_cpm(tenant_id: str, project_id: str) -> dict:
         #       by an upstream reshape is NOT counted.
         pred_candidates_reconciled: list[date] = []
         pred_candidates_imported: list[date] = []
+        zero_length = _is_zero_length(t)
         for p in (t.get("predecessors") or []):
             pc = pred_code(p)
             if not pc or pc not in by_id:
                 continue
             rel_type, lag_days = pred_relationship(p)
+            if rel_type == "FS" and zero_length:
+                # A zero-length milestone lands ON its predecessor's
+                # finish day, not the next working day.
+                pred_candidates_reconciled.append(
+                    _milestone_fs_start(ef[pc], lag_days))
+                pred_candidates_imported.append(
+                    _milestone_fs_start(imported_ef[pc], lag_days))
+                continue
             pred_candidates_reconciled.append(
                 _derive_implied_start(
                     es[pc], ef[pc], rel_type, lag_days, dur_minus_one,
@@ -465,8 +512,18 @@ async def compute_cpm(tenant_id: str, project_id: str) -> dict:
                 queue.append(s)
 
     if len(topo) < len(tasks):
-        # Cycle detected — leave is_critical_path unchanged
-        return {"updated": 0, "critical_count": 0, "error": "cycle_detected"}
+        # Cycle detected — leave is_critical_path unchanged. Name one loop
+        # (predecessor first) so the screen can say which activities to fix.
+        from services.predecessor_check import find_cycle
+        stuck = {c for c in by_id if c not in set(topo)}
+        graph = {
+            c: [pc for pc in (pred_code(p) for p in (by_id[c].get("predecessors") or []))
+                if pc in stuck]
+            for c in stuck
+        }
+        loop = find_cycle(graph) or []
+        return {"updated": 0, "critical_count": 0, "error": "cycle_detected",
+                "cycle": list(reversed(loop))}
 
     if duration_mismatches:
         import logging
@@ -524,6 +581,12 @@ async def compute_cpm(tenant_id: str, project_id: str) -> dict:
             candidates: list[date] = []
             for s_code in set(succs):
                 for rel_type, lag_days in edges[(code, s_code)]:
+                    if rel_type == "FS" and _is_zero_length(by_id[s_code]):
+                        # Mirror of the forward pass: a zero-length
+                        # milestone may sit on this task's finish day.
+                        candidates.append(
+                            _milestone_fs_late_finish(ls[s_code], lag_days))
+                        continue
                     candidate = _derive_implied_late_finish(
                         ls[s_code], lf[s_code], rel_type, lag_days,
                         dur_minus_one,

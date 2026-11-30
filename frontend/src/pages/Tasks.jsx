@@ -10,6 +10,8 @@ import { useProjects } from "../lib/projects";
 // migration 018 (was: bare-string codes pre-018). Without this the
 // Predecessors column shows "[object Object]" via the bare .join.
 import { formatDateDisplay, slipDays, formatPredecessors, localISODate } from "../lib/dateUtil";
+import { predecessorsToText, parsePredecessorsText, canWriteSchedule, SCHEDULE_VIEW_ONLY_TEXT, recomputeSuccessText, recomputeErrorText, apiErrorText } from "../lib/scheduleEdit";
+import { useCurrentUser } from "../lib/drPermissions";
 // Bug #50 (2026-05-13): added FileText (submittal) icon for the
 // extended blocker tooltip. Bug #53 (2026-05-13): dropped ClipboardCheck
 // (qc_issue) and ShieldAlert (safety_event) imports since those types
@@ -186,6 +188,10 @@ export default function Tasks() {
   // Bucket H Phase 4 -- per-task resource-leveling gap indicator.
   const gapByTaskId = useTaskGapIndicator(activeId);
   const project = projects.find((p) => p.id === activeId);
+  // 2026-11-30: only the schedule write roles see the edit controls (the
+  // server refuses everyone else anyway).
+  const currentUser = useCurrentUser();
+  const canEdit = canWriteSchedule(currentUser?.role);
   // Ref for the wide tasks table scroll container — wired to a sticky
   // top horizontal scrollbar so users can drag the table sideways
   // without scrolling to the bottom of the viewport first.
@@ -294,7 +300,13 @@ export default function Tasks() {
   };
 
   const recompute = async () => {
-    const { data } = await api.post(`/projects/${activeId}/critical-path/recompute`);
+    let data;
+    try {
+      ({ data } = await api.post(`/projects/${activeId}/critical-path/recompute`));
+    } catch (e) {
+      toast.error(apiErrorText(e, "Could not recompute the critical path."));
+      return;
+    }
     // CPM Mode 2: a Mode-2 project returns {status:"queued"} — MS Project's
     // engine recomputes via the worker; poll to completion. Mode-1 keeps the
     // synchronous {critical_count, project_finish} path below, unchanged.
@@ -304,19 +316,15 @@ export default function Tasks() {
       await pollRecompute(data.job_id);
       return;
     }
-    // services/cpm.py:56 returns {error: "cycle_detected"} on cycle without
-    // a project_finish; guard so the toast doesn't render "Finish: undefined".
-    if (data?.error === "cycle_detected") {
-      toast.error("Schedule has a cycle in predecessor topology — cannot compute CPM. Fix the cycle and retry.");
-      load();
-      return;
-    }
+    // services/cpm.py returns {error: "cycle_detected", cycle: [...]} on a
+    // loop without a project_finish; guard so the toast doesn't render
+    // "Finish: undefined", and name the activities in the loop.
     if (data?.error) {
-      toast.error(`CPM recompute failed: ${data.error}`);
+      toast.error(recomputeErrorText(data));
       load();
       return;
     }
-    toast.success(`CPM updated. ${data.critical_count} on critical path. Finish: ${data.project_finish}`);
+    toast.success(recomputeSuccessText(data));
     load();
   };
 
@@ -397,7 +405,9 @@ export default function Tasks() {
       planned_start: t.planned_start || "",
       planned_finish: t.planned_finish || "",
       duration_days: t.duration_days ?? "",
-      predecessors: (t.predecessors || []).join(", "),
+      // Same text as the list column, so start-to-start links and lag
+      // days show (and survive a save) instead of "[object Object]".
+      predecessors: predecessorsToText(t.predecessors),
       is_milestone: !!t.is_milestone,
       crew_id: t.crew_id || "",
       location_id: t.location_id || "",
@@ -414,7 +424,7 @@ export default function Tasks() {
       planned_start: form.planned_start || null,
       planned_finish: form.planned_finish || null,
       duration_days: form.duration_days === "" ? null : Number(form.duration_days),
-      predecessors: form.predecessors ? form.predecessors.split(",").map((s) => s.trim()).filter(Boolean) : [],
+      predecessors: parsePredecessorsText(form.predecessors),
       is_milestone: !!form.is_milestone,
       crew_id: form.crew_id || null,
       location_id: form.location_id || null,
@@ -424,8 +434,13 @@ export default function Tasks() {
       if (editing) {
         // task update can't change activity_code; predecessors are now patchable
         const { activity_code, ...patchable } = payload;
+        // Never rewrite the links when the box was not touched: an
+        // unchanged save keeps them exactly as stored.
+        if (form.predecessors === predecessorsToText(editing.predecessors)) {
+          delete patchable.predecessors;
+        }
         await api.patch(`/tasks/${editing.id}`, patchable);
-        toast.success("Activity updated — CPM recomputing in background.");
+        toast.success("Activity updated — the critical path is being recomputed.");
       } else {
         await api.post("/tasks", { project_id: activeId, ...payload });
         toast.success("Activity created");
@@ -433,7 +448,7 @@ export default function Tasks() {
       setOpen(false);
       load();
     } catch (e) {
-      toast.error(JSON.stringify(e.response?.data?.detail || e.message));
+      toast.error(apiErrorText(e, "Could not save the activity."));
     }
   };
 
@@ -446,7 +461,12 @@ export default function Tasks() {
       icon: "trash",
     });
     if (!ok) return;
-    await api.delete(`/tasks/${t.id}`);
+    try {
+      await api.delete(`/tasks/${t.id}`);
+    } catch (e) {
+      toast.error(apiErrorText(e, "Could not delete the activity."));
+      return;
+    }
     toast.success("Deleted");
     load();
   };
@@ -589,6 +609,9 @@ export default function Tasks() {
             </PageHelp>
           </h1>
           <p className="text-sm text-slate-500">{project?.name}</p>
+          {!canEdit && currentUser && (
+            <p data-testid="tasks-view-only" className="text-xs text-slate-500 mt-0.5">{SCHEDULE_VIEW_ONLY_TEXT}</p>
+          )}
         </div>
         <div className="flex gap-2 max-md:flex-wrap">
           {/* Bug #42 (2026-05-12) -- Tasks export dropdown. Same audit-
@@ -603,15 +626,19 @@ export default function Tasks() {
             disabled={!activeId}
           />
           {/* pt.40: page-header tier = sbtn-md (32px), no Plus icon. */}
-          <button data-testid="cpm-recompute" onClick={recompute} className="sbtn sbtn-md sbtn-secondary">
-            Recompute CPM
-          </button>
+          {canEdit && (
+            <button data-testid="cpm-recompute" onClick={recompute} className="sbtn sbtn-md sbtn-secondary">
+              Recompute critical path
+            </button>
+          )}
           <Dialog open={open} onOpenChange={setOpen}>
-            <DialogTrigger asChild>
-              <button data-testid="new-activity" onClick={openNew} className="sbtn sbtn-md sbtn-primary">
-                New activity
-              </button>
-            </DialogTrigger>
+            {canEdit && (
+              <DialogTrigger asChild>
+                <button data-testid="new-activity" onClick={openNew} className="sbtn sbtn-md sbtn-primary">
+                  New activity
+                </button>
+              </DialogTrigger>
+            )}
             <DialogContent className="max-w-xl">
               <DialogHeader><DialogTitle>{editing ? `Edit ${editing.activity_code}` : "New activity"}</DialogTitle></DialogHeader>
               {/* max-md:grid-cols-2 -- pair the short fields (code/WBS/dates/
@@ -661,9 +688,9 @@ export default function Tasks() {
                   </select>
                 </div>
                 <div className="col-span-2">
-                  <label className="field-label">Predecessors (comma-separated activity_codes)</label>
-                  <input data-testid="task-predecessors" value={form.predecessors} onChange={(e) => setForm({ ...form, predecessors: e.target.value })} placeholder="e.g. 1.2, 1.5" className="w-full h-9 px-3 rounded border border-slate-200 font-mono text-sm" />
-                  <div className="text-xs text-slate-400 mt-1">Comma-separated activity codes from this project. CPM is recomputed automatically.</div>
+                  <label className="field-label">Predecessors (activity codes, separated by commas)</label>
+                  <input data-testid="task-predecessors" value={form.predecessors} onChange={(e) => setForm({ ...form, predecessors: e.target.value })} placeholder="e.g. 1.2, 1.5, A100SS+2d" className="w-full h-9 px-3 rounded border border-slate-200 font-mono text-sm" />
+                  <div className="text-xs text-slate-400 mt-1">Activity codes from this project. A plain code means finish-to-start. Add SS (start-to-start), FF (finish-to-finish) or SF (start-to-finish) and a lag in working days, for example A100SS+2d or B200FS-1d. The critical path is recomputed automatically.</div>
                 </div>
                 <label className="col-span-2 flex items-center gap-2 text-sm">
                   <input type="checkbox" checked={!!form.is_milestone} onChange={(e) => setForm({ ...form, is_milestone: e.target.checked })} />
@@ -925,12 +952,14 @@ export default function Tasks() {
                 </td>
                 <td><TaskGapIcon gap={gapByTaskId[t.id]} /></td>
                 <td className="text-right">
+                  {canEdit && (<>
                   <button data-testid={`edit-task-${t.activity_code}`} onClick={() => openEdit(t)} title="Edit" className="h-7 w-7 max-md:min-h-[44px] max-md:min-w-[44px] grid place-items-center rounded hover:bg-slate-100">
                     <Pencil className="h-3.5 w-3.5" />
                   </button>
                   <button data-testid={`delete-task-${t.activity_code}`} onClick={() => remove(t)} title="Delete" className="h-7 w-7 max-md:min-h-[44px] max-md:min-w-[44px] grid place-items-center rounded hover:bg-red-50 text-red-600">
                     <Trash2 className="h-3.5 w-3.5" />
                   </button>
+                  </>)}
                 </td>
               </tr>
               );

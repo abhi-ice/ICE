@@ -2,6 +2,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Search } from "lucide-react";
 import api from "../lib/api";
+import { setActiveProjectId } from "../lib/projects";
 import { useNavigate } from "react-router-dom";
 
 export default function GlobalSearch() {
@@ -33,6 +34,8 @@ export default function GlobalSearch() {
 
   const go = (r) => {
     setOpen(false); setQ("");
+    // A result from another project opens that project (2026-11-30).
+    if (r.project_id) setActiveProjectId(r.project_id);
     nav(r.route);
   };
 
