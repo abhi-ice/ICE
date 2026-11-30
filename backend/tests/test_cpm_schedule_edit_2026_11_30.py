@@ -71,6 +71,15 @@ def test_loop_refused_with_names():
     assert predecessor_problem("Z902", [{"code": "Z901"}], [], others) is None
 
 
+def test_new_loop_found_even_when_an_older_loop_exists():
+    # An older imported loop (A001 <-> A002) elsewhere in the project must
+    # neither block this edit nor hide the new loop it creates.
+    others = [_t("A001", "A002"), _t("A002", "A001"), _t("Z901", "Z900")]
+    assert predecessor_problem("Z902", [{"code": "Z901"}], [], others) is None
+    msg = predecessor_problem("Z900", [{"code": "Z901"}], [], others)
+    assert msg and "Z900 → Z901 → Z900" in msg
+
+
 # ------------------------------------------------------------ exports
 
 def test_blocker_summary_text_is_readable():

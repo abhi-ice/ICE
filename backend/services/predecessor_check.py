@@ -52,6 +52,33 @@ def find_cycle(graph: dict) -> Optional[list]:
     return None
 
 
+def find_cycle_through(graph: dict, start: str) -> Optional[list]:
+    """Return one loop that passes through `start`, as a list of codes
+    that starts and ends with `start` (each code followed by one of its
+    predecessors), or None. Unlike find_cycle this ignores any other
+    loop already in the project, so an older unrelated loop cannot hide
+    the one a save is about to create."""
+    if start not in graph:
+        return None
+    parent: dict = {}
+    stack = [start]
+    seen = {start}
+    while stack:
+        code = stack.pop()
+        for nxt in graph.get(code) or []:
+            if nxt == start:
+                chain = [code]
+                while chain[-1] != start:
+                    chain.append(parent[chain[-1]])
+                chain.reverse()
+                return chain + [start]
+            if nxt in graph and nxt not in seen:
+                seen.add(nxt)
+                parent[nxt] = code
+                stack.append(nxt)
+    return None
+
+
 def describe_cycle(cycle: Iterable[str]) -> str:
     """Join activity codes with arrows, for example "A100 → B200 → A100"."""
     return " → ".join(cycle)
@@ -94,8 +121,8 @@ def predecessor_problem(
             continue
         graph[code] = [c for c in (pred_code(p) for p in (t.get("predecessors") or [])) if c]
     graph[own_code] = codes
-    cycle = find_cycle(graph)
-    if cycle and own_code in cycle:
+    cycle = find_cycle_through(graph, own_code)
+    if cycle:
         # Show the chain in the order the work happens: predecessor first.
         chain = describe_cycle(list(reversed(cycle)))
         return (f"These links would make a loop, so the schedule could never be worked out: "
