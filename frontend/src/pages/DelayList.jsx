@@ -68,7 +68,7 @@ export default function DelayList() {
     try {
       const { url, locked, dr } = await navigateToTodaysDrForCreate(activeId, "delay");
       if (locked) {
-        toast.info("Today's daily report is already submitted. Add the delay from the Supplements panel on that report.");
+        toast.info("Today's daily report is already submitted. Opening it: add the delay there and give a reason for the late change.");
         navigate(`/daily-reports?openId=${dr.id}`);
       } else {
         navigate(url);

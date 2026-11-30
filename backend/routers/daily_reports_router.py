@@ -2228,7 +2228,11 @@ async def patch_daily_report(daily_report_id: str, payload: DailyReportUpdate, c
         problem = weather_values_problem(merged)
         if problem:
             raise HTTPException(422, problem)
-        updates["weather_source"] = "manual"
+        # Only a real change counts as typed by hand: a screen that saves
+        # the weather card unchanged (leaving a field, say) must not turn
+        # automatic weather into "Entered by hand".
+        if any(merged[k] != before.get(k) for k in _CLEARABLE_WEATHER_FIELDS):
+            updates["weather_source"] = "manual"
     if not updates:
         return DailyReport(**before)
     # Who last edited it (the access report counts editors as well as

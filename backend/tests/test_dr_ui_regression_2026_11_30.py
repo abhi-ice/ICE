@@ -152,6 +152,10 @@ def test_weather_by_hand_marked_manual(client, db):
     dr["weather_source"] = "auto"
     r = _patch_dr1(client, {"notes": "hello"})
     assert r.status_code == 200 and r.json()["weather_source"] == "auto"
+    # Saving the weather card unchanged (leaving a field) keeps it automatic.
+    dr.update({"weather_conditions": "Rain", "weather_temp_high_f": 61, "weather_source": "auto"})
+    r = _patch_dr1(client, {"weather_conditions": "Rain", "weather_temp_high_f": 61.0})
+    assert r.status_code == 200 and r.json()["weather_source"] == "auto"
 
 
 # ------------------------------------------------------------ names in the bundle

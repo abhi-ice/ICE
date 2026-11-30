@@ -272,6 +272,10 @@ const KIND_TO_CREATE_EVENT = {
   rfis: "rfi", "qc-issues": "qc", "safety-events": "safety",
   deliveries: "delivery",
 };
+// The same events in plain words, for messages.
+const CREATE_EVENT_WORDS = {
+  rfi: "request for information", qc: "quality issue", safety: "safety event", delivery: "delivery",
+};
 
 // Bug #55 (2026-05-14) -- federal-defensibility fix.
 //
@@ -346,7 +350,7 @@ export default function ProjectScopedList({ kind }) {
     try {
       const { url, locked, dr } = await navigateToTodaysDrForCreate(activeId, createEvent);
       if (locked) {
-        toast.info(`Today's daily report (${formatDateDisplay(dr.report_date)}) is already submitted. Add the ${createEvent} from the Supplements panel on that report.`);
+        toast.info(`Today's daily report (${formatDateDisplay(dr.report_date)}) is already submitted. Opening it: add the ${CREATE_EVENT_WORDS[createEvent] || "entry"} there and give a reason for the late change.`);
         navigate(`/daily-reports?openId=${dr.id}`);
       } else {
         navigate(url);
@@ -527,7 +531,7 @@ function AiFlaggedSafetyPhotosBanner({ projectId }) {
       const dr = await resolveTodaysDr(projectId);
       if (dr.status === "submitted" || dr.status === "approved") {
         toast.info(
-          `Today's daily report (${formatDateDisplay(dr.report_date)}) is already submitted. File the safety event from the Supplements panel on that report.`,
+          `Today's daily report (${formatDateDisplay(dr.report_date)}) is already submitted. Open it to add the safety event there, with a reason for the late change.`,
         );
         return;
       }
