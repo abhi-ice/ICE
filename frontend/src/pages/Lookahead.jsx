@@ -15,6 +15,8 @@ import { Link } from "react-router-dom";
 // all share one calendar-day computation. Behavior preserved for
 // the Gantt path (slip > 0 only -- acceleration is not a "slip").
 import { formatDateDisplay, slipDays, localISODate } from "../lib/dateUtil";
+import { canWriteSchedule } from "../lib/scheduleEdit";
+import { useCurrentUser } from "../lib/drPermissions";
 
 const DAY_PX = 32; // pixels per day in Gantt
 const ROW_H = 32;
@@ -38,6 +40,8 @@ const isPaperwork = (t) => PAPERWORK_CATEGORIES.has(t.work_category);
 
 export default function Lookahead() {
   const { activeId, projects } = useProjects();
+  // 2026-11-30: only the schedule write roles can drag bars to reschedule.
+  const canEditSchedule = canWriteSchedule(useCurrentUser()?.role);
   const [days, setDays] = useState(14);
   const [rows, setRows] = useState([]);
   const [view, setView] = useState("list");
@@ -409,7 +413,7 @@ export default function Lookahead() {
       )}
 
       {view === "gantt" && (
-        <GanttView rows={rows.filter((t) => !isPaperwork(t))} days={days} onRefresh={refresh} />
+        <GanttView rows={rows.filter((t) => !isPaperwork(t))} days={days} onRefresh={refresh} canEdit={canEditSchedule} />
       )}
     </div>
   );
@@ -422,7 +426,7 @@ export default function Lookahead() {
 // `if (projShiftDays > 0)` guard keeps the same intent without
 // special-casing "?".
 
-function GanttView({ rows, days, onRefresh }) {
+function GanttView({ rows, days, onRefresh, canEdit = false }) {
   const today = new Date(); today.setHours(0, 0, 0, 0);
   const totalDays = days + 7;
   const start = new Date(today); start.setDate(start.getDate() - 3);
@@ -456,6 +460,8 @@ function GanttView({ rows, days, onRefresh }) {
     // planned dates, so a drag offset would move the planned dates
     // relative to a spot the user never saw. They cannot be dragged.
     if (t.overdue) return;
+    // Read-only roles cannot reschedule (the server refuses them too).
+    if (!canEdit) return;
     dragRef.current = {
       taskId: t.id,
       activityCode: t.activity_code,
@@ -549,7 +555,7 @@ function GanttView({ rows, days, onRefresh }) {
                   data-testid={`gantt-bar-${t.activity_code}`}
                   onMouseDown={(e) => onMouseDown(e, t)}
                   style={{ position: "absolute", left, top: 4, width, height: ROW_H - 8 }}
-                  className={`rounded text-white text-xs flex items-center px-2 ${t.overdue ? "cursor-default" : "cursor-grab"} select-none transition-transform ${barClass}`}
+                  className={`rounded text-white text-xs flex items-center px-2 ${t.overdue || !canEdit ? "cursor-default" : "cursor-grab"} select-none transition-transform ${barClass}`}
                   title={t.overdue ? "Overdue: planned finish has passed but the activity is not complete. Change its dates on the Tasks page."
                     : cs === "blocked" ? "Blocked — open delay/RFI/work-item linked"
                     : cs === "behind" ? "Behind planned %"

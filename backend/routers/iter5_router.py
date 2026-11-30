@@ -745,19 +745,62 @@ async def global_search(q: str, limit: int = 10, ctx: dict = Depends(require_ten
     projects = await db.projects.find({**projf, "name": rgx}, {"_id": 0, "id": 1, "name": 1}).limit(limit).to_list(limit)
     out.extend([{"type": "project", "id": p["id"], "label": p["name"], "route": "/projects"} for p in projects])
 
-    tasks = await db.tasks.find({**pf, "$or": [{"description": rgx}, {"activity_code": rgx}]}, {"_id": 0, "id": 1, "activity_code": 1, "description": 1}).limit(limit).to_list(limit)
-    out.extend([{"type": "task", "id": t["id"], "label": f"[{t['activity_code']}] {t['description']}", "route": "/tasks"} for t in tasks])
-
-    rfis = await db.rfis.find({**pf, "$or": [{"subject": rgx}, {"rfi_number": rgx}]}, {"_id": 0, "id": 1, "rfi_number": 1, "subject": 1}).limit(limit).to_list(limit)
-    out.extend([{"type": "rfi", "id": r["id"], "label": f"{r['rfi_number']} {r['subject']}", "route": "/rfis"} for r in rfis])
-
-    wis = await db.work_items.find({**pf, "$or": [{"title": rgx}, {"description": rgx}]}, {"_id": 0, "id": 1, "title": 1}).limit(limit).to_list(limit)
-    out.extend([{"type": "work_item", "id": w["id"], "label": w["title"], "route": "/work-items"} for w in wis])
+    # 2026-11-30 staging regression: an activity code that exists on several
+    # projects showed the same line once per project with nothing to tell
+    # them apart, and deleted records were included. Project records now
+    # carry the project's name (in the label, and as project_id/project_name
+    # so the screen can switch to that project), deleted rows are left out,
+    # and lines that would read exactly the same are shown once.
+    live = {"status": {"$ne": "deleted"}}
+    tasks = await db.tasks.find({**pf, **live, "$or": [{"description": rgx}, {"activity_code": rgx}]}, {"_id": 0, "id": 1, "activity_code": 1, "description": 1, "project_id": 1}).limit(limit * 3).to_list(limit * 3)
+    rfis = await db.rfis.find({**pf, **live, "$or": [{"subject": rgx}, {"rfi_number": rgx}]}, {"_id": 0, "id": 1, "rfi_number": 1, "subject": 1, "project_id": 1}).limit(limit).to_list(limit)
+    wis = await db.work_items.find({**pf, **live, "$or": [{"title": rgx}, {"description": rgx}]}, {"_id": 0, "id": 1, "title": 1, "project_id": 1}).limit(limit).to_list(limit)
+    pids = sorted({d.get("project_id") for d in (*tasks, *rfis, *wis) if d.get("project_id")})
+    pnames: dict = {}
+    if pids:
+        for p in await db.projects.find({**f, "id": {"$in": pids}}, {"_id": 0, "id": 1, "name": 1}).to_list(len(pids)):
+            pnames[p["id"]] = p.get("name") or ""
+    _search_add_records(out, tasks, rfis, wis, pnames, limit)
 
     specs = await db.spec_sections.find({**specf, "$or": [{"section_title": rgx}, {"text_content": rgx}]}, {"_id": 0, "id": 1, "section_code": 1, "section_title": 1}).limit(limit).to_list(limit)
     out.extend([{"type": "spec_section", "id": s["id"], "label": f"{s['section_code']} {s['section_title']}", "route": "/specs"} for s in specs])
 
     return {"results": out[: limit * 4]}
+
+
+def _search_add_records(out: list, tasks: list, rfis: list, wis: list,
+                        pnames: dict, limit: int) -> None:
+    """Append task, RFI and field-issue search results to `out`: each
+    label ends with its project's name, and a line that would read exactly
+    like one already listed is skipped. At most `limit` activities."""
+    seen = {(o["type"], o["label"]) for o in out}
+
+    def add(item: dict, doc: dict) -> bool:
+        pid = doc.get("project_id")
+        if pid:
+            item["project_id"] = pid
+            name = pnames.get(pid)
+            if name:
+                item["project_name"] = name
+                item["label"] = f"{item['label']} · {name}"
+        key = (item["type"], item["label"])
+        if key in seen:
+            return False
+        seen.add(key)
+        out.append(item)
+        return True
+
+    n = 0
+    for t in tasks:
+        if n >= limit:
+            break
+        label = f"[{t.get('activity_code') or ''}] {t.get('description') or ''}".strip()
+        n += add({"type": "task", "id": t["id"], "label": label, "route": "/tasks"}, t)
+    for r in rfis:
+        label = f"{r.get('rfi_number') or ''} {r.get('subject') or ''}".strip()
+        add({"type": "rfi", "id": r["id"], "label": label, "route": "/rfis"}, r)
+    for w in wis:
+        add({"type": "work_item", "id": w["id"], "label": w.get("title") or "", "route": "/work-items"}, w)
 
 
 async def _spec_section_scope(ctx: dict, query: dict) -> dict:

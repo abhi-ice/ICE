@@ -5143,3 +5143,38 @@ def _run_all():
 
 if __name__ == "__main__":
     _run_all()
+
+
+
+# -----------------------------------------------------------------------------
+# 2026-11-30 staging regression -- a zero-length finish milestone lands on
+# its predecessor's finish day, so the project finish is not one day late.
+# -----------------------------------------------------------------------------
+async def _test_zero_length_milestone_finish():
+    _reset()
+    _add_task("A", duration=5, planned_start=D(5, 4))                 # 5/4..5/8
+    _add_task("M", duration=0, planned_start=D(5, 8), planned_finish=D(5, 8),
+              predecessors=[_pred("A")], is_milestone=True)
+    _add_task("B", duration=2, planned_start=D(5, 11),
+              predecessors=[_pred("M")])                              # 5/11..5/12
+    result = await compute_cpm(TENANT, PROJECT)
+    assert result.get("project_finish") == "2026-05-12", result
+    assert result.get("schedule_reshape_count") == 0, result
+    for code in ("A", "M", "B"):
+        t = await _get_task(f"task-{code}")
+        assert t["total_float_days"] == 0, (code, t["total_float_days"])
+        assert t["is_critical_path"] is True
+
+    # Milestone at the very end: the finish is the milestone's own day.
+    _reset()
+    _add_task("A", duration=5, planned_start=D(5, 4))
+    _add_task("M", duration=0, planned_start=D(5, 8), planned_finish=D(5, 8),
+              predecessors=[_pred("A")], is_milestone=True)
+    result = await compute_cpm(TENANT, PROJECT)
+    assert result.get("project_finish") == "2026-05-08", result
+    a = await _get_task("task-A")
+    assert a["total_float_days"] == 0
+
+
+def test_zero_length_milestone_finish():
+    asyncio.run(_test_zero_length_milestone_finish())

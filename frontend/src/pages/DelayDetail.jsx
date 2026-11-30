@@ -22,6 +22,7 @@ import JigsawField from "../components/forms/JigsawField";
 import { getUser } from "../lib/auth";
 // CPM Part G (2026-05-15) -- delay dates rendered MM/DD/YYYY via chokepoint.
 import { formatDateDisplay } from "../lib/dateUtil";
+import { nowFloatText } from "../lib/scheduleEdit";
 
 export default function DelayDetail() {
   const { id } = useParams();
@@ -135,9 +136,15 @@ export default function DelayDetail() {
                 </div>
                 <div>
                   <div className="text-slate-400 text-xs">Now</div>
-                  <div>pct {t.pct_complete ?? 0}% · float {t.total_float_days ?? "—"}d{t.is_critical_path ? " · CP" : ""}</div>
+                  {/* 2026-11-30: show the same remaining float as the
+                      Tasks and look-ahead pages; fall back to the original
+                      float, labelled as such, until it has been worked out. */}
+                  <div data-testid={`delay-linked-task-now-${t.id}`}>
+                    {t.pct_complete ?? 0}% complete · {nowFloatText(t)}
+                    {(t.is_currently_critical ?? t.is_critical_path) ? " · critical path" : ""}
+                  </div>
                   {t.projected_finish_date && t.projected_finish_date > (t.planned_finish || "") && (
-                    <div className="text-amber-700 mt-0.5">proj. finish {t.projected_finish_date}</div>
+                    <div className="text-amber-700 mt-0.5">projected finish {formatDateDisplay(t.projected_finish_date)}</div>
                   )}
                 </div>
                 <div>

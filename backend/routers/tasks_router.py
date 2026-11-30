@@ -18,6 +18,31 @@ from services.project_scope import require_project
 router = APIRouter(tags=["tasks"])
 
 
+# Plain refusal for anyone outside the schedule write roles
+# (auth.role_can_write_schedule: admin, project manager, the older "pe"
+# role and scheduling engineer). 2026-11-30: replaces the raw role-code text.
+SCHEDULE_WRITE_REFUSED = (
+    "Only an admin, project manager or scheduling engineer can change the schedule."
+)
+
+
+async def _check_predecessors(db, tenant_id: str, project_id: str, own_code: str,
+                              new_preds: list, old_preds: list, own_id: str = None) -> None:
+    """Refuse (422) a self-link, a loop or a newly added unknown activity
+    code, with a message that names the activities (2026-11-30)."""
+    from services.predecessor_check import predecessor_problem
+    q = {"project_id": project_id, "status": {"$ne": "deleted"}}
+    if own_id:
+        q["id"] = {"$ne": own_id}
+    others = await db.tasks.find(
+        tenant_filter(tenant_id, q),
+        {"_id": 0, "activity_code": 1, "predecessors": 1},
+    ).to_list(20000)
+    problem = predecessor_problem(own_code, new_preds, old_preds, others)
+    if problem:
+        raise HTTPException(422, problem)
+
+
 class BulkDeletePayload(StrictModel):
     task_ids: list[str]
 
@@ -87,10 +112,7 @@ async def create_task(payload: TaskCreate, bg: BackgroundTasks = None,
     # foreman are read-only on tasks per spec.
     from auth import role_can_write_schedule
     if not role_can_write_schedule((ctx["user"].get("role") or "").lower()):
-        raise HTTPException(
-            403,
-            "Only scheduling_engineer / pm / pe / admin can create tasks",
-        )
+        raise HTTPException(403, SCHEDULE_WRITE_REFUSED)
     db = get_db()
     # Per-project access (2026-11-16): the project comes in the body, so the
     # route-level check cannot see it. require_project answers 404 for a
@@ -98,6 +120,9 @@ async def create_task(payload: TaskCreate, bg: BackgroundTasks = None,
     # assigned to this project" for a project the caller is not assigned to.
     await require_project(ctx, payload.project_id)
     doc = payload.model_dump(mode="json")
+    if doc.get("predecessors"):
+        await _check_predecessors(db, ctx["tenant_id"], payload.project_id,
+                                  doc.get("activity_code") or "", doc["predecessors"], [])
     now_iso = utc_now().isoformat()
     doc.update({
         "id": gen_id(),
@@ -226,7 +251,7 @@ async def _resolve_open_paperwork_blockers(db, tenant_id: str, task_id: str, act
 async def set_paperwork_blocker(task_id: str, payload: PaperworkBlockerPayload, ctx: dict = Depends(require_tenant)):
     from auth import role_can_write_schedule
     if not role_can_write_schedule((ctx["user"].get("role") or "").lower()):
-        raise HTTPException(403, "Only scheduling_engineer / pm / pe / admin can edit tasks")
+        raise HTTPException(403, SCHEDULE_WRITE_REFUSED)
     db = get_db()
     task = await db.tasks.find_one(tenant_filter(ctx["tenant_id"], {"id": task_id}), {"_id": 0})
     if not task:
@@ -276,7 +301,7 @@ async def set_paperwork_blocker(task_id: str, payload: PaperworkBlockerPayload, 
 async def clear_paperwork_blocker(task_id: str, payload: ClearPaperworkBlockerPayload, ctx: dict = Depends(require_tenant)):
     from auth import role_can_write_schedule
     if not role_can_write_schedule((ctx["user"].get("role") or "").lower()):
-        raise HTTPException(403, "Only scheduling_engineer / pm / pe / admin can edit tasks")
+        raise HTTPException(403, SCHEDULE_WRITE_REFUSED)
     db = get_db()
     task = await db.tasks.find_one(tenant_filter(ctx["tenant_id"], {"id": task_id}), {"_id": 0})
     if not task:
@@ -299,10 +324,7 @@ async def update_task(task_id: str, payload: TaskUpdate, bg: BackgroundTasks = N
     # Bucket J Phase 2 -- schedule write gate.
     from auth import role_can_write_schedule
     if not role_can_write_schedule((ctx["user"].get("role") or "").lower()):
-        raise HTTPException(
-            403,
-            "Only scheduling_engineer / pm / pe / admin can edit tasks",
-        )
+        raise HTTPException(403, SCHEDULE_WRITE_REFUSED)
     db = get_db()
     updates = {k: v for k, v in payload.model_dump(mode="json").items() if v is not None}
     if not updates:
@@ -310,6 +332,10 @@ async def update_task(task_id: str, payload: TaskUpdate, bg: BackgroundTasks = N
     before = await db.tasks.find_one(tenant_filter(ctx["tenant_id"], {"id": task_id}), {"_id": 0})
     if not before:
         raise HTTPException(404, "Task not found")
+    if "predecessors" in updates:
+        await _check_predecessors(db, ctx["tenant_id"], before["project_id"],
+                                  before.get("activity_code") or "", updates["predecessors"],
+                                  before.get("predecessors") or [], own_id=task_id)
 
     # If pct_complete is changing, snapshot prev_pct (set BY THE APPLIER, NOT by TaskCreate)
     if "pct_complete" in updates and updates["pct_complete"] != before.get("pct_complete"):
@@ -469,10 +495,7 @@ async def delete_task(task_id: str, bg: BackgroundTasks = None, ctx: dict = Depe
     # Bucket J Phase 2 -- schedule write gate.
     from auth import role_can_write_schedule
     if not role_can_write_schedule((ctx["user"].get("role") or "").lower()):
-        raise HTTPException(
-            403,
-            "Only scheduling_engineer / pm / pe / admin can delete tasks",
-        )
+        raise HTTPException(403, SCHEDULE_WRITE_REFUSED)
     db = get_db()
     before = await db.tasks.find_one(tenant_filter(ctx["tenant_id"], {"id": task_id}), {"_id": 0})
     if not before:
@@ -495,6 +518,12 @@ async def delete_task(task_id: str, bg: BackgroundTasks = None, ctx: dict = Depe
 
 @router.post("/projects/{project_id}/critical-path/recompute")
 async def recompute_cpm(project_id: str, ctx: dict = Depends(require_tenant)):
+    # 2026-11-30: recomputing rewrites every activity's critical-path and
+    # float values, so it is a schedule change like any other: same roles
+    # as creating or editing an activity.
+    from auth import role_can_write_schedule
+    if not role_can_write_schedule((ctx["user"].get("role") or "").lower()):
+        raise HTTPException(403, SCHEDULE_WRITE_REFUSED)
     # CPM Bug 2.E (2026-05-16) -- the "Recompute CPM" button was a
     # PARTIAL refresh: it ran bare compute_cpm, which updates Float +
     # is_critical_path but NOT the projected dates (Slip / Impacted
