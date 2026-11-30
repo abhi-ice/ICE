@@ -404,13 +404,27 @@ async def _build_push_change_set(db, tenant_id: str, project_id: str) -> dict:
     except Exception:
         cals_by_id = {}
     proj_cal_id = proj.get("calendar_id")
+    # Project calendar (2026-11-30 re-check): when no work calendar above
+    # applies, the project's own calendar (its linked one, or one created
+    # for the project) decides, so its holidays count. No project calendar
+    # -> (None, None), the legacy federal Monday-to-Friday count.
+    proj_params: tuple = (None, None)
+    try:
+        from services.project_calendar import calendar_rules, find_project_calendar
+        own_cal = await find_project_calendar(
+            db, tenant_id, {"id": project_id, "calendar_id": proj_cal_id})
+        if own_cal:
+            proj_params = calendar_rules(own_cal)
+    except Exception:
+        proj_params = (None, None)
     updates = []
     for t in tasks:
         code = t.get("activity_code")
         if not code:
             continue
         cal_id = t.get("calendar_id") or proj_cal_id
-        workweek, holidays = _calendar_params(cals_by_id.get(cal_id) if cal_id else None)
+        work_cal = cals_by_id.get(cal_id) if cal_id else None
+        workweek, holidays = _calendar_params(work_cal) if work_cal else proj_params
         impact = await _msp_target_impact_for_task(
             db, tenant_id, t["id"], adopted_after, tz_name,
             workweek=workweek, holidays=holidays)
@@ -857,6 +871,10 @@ async def _ingest_push_tasks(db, tenant_id, project_id, tasks, *, project_rowver
     comes straight from Project's `critical`; float from Project's total_slack.
     """
     changed = 0
+    # Slip is counted on the project's own holidays (federal when it has
+    # no calendar), matching the default engine and the on-screen Slip.
+    from services.project_calendar import project_holidays
+    hol = await project_holidays(db, tenant_id, project_id)
     for mt in tasks:
         code = (mt.get("text1") or "").strip()
         if not code:
@@ -881,7 +899,7 @@ async def _ingest_push_tasks(db, tenant_id, project_id, tasks, *, project_rowver
 
         slip_days = None
         if projected_finish and planned_finish and comp_finish:
-            slip_days = working_days_between(planned_finish, comp_finish)
+            slip_days = working_days_between(planned_finish, comp_finish, hol)
 
         slack = mt.get("total_slack_days")
         total_float = int(round(slack)) if isinstance(slack, (int, float)) else None

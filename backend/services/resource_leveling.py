@@ -103,8 +103,8 @@ class ProjectWorkingDays:
             if project_id:
                 proj = await self._db.projects.find_one(
                     tenant_filter(self._tenant_id, {"id": project_id}),
-                    {"_id": 0, "calendar_id": 1},
-                )
+                    {"_id": 0, "id": 1, "calendar_id": 1},
+                ) or {"id": project_id}
             self._rules[project_id] = await project_calendar_rules(self._db, self._tenant_id, proj)
         return self._rules[project_id]
 

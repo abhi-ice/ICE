@@ -481,10 +481,21 @@ async def dashboard_summary(
     from services.site_time import project_today, project_tz
     cp_tasks = await db.tasks.find(
         {**pf, "is_critical_path": True, "status": {"$ne": "deleted"}, "created_in_field": {"$ne": True}},
-        {"_id": 0, "pct_complete": 1, "status": 1, "planned_start": 1, "planned_finish": 1},
+        {"_id": 0, "project_id": 1, "pct_complete": 1, "status": 1,
+         "planned_start": 1, "planned_finish": 1},
     ).to_list(2000)
     tz = await project_tz(db, ctx["tenant_id"], project_id) if project_id else None
-    schedule_health = schedule_health_pct(cp_tasks, project_today(tz))
+    # The plan's straight line counts each project's working days (its own
+    # calendar: worked weekdays and holidays), not calendar days.
+    from services.project_calendar import project_calendar_rules_by_id
+    cal_by_project: dict = {}
+    for pid_ in {t.get("project_id") for t in cp_tasks}:
+        try:
+            cal_by_project[pid_] = await project_calendar_rules_by_id(db, ctx["tenant_id"], pid_)
+        except Exception:
+            cal_by_project[pid_] = None
+    schedule_health = schedule_health_pct(
+        cp_tasks, project_today(tz), lambda t: cal_by_project.get(t.get("project_id")))
     return {
         "active_projects": active_projects,
         "open_rfis": open_rfis,

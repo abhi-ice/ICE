@@ -134,7 +134,9 @@ def resolve_holidays(calendar_id, calendars_by_id) -> Optional[frozenset]:
     if not cal:
         return None
     extra = set()
-    for h in (cal.get("extra_holidays") or []):
+    # `holidays` is what POST /calendars stores; read it alongside
+    # `extra_holidays` (same rule as services.project_calendar).
+    for h in list(cal.get("holidays") or []) + list(cal.get("extra_holidays") or []):
         d = _to_date(h)
         if d:
             extra.add(d)
@@ -629,6 +631,19 @@ async def run_enterprise_cpm(tenant_id: str, project_id: str, *,
                     project_id, _SCALE_CAP)
 
     calendars = await _load_calendars(db, tenant_id, project_id)
+    # Project calendar (2026-11-30 re-check): when the project's calendar_id
+    # is empty or names nothing, use the calendar created for the project
+    # (services.project_calendar), so its holidays are not ignored.
+    if project.get("calendar_id") not in calendars:
+        try:
+            from services.project_calendar import find_project_calendar
+            own = await find_project_calendar(
+                db, tenant_id, {"id": project_id, "calendar_id": project.get("calendar_id")})
+        except Exception:
+            own = None
+        if own and own.get("id"):
+            calendars[own["id"]] = own
+            project = {**project, "calendar_id": own["id"]}
     inputs, nodes, successors, edges, order, cycle_ids = _build_graph(raw, project, calendars)
 
     result = schedule(nodes, successors, edges, order, inputs,

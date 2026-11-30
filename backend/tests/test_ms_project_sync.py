@@ -58,6 +58,9 @@ class _Cur:
         self.items.sort(key=lambda d: (d.get(key) is None, d.get(key)),
                         reverse=(direction < 0))
         return self
+    def limit(self, n):
+        self.items = self.items[:n]
+        return self
     async def to_list(self, n): return self.items[:n] if n else self.items
 
 
@@ -1303,3 +1306,35 @@ def test_push_change_set_uses_task_calendar(monkeypatch):
     by = {u["activity_code"]: u for u in job["change_set"]["task_updates"]}
     assert by["A"]["impact_days_total"] == 6
     assert by["B"]["impact_days_total"] == 4
+
+
+def test_push_change_set_uses_unlinked_project_calendar(monkeypatch):
+    # 11/30/2026 re-check: a calendar created for the project (calendars
+    # collection, project_id set, never linked by calendar_id) decides the
+    # impact count for tasks with no work calendar of their own. Its holiday
+    # Tue Mar 10 is skipped: Mon-Fri elapsed from Fri Mar 6 drops 4 -> 3.
+    _reset(); _freeze_today(monkeypatch)
+    _seed_task("A", "2026-01-05", "2026-01-09")
+    _STUB.calendars.rows.append({
+        "id": "cal-site", "tenant_id": T, "project_id": P, "name": "Site",
+        "holidays": ["2026-03-10"], "created_at": "2026-01-01T00:00:00"})
+    _seed_delay("task-A", 1, date="2026-03-06")
+    out = asyncio.run(mps.enqueue_push_job(T, P))
+    job = next(j for j in _STUB.schedule_jobs.rows if j["id"] == out["job_id"])
+    assert job["change_set"]["task_updates"][0]["impact_days_total"] == 3
+
+
+def test_ingest_slip_skips_unlinked_project_holiday():
+    # Review of b166fc2: the slip stored from MS Project's computed finish is
+    # counted on the project's own holidays, so it matches the impact logged.
+    # Planned Mon Mar 9 -> computed Fri Mar 13 with project holiday Wed Mar 11:
+    # Mar 9, 10, 12 = 3 working days (4 on the federal calendar alone).
+    _reset()
+    _seed_task("A", "2026-03-02", "2026-03-09")
+    _STUB.calendars.rows.append({
+        "id": "cal-site", "tenant_id": T, "project_id": P, "name": "Site",
+        "holidays": ["2026-03-11"], "created_at": "2026-01-01T00:00:00"})
+    asyncio.run(mps._ingest_push_tasks(_STUB, T, P, [
+        {"text1": "A", "unique_id": 1, "start": "2026-03-02", "finish": "2026-03-13",
+         "critical": False, "total_slack_days": 0}]))
+    assert _STUB.tasks.rows[0]["slip_days"] == 3

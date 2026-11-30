@@ -212,16 +212,20 @@ def test_grid_header_and_project_calendar():
 
     async def go(db, tenant):
         pid = await _seed(db, tenant)
-        # a 7-day calendar exists for the project but is NOT its calendar:
-        # it must not be used
-        await db.calendars.insert_one({"id": "cal-7", "tenant_id": tenant, "project_id": pid,
-                                       "name": "Curing", "workweek": [0, 1, 2, 3, 4, 5, 6], "use_federal": False})
+        # no project calendar: Monday to Friday, federal holidays off
         g = await gather_lookahead_grid(tenant_id=tenant, project_id=pid, start_date=START)
         rows = {r["code"]: "".join("X" if m else "." for m in r["marks"]) for r in g["rows"]}
         assert rows["A-1"] == "XXX.X..XXXXX.."
         assert g["header"][0] == ("Test Clinic Renovation", "title")
         assert ("Prepared by: Our Co", "line") in g["header"] and g["footer"] == ""
-        # the project's own calendar, saved by the calendar screen: holidays + 6-day week
+        # a calendar created for the project but not linked to it is still
+        # the project's calendar (11/30/2026 re-check: it used to be ignored)
+        await db.calendars.insert_one({"id": "cal-7", "tenant_id": tenant, "project_id": pid,
+                                       "name": "Curing", "workweek": [0, 1, 2, 3, 4, 5, 6], "use_federal": False})
+        g = await gather_lookahead_grid(tenant_id=tenant, project_id=pid, start_date=START)
+        rows = {r["code"]: "".join("X" if m else "." for m in r["marks"]) for r in g["rows"]}
+        assert rows["A-1"] == "XXXXXXXXXXXXXX"
+        # the linked calendar wins over other calendars for the project: holidays + 6-day week
         await db.calendars.insert_one({"id": "cal-p", "tenant_id": tenant, "project_id": pid, "name": "Site",
                                        "holidays": ["2026-11-27"], "work_days_per_week": 6})
         await db.projects.update_one({"id": pid}, {"$set": {
