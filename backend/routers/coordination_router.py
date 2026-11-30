@@ -17,7 +17,7 @@ from models import (
     gen_id, utc_now,
 )
 from auth import require_tenant
-from services.edit_permissions import ensure_can_change_linked_report
+from services.edit_permissions import ensure_can_change_linked_report, ensure_can_write_field_record  # noqa: F401
 from audit import write_audit
 # Per-project access (2026-11-16). The list (project id in the URL) and
 # get/patch/delete (event id in the URL) are checked by the route-level
@@ -38,7 +38,7 @@ async def create_coordination_event(
 ):
     db = get_db()
     # A read-only role may not file this on a daily report (403 role_read_only).
-    await ensure_can_change_linked_report(ctx, payload)
+    await ensure_can_write_field_record(ctx, payload)
     # 404 for a project outside the company, then the access check
     # (403 "You are not assigned to this project" on a save).
     await require_project(ctx, payload.project_id)
@@ -216,9 +216,11 @@ async def get_coordination_event(event_id: str, ctx: dict = Depends(require_tena
 
 
 def _can_edit(ctx: dict, doc: dict) -> bool:
-    """Phase 1 ownership rule: creator OR admin role."""
+    """Ownership rule: the creator, an admin or a project manager (2026-11-30:
+    project managers keep full rights, as on every other record)."""
+    from auth import role_is_manager
     user = ctx.get("user") or {}
-    if user.get("role") == "admin":
+    if role_is_manager(user.get("role")):
         return True
     return doc.get("created_by_user_id") == user.get("id")
 
@@ -235,11 +237,11 @@ async def update_coordination_event(
     if not before:
         raise HTTPException(404, "Coordination event not found")
     # A read-only role may not file this on a daily report (403 role_read_only).
-    await ensure_can_change_linked_report(ctx, before, payload)
+    await ensure_can_write_field_record(ctx, before, payload)
     if before.get("deleted_at"):
         raise HTTPException(409, "Cannot edit a deleted coordination event.")
     if not _can_edit(ctx, before):
-        raise HTTPException(403, "Only the event creator or admin can edit this event.")
+        raise HTTPException(403, "Only the person who logged this, an admin or a project manager can edit it.")
     raw = payload.model_dump(mode="json", exclude_unset=True)
     edit_reason = raw.pop("edit_reason", None)
     updates = {k: v for k, v in raw.items() if v is not None}
@@ -313,11 +315,11 @@ async def delete_coordination_event(event_id: str, ctx: dict = Depends(require_t
     if not before:
         raise HTTPException(404, "Coordination event not found")
     # A read-only role may not file this on a daily report (403 role_read_only).
-    await ensure_can_change_linked_report(ctx, before)
+    await ensure_can_write_field_record(ctx, before)
     if before.get("deleted_at"):
         return {"ok": True, "already_deleted": True}
     if not _can_edit(ctx, before):
-        raise HTTPException(403, "Only the event creator or admin can delete this event.")
+        raise HTTPException(403, "Only the person who logged this, an admin or a project manager can delete it.")
     now_iso = utc_now().isoformat()
     await db.coordination_events.update_one(
         tenant_filter(ctx["tenant_id"], {"id": event_id}),

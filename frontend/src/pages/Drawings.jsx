@@ -5,9 +5,13 @@ import { Plus, Eye } from "lucide-react";
 import { Button } from "../components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from "../components/ui/dialog";
 import { toast } from "../components/ui/sonner";
+import { useRolePermissions } from "../lib/rolePermissions";
 import DrawingViewer from "../components/drawings/DrawingViewer";
 
 export default function Drawings() {
+  // 2026-11-30 -- a project's drawings and specifications are set up by the
+  // office: New and Upload PDF only for admin / project manager.
+  const perms = useRolePermissions();
   const { activeId, projects } = useProjects();
   const [list, setList] = useState([]);
   const [open, setOpen] = useState(false);
@@ -62,7 +66,7 @@ export default function Drawings() {
           <h1 className="text-2xl font-semibold tracking-tight">Drawings</h1>
           <p className="text-sm text-slate-500">{project?.name}</p>
         </div>
-        <Dialog open={open} onOpenChange={setOpen}>
+        {perms.isManager && (<Dialog open={open} onOpenChange={setOpen}>
           <DialogTrigger asChild>
             {/* pt.40: primary sbtn, no Plus icon. */}
             <button data-testid="new-drawing" className="sbtn sbtn-sm sbtn-primary">New drawing</button>
@@ -85,7 +89,7 @@ export default function Drawings() {
               <Button data-testid="dr-create" onClick={create} disabled={!form.sheet_number || !form.title} className="bg-blue-600 hover:bg-blue-700">Create</Button>
             </div>
           </DialogContent>
-        </Dialog>
+        </Dialog>)}
       </div>
 
       {/* crud-list-table-wrap: phones collapse each drawing to a compact card
@@ -105,7 +109,7 @@ export default function Drawings() {
                 <td className="tabular-nums" data-label="Rev">{d.revision_count}</td>
                 <td data-label="Status"><span className="pill pill-green">{d.status}</span></td>
                 <td className="text-right space-x-2 col-fullwidth" data-label="Actions">
-                  <button data-testid={`upload-rev-${d.sheet_number}`} onClick={() => setRevisionDialogFor(d)} className="text-xs text-blue-600 hover:underline max-md:min-h-[44px] max-md:inline-flex max-md:items-center">Upload PDF</button>
+                  {perms.isManager && (<button data-testid={`upload-rev-${d.sheet_number}`} onClick={() => setRevisionDialogFor(d)} className="text-xs text-blue-600 hover:underline max-md:min-h-[44px] max-md:inline-flex max-md:items-center">Upload PDF</button>)}
                   {d.current_revision_id && (
                     <button data-testid={`view-rev-${d.sheet_number}`} onClick={() => setViewerRev(d.current_revision_id)} className="inline-flex items-center gap-1 text-xs text-blue-600 hover:underline max-md:min-h-[44px] max-md:inline-flex max-md:items-center">
                       <Eye className="h-3 w-3" /> View

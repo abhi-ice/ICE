@@ -21,6 +21,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from "../components/
 import { toast } from "../components/ui/sonner";
 import CoordinationEventForm from "../components/forms/CoordinationEventForm";
 import LockedEventEditModal from "../components/forms/LockedEventEditModal";
+import { useRolePermissions } from "../lib/rolePermissions";
 
 const TOPIC_LABELS = {
   tenant_access: "Tenant access", building_coordination: "Building coordination",
@@ -39,6 +40,7 @@ export default function CoordinationEventDetail() {
   const [lockedEditOpen, setLockedEditOpen] = useState(false);
   // Cache the parent DR's status so we know which Edit path to render.
   const [parentDrLocked, setParentDrLocked] = useState(false);
+  const perms = useRolePermissions();
 
   const refresh = async () => {
     try {
@@ -127,6 +129,9 @@ export default function CoordinationEventDetail() {
               <span className="pill pill-amber text-xs">voice draft</span>
             )}
           </div>
+          {/* 2026-11-30 -- Edit / Delete only for whoever logged it, an admin
+              or a project manager (the server's rule); never the read-only roles. */}
+          {perms.canDeleteFieldRecord(ev) && (
           <div className="flex flex-col gap-1">
             {parentDrLocked ? (
               <Button data-testid="coord-edit-locked" onClick={() => setLockedEditOpen(true)}
@@ -142,6 +147,7 @@ export default function CoordinationEventDetail() {
               <Trash2 className="h-3.5 w-3.5" /> Delete
             </Button>
           </div>
+          )}
         </div>
 
         {ev.post_submit_edited && (

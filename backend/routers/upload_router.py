@@ -13,7 +13,7 @@ from typing import Optional
 import pdfplumber
 from database import get_db, tenant_filter
 from models import gen_id, utc_now, ProjectSpec, Drawing, StrictModel
-from auth import require_tenant
+from auth import require_tenant, ensure_manager
 from services.project_access import check_project_access
 from services.spec_ingest import ingest_spec_pdf
 from services.storage import put_object, aput_object, make_path, record_file
@@ -133,6 +133,8 @@ async def upload_spec_pdf(
     bg: BackgroundTasks = None,
     ctx: dict = Depends(require_tenant),
 ):
+    # A project's specifications are set up by the office (2026-11-30).
+    ensure_manager(ctx, "Only an admin or a project manager can upload specifications.")
     db = get_db()
     spec = await db.project_specs.find_one(tenant_filter(ctx["tenant_id"], {"id": spec_id}), {"_id": 0})
     if not spec:
@@ -194,6 +196,8 @@ async def upload_drawing_revision(
     file: UploadFile = File(...),
     ctx: dict = Depends(require_tenant),
 ):
+    # A project's drawing set is set up by the office (2026-11-30).
+    ensure_manager(ctx, "Only an admin or a project manager can upload drawings.")
     db = get_db()
     drawing = await db.drawings.find_one(tenant_filter(ctx["tenant_id"], {"id": drawing_id}), {"_id": 0})
     if not drawing:

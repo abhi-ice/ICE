@@ -150,6 +150,38 @@ async def _ensure_daily_report_rules(ctx: dict, entity: str, *records) -> None:
     await ensure_can_change_linked_report(ctx, *records)
 
 
+# Who may change each kind of record through the generic edit and delete
+# (2026-11-30 regression fixes; same rules as the dedicated routes):
+#   * field records: the roles that may write daily reports; a delete also
+#     needs the caller to be whoever logged it (or the author of the report
+#     it is filed on), an admin or a project manager;
+#   * a project's floors and locations: admin / project manager only;
+#   * everything else (crews, equipment, people, certifications): any role
+#     but the read-only viewer.
+_FIELD_RECORD_ENTITIES = {
+    "delays", "safety-events", "qc-issues", "rfis", "deliveries",
+    "work-items", "change-orders", "photos",
+}
+_PROJECT_SETUP_ENTITIES = {"floors", "locations"}
+
+
+async def _ensure_role_may_change(ctx: dict, entity: str, before: Optional[dict],
+                                  *, delete: bool) -> None:
+    from auth import ensure_field_record_writer, ensure_manager, ensure_not_read_only
+    if entity in _PROJECT_SETUP_ENTITIES:
+        ensure_manager(ctx, "Only an admin or a project manager can change "
+                            f"{entity}.")
+    elif entity in _FIELD_RECORD_ENTITIES:
+        ensure_field_record_writer(ctx)
+        # Photos keep the daily report rules above (a report's author may
+        # remove any photo filed on it).
+        if delete and entity != "photos":
+            from services.edit_permissions import ensure_can_delete_field_record
+            await ensure_can_delete_field_record(ctx, before)
+    else:
+        ensure_not_read_only(ctx)
+
+
 @router.patch("/crud/{entity}/{id}")
 async def crud_patch(entity: str, id: str, payload: dict,
                       bg: BackgroundTasks,
@@ -167,6 +199,7 @@ async def crud_patch(entity: str, id: str, payload: dict,
     # fields (ids, company, file keys, lock state, hashes).
     payload = _clean_crud_payload(payload)
     await _ensure_daily_report_rules(ctx, entity, before, payload)
+    await _ensure_role_may_change(ctx, entity, before, delete=False)
     # A record can only be moved onto a project of the caller's own
     # company. A project id that is not found under this company is
     # dropped quietly (like the protected fields above) rather than
@@ -325,6 +358,7 @@ async def crud_delete(entity: str, id: str, bg: BackgroundTasks,
     if not before:
         raise HTTPException(404, f"{entity} {id} not found")
     await _ensure_daily_report_rules(ctx, entity, before)
+    await _ensure_role_may_change(ctx, entity, before, delete=True)
     if cfg.get("soft_delete"):
         await coll.update_one(
             tenant_filter(ctx["tenant_id"], {"id": id}),
@@ -412,6 +446,7 @@ async def auto_detect_rooms(payload: AutoDetectRoomsRequest, ctx: dict = Depends
     from services.llm_keys import llm_api_key
     import pdf2image
     from PIL import Image
+    from auth import ensure_manager
 
     db = get_db()
     rev = await db.drawing_revisions.find_one(
@@ -435,6 +470,9 @@ async def auto_detect_rooms(payload: AutoDetectRoomsRequest, ctx: dict = Depends
     # Only ever read a file stored under the caller's own company.
     if not key_belongs_to_tenant(plan_key, ctx["tenant_id"]):
         raise HTTPException(404, "Drawing revision not found")
+    # Creating locations is project setup, done by the office (2026-11-30).
+    if payload.create_locations:
+        ensure_manager(ctx, "Only an admin or a project manager can change locations.")
     pdf_bytes, _ = await aget_object(plan_key)
     try:
         images = pdf2image.convert_from_bytes(

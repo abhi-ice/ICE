@@ -53,6 +53,8 @@ import EditRequestsQueue from "./pages/EditRequestsQueue";
 // Bucket H Phase 3 (2026-05-08) -- new pages.
 import ResourceLeveling from "./pages/ResourceLeveling";
 import ProjectAccess from "./pages/ProjectAccess";
+// Admin-only pages show a plain message to other roles (2026-11-30).
+import RoleGate from "./components/RoleGate";
 import "./App.css";
 
 function Guard({ children }) {
@@ -141,20 +143,20 @@ export default function App() {
             {/* System */}
             <Route path="imports" element={<Imports />} />
             <Route path="schedule-changes" element={<ScheduleProposals />} />
-            <Route path="schedule-review" element={<ScheduleReview />} />
+            <Route path="schedule-review" element={<RoleGate path="/schedule-review"><ScheduleReview /></RoleGate>} />
             <Route path="schedule-updates" element={<ScheduleDiffs />} />
             <Route path="schedule-diffs/:id" element={<ScheduleDiffDetail />} />
             <Route path="agents" element={<AiAgentsPage />} />
             <Route path="marketplace" element={<MarketplaceFull />} />
             <Route path="kb" element={<KnowledgeBase />} />
             <Route path="master-doc" element={<MasterDoc />} />
-            <Route path="compliance" element={<ComplianceFull />} />
-            <Route path="audit-log" element={<AuditLog />} />
+            <Route path="compliance" element={<RoleGate path="/compliance"><ComplianceFull /></RoleGate>} />
+            <Route path="audit-log" element={<RoleGate path="/audit-log"><AuditLog /></RoleGate>} />
             <Route path="edit-requests" element={<EditRequestsQueue />} />
             {/* Bucket H Phase 3 -- Resource Leveling dashboard + Project Access. */}
             <Route path="resource-leveling" element={<ResourceLeveling />} />
-            <Route path="project-access" element={<ProjectAccess />} />
-            <Route path="settings" element={<Settings />} />
+            <Route path="project-access" element={<RoleGate path="/project-access"><ProjectAccess /></RoleGate>} />
+            <Route path="settings" element={<RoleGate path="/settings"><Settings /></RoleGate>} />
           </Route>
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>

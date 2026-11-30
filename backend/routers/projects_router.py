@@ -9,7 +9,7 @@ from models import (
     Floor, FloorCreate, Location, LocationCreate,
     gen_id, utc_now,
 )
-from auth import require_tenant, can_manage_project_members
+from auth import require_tenant, can_manage_project_members, ensure_manager
 from audit import write_audit
 from services.project_access import (
     is_full_admin, is_enforced, allowed_project_ids,
@@ -599,6 +599,8 @@ async def create_floor(payload: FloorCreate, ctx: dict = Depends(require_tenant)
     # ensure project belongs to tenant, and (2026-11-16) that the caller is
     # assigned to it (services/project_access; watch only while the switch is off)
     await require_project(ctx, payload.project_id)
+    # A project's floors and locations are set up by the office (2026-11-30).
+    ensure_manager(ctx, "Only an admin or a project manager can change floors.")
     doc = payload.model_dump(mode="json")
     doc.update({"id": gen_id(), "tenant_id": ctx["tenant_id"], "created_at": utc_now().isoformat()})
     await db.floors.insert_one(doc.copy())
@@ -620,6 +622,8 @@ async def create_location(payload: LocationCreate, ctx: dict = Depends(require_t
     db = get_db()
     # Same company + assignment check as create_floor.
     await require_project(ctx, payload.project_id)
+    # A project's floors and locations are set up by the office (2026-11-30).
+    ensure_manager(ctx, "Only an admin or a project manager can change locations.")
     doc = payload.model_dump(mode="json")
     doc.update({"id": gen_id(), "tenant_id": ctx["tenant_id"], "created_at": utc_now().isoformat()})
     await db.locations.insert_one(doc.copy())
@@ -638,6 +642,8 @@ async def list_locations(project_id: str, floor_id: Optional[str] = None, ctx: d
 
 @router.patch("/locations/{location_id}", response_model=Location)
 async def update_location(location_id: str, payload: LocationCreate, ctx: dict = Depends(require_tenant)):
+    # A project's floors and locations are set up by the office (2026-11-30).
+    ensure_manager(ctx, "Only an admin or a project manager can change locations.")
     db = get_db()
     updates = payload.model_dump(mode="json")
     before = await db.locations.find_one(tenant_filter(ctx["tenant_id"], {"id": location_id}), {"_id": 0})

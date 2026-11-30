@@ -17,6 +17,7 @@ import { navigateToTodaysDrForCreate } from "../lib/todaysDr";
 import { formatDateDisplay } from "../lib/dateUtil";
 import PageHelp from "../components/PageHelp";
 import { confirmAction } from "../lib/confirmAction";
+import { useRolePermissions } from "../lib/rolePermissions";
 
 export default function DelayList() {
   // ALL hooks must come before any conditional return per the Rules
@@ -41,6 +42,9 @@ export default function DelayList() {
   const [routing, setRouting] = useState(false);
   // Bucket D Fix E -- per-row delete guard (Set tracks which rows are mid-delete).
   const [deleting, setDeleting] = useState(new Set());
+  // 2026-11-30 -- the read-only roles see no Add / Edit / Delete; Delete only
+  // for whoever logged the delay, an admin or a project manager.
+  const perms = useRolePermissions();
 
   const refresh = async () => {
     if (!activeId) return;
@@ -121,10 +125,12 @@ export default function DelayList() {
           <p className="text-sm text-slate-500 page-desc">Logged schedule delays with linked tasks, float impact, and resolution status.</p>
         </div>
         {/* pt.40: page-header tier = sbtn-md (32px), no Plus icon. */}
-        <button data-testid="delays-add" onClick={startCreate} disabled={routing}
-          className="sbtn sbtn-md sbtn-primary">
-          {routing ? "Opening today's DR…" : "New on today's DR"}
-        </button>
+        {perms.canWriteFieldRecords && (
+          <button data-testid="delays-add" onClick={startCreate} disabled={routing}
+            className="sbtn sbtn-md sbtn-primary">
+            {routing ? "Opening today's DR…" : "New on today's DR"}
+          </button>
+        )}
       </div>
 
       {/* pt.36: slate brick removed -- long explanation moved to
@@ -195,17 +201,21 @@ export default function DelayList() {
                   <td data-label="Affected activities" className="col-fullwidth col-hide-m"><GalleryActivityChips projectId={activeId} activityIds={r.linked_task_ids || []} /></td>
                   <td className="text-xs col-mdays" data-label="Days open">{r.duration_days ?? "—"}</td>
                   <td className="text-right" data-label="">
-                    <button data-testid={`delays-edit-${r.id}`} onClick={() => startEdit(r)}
-                      className="h-7 w-7 grid place-items-center rounded hover:bg-slate-100 text-slate-500"
-                      title="Edit">
-                      <Pencil className="h-3.5 w-3.5" />
-                    </button>
-                    <button data-testid={`delays-delete-${r.id}`} onClick={() => remove(r)}
-                      disabled={deleting.has(r.id)}
-                      className="h-7 w-7 grid place-items-center rounded hover:bg-red-50 text-red-500 disabled:opacity-50"
-                      title="Delete">
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
+                    {perms.canWriteFieldRecords && (
+                      <button data-testid={`delays-edit-${r.id}`} onClick={() => startEdit(r)}
+                        className="h-7 w-7 grid place-items-center rounded hover:bg-slate-100 text-slate-500"
+                        title="Edit">
+                        <Pencil className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+                    {perms.canDeleteFieldRecord(r) && (
+                      <button data-testid={`delays-delete-${r.id}`} onClick={() => remove(r)}
+                        disabled={deleting.has(r.id)}
+                        className="h-7 w-7 grid place-items-center rounded hover:bg-red-50 text-red-500 disabled:opacity-50"
+                        title="Delete">
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    )}
                   </td>
                 </tr>
               );

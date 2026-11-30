@@ -9,9 +9,10 @@ export default function Compliance() {
   const [nist, setNist] = useState(null);
   const [chain, setChain] = useState(null);
   const [verifying, setVerifying] = useState(false);
+  const [verifyError, setVerifyError] = useState(null);
 
   useEffect(() => {
-    api.get("/compliance/nist-800-171").then(({ data }) => setNist(data));
+    api.get("/compliance/nist-800-171").then(({ data }) => setNist(data)).catch(() => {});
   }, []);
 
   const runVerify = async () => {
@@ -19,6 +20,13 @@ export default function Compliance() {
     try {
       const { data } = await api.get("/audit-log/verify-chain");
       setChain(data);
+      setVerifyError(null);
+    } catch (e) {
+      // A refusal or network error is shown, never left as an uncaught error.
+      setChain(null);
+      setVerifyError(e?.response?.status === 403
+        ? "Only admins can check the audit log."
+        : "Couldn't check the audit log. Try again.");
     } finally { setVerifying(false); }
   };
 
@@ -40,6 +48,11 @@ export default function Compliance() {
           </div>
           <Button data-testid="audit-verify" onClick={runVerify} disabled={verifying} className="bg-blue-600 hover:bg-blue-700">{verifying ? "Verifying…" : "Verify chain"}</Button>
         </div>
+        {verifyError && (
+          <div data-testid="audit-verify-error" className="text-sm text-amber-800 bg-amber-50 border border-amber-200 rounded p-2">
+            {verifyError}
+          </div>
+        )}
         {chain && (
           <div className="grid grid-cols-3 gap-3">
             <Metric label="Rows examined" value={chain.rows_examined} testid="audit-rows" />

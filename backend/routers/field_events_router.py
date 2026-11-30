@@ -23,7 +23,10 @@ from models import (
 from auth import (
     require_tenant, require_daily_report_writer,
 )
-from services.edit_permissions import ensure_can_change_linked_report
+from services.edit_permissions import (
+    ensure_can_change_linked_report, ensure_can_write_field_record,
+    ensure_can_delete_field_record,
+)
 from audit import write_audit
 
 router = APIRouter(tags=["field-events"])
@@ -425,7 +428,7 @@ def _enrich_delay_for_read(d: dict) -> dict:
 async def create_delay(payload: DelayCreate, ctx: dict = Depends(require_tenant)):
     db = get_db()
     # A read-only role may not file this on a daily report (403 role_read_only).
-    await ensure_can_change_linked_report(ctx, payload)
+    await ensure_can_write_field_record(ctx, payload)
     # The project must belong to the caller's company (404 otherwise).
     await require_project(ctx, payload.project_id)
     await _check_linked_records(ctx, [
@@ -594,7 +597,7 @@ async def update_delay(delay_id: str, payload: DelayUpdate, ctx: dict = Depends(
     if not before:
         raise HTTPException(404, "Delay not found")
     # A read-only role may not file this on a daily report (403 role_read_only).
-    await ensure_can_change_linked_report(ctx, before, payload)
+    await ensure_can_write_field_record(ctx, before, payload)
     raw = payload.model_dump(mode="json", exclude_unset=True)
     edit_reason = raw.pop("edit_reason", None)  # not a record field
     updates: dict = {k: v for k, v in raw.items() if v is not None}
@@ -935,6 +938,9 @@ async def delete_delay(delay_id: str, ctx: dict = Depends(require_tenant)):
         raise HTTPException(404, "Delay not found")
     # A read-only role may not file this on a daily report (403 role_read_only).
     await ensure_can_change_linked_report(ctx, before)
+    # Only whoever logged it (or the report author), an admin or a project
+    # manager may delete a delay; the read-only roles never (403).
+    await ensure_can_delete_field_record(ctx, before)
     await db.delays.delete_one(tenant_filter(ctx["tenant_id"], {"id": delay_id}))
 
     # CPM Part E (2026-05-15) -- auto-recompute fires immediately
@@ -974,6 +980,9 @@ async def generate_delay_ai_report(delay_id: str, ctx: dict = Depends(require_te
     delay = await db.delays.find_one(tenant_filter(ctx["tenant_id"], {"id": delay_id}), {"_id": 0})
     if not delay:
         raise HTTPException(404, "Delay not found")
+    # The report is saved on the delay: the read-only roles may not (2026-11-30).
+    from auth import ensure_field_record_writer
+    ensure_field_record_writer(ctx)
     # No AI key: plain 422 "ai_unavailable" and the earlier report is kept
     # (a failed call inside generate_delay_report raises the same answer).
     ensure_ai_available(DELAY_REPORT_UNAVAILABLE_MESSAGE)
@@ -1147,7 +1156,7 @@ async def list_delay_reminders(daily_report_id: str, ctx: dict = Depends(require
 async def create_safety(payload: SafetyEventCreate, ctx: dict = Depends(require_tenant)):
     db = get_db()
     # A read-only role may not file this on a daily report (403 role_read_only).
-    await ensure_can_change_linked_report(ctx, payload)
+    await ensure_can_write_field_record(ctx, payload)
     # The project must belong to the caller's company (404 otherwise).
     await require_project(ctx, payload.project_id)
     await _check_linked_records(ctx, [
@@ -1266,7 +1275,7 @@ async def update_safety_event(
     if not before:
         raise HTTPException(404, "Safety event not found")
     # A read-only role may not file this on a daily report (403 role_read_only).
-    await ensure_can_change_linked_report(ctx, before, payload)
+    await ensure_can_write_field_record(ctx, before, payload)
     raw = payload.model_dump(mode="json", exclude_unset=True)
     edit_reason = raw.pop("edit_reason", None)
     updates = {k: v for k, v in raw.items() if v is not None}
@@ -1330,7 +1339,7 @@ async def update_safety_event(
 async def create_qc(payload: QcIssueCreate, ctx: dict = Depends(require_tenant)):
     db = get_db()
     # A read-only role may not file this on a daily report (403 role_read_only).
-    await ensure_can_change_linked_report(ctx, payload)
+    await ensure_can_write_field_record(ctx, payload)
     # The project must belong to the caller's company (404 otherwise).
     await require_project(ctx, payload.project_id)
     await _check_linked_records(ctx, [
@@ -1459,7 +1468,7 @@ async def record_qc_rework_outcome(
     if not qc:
         raise HTTPException(404, "QC issue not found")
     # A read-only role may not file this on a daily report (403 role_read_only).
-    await ensure_can_change_linked_report(ctx, qc, payload)
+    await ensure_can_write_field_record(ctx, qc, payload)
     if qc.get("severity") != "rework_required":
         raise HTTPException(409, "QC issue is not flagged rework_required")
     from services.qc_rework_cascade import record_rework_outcome
@@ -1517,7 +1526,7 @@ async def update_qc_issue(
     if not before:
         raise HTTPException(404, "QC issue not found")
     # A read-only role may not file this on a daily report (403 role_read_only).
-    await ensure_can_change_linked_report(ctx, before, payload)
+    await ensure_can_write_field_record(ctx, before, payload)
     raw = payload.model_dump(mode="json", exclude_unset=True)
     edit_reason = raw.pop("edit_reason", None)
     updates = {k: v for k, v in raw.items() if v is not None}

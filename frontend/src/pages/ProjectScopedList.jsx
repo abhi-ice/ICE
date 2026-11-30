@@ -22,6 +22,7 @@ import { navigateToTodaysDrForCreate, resolveTodaysDr } from "../lib/todaysDr";
 import api from "../lib/api";
 // CPM Part G (2026-05-15) -- report_date rendered MM/DD/YYYY in toasts.
 import { formatDateDisplay } from "../lib/dateUtil";
+import { useRolePermissions } from "../lib/rolePermissions";
 
 const TRADE_OPTIONS = [
   "general", "concrete", "masonry", "steel", "framing", "drywall",
@@ -335,6 +336,11 @@ export default function ProjectScopedList({ kind }) {
   const setAffectedActivityId = (v) => setUrlFilters({ affected_activity_id: v || "" });
   // Bucket D Fix G -- "+ New" button busy guard while resolving today's DR.
   const [routing, setRouting] = useState(false);
+  // 2026-11-30 -- hide what the server would refuse: the read-only roles add
+  // and change nothing; locations are project setup (admin / project
+  // manager); a record is deleted by whoever logged it, an admin or a
+  // project manager (lib/rolePermissions).
+  const perms = useRolePermissions();
   const routeToTodaysDr = async () => {
     if (routing) return;
     const createEvent = KIND_TO_CREATE_EVENT[kind];
@@ -367,6 +373,11 @@ export default function ProjectScopedList({ kind }) {
     "safety-events": "safety-events", "qc-issues": "qc-issues",
     locations: "locations",
   }[kind];
+  const isSetupKind = kind === "locations";
+  const mayWrite = isSetupKind ? perms.isManager : perms.canWriteFieldRecords;
+  const canDeleteRow = isSetupKind
+    ? () => perms.isManager
+    : (r) => perms.canDeleteFieldRecord(r);
 
   // Bucket D Phase 3 + Corrective -- decorate gallery columns with
   // chip render + DR click-through. The _isChips marker on a column
@@ -416,7 +427,7 @@ export default function ProjectScopedList({ kind }) {
           events page. Pulls /api/projects/{id}/photos-flagged-by-ai
           and shows a banner with one-click "Create safety event from
           this photo" actions. Other galleries skip this. */}
-      {kind === "safety-events" && (
+      {kind === "safety-events" && perms.canWriteFieldRecords && (
         <AiFlaggedSafetyPhotosBanner projectId={activeId} />
       )}
       {cfg.galleryEventKind && (
@@ -452,9 +463,9 @@ export default function ProjectScopedList({ kind }) {
         subtitle={cfg.subtitle}
         help={cfg.help}
         listEndpoint={listUrl}
-        createEndpoint={cfg.create}
+        createEndpoint={mayWrite ? cfg.create : null}
         patchEndpoint={
-          cfg.create && entityName
+          cfg.create && entityName && mayWrite
             ? (r) => (
                 BUG55_DEDICATED_ROUTERS[entityName]
                   ? `${BUG55_DEDICATED_ROUTERS[entityName]}/${r.id}`
@@ -462,13 +473,14 @@ export default function ProjectScopedList({ kind }) {
               )
             : null
         }
-        deleteEndpoint={cfg.create && entityName ? (r) => `/crud/${entityName}/${r.id}` : null}
+        deleteEndpoint={cfg.create && entityName && mayWrite ? (r) => `/crud/${entityName}/${r.id}` : null}
+        canDeleteRow={canDeleteRow}
         testidPrefix={kind}
         columns={decoratedColumns}
         formFields={cfg.form}
         buildPayload={cfg.buildPayload ? (form, ed) => cfg.buildPayload(form, activeId) : null}
         editReasonConfig={BUG55_EDIT_REASON_CONFIG[entityName] || null}
-        customAddButton={cfg.galleryEventKind && KIND_TO_CREATE_EVENT[kind] ? (
+        customAddButton={cfg.galleryEventKind && KIND_TO_CREATE_EVENT[kind] && mayWrite ? (
           <Button data-testid={`${kind}-add-via-dr`} onClick={routeToTodaysDr}
             disabled={routing} className="bg-blue-600 hover:bg-blue-700 disabled:opacity-50 gap-1">
             {routing ? "Opening today's DR…" : "New on today's DR"}

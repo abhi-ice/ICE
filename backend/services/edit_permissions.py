@@ -937,3 +937,62 @@ async def ensure_can_change_linked_report(ctx: dict, *records) -> None:
             from services.project_access import check_project_access
             await check_project_access(ctx, dr.get("project_id"), write=True)
             ensure_can_change_draft(ctx, dr)
+
+
+async def ensure_can_write_field_record(ctx: dict, *records) -> None:
+    """For the routes that add or change a delay, safety event, quality
+    issue, RFI or coordination event (2026-11-30 regression fixes): the
+    read-only roles are refused whether or not the record is filed on a
+    daily report (before this, a record not filed on a report went through
+    for the viewer), then the daily report rules above apply."""
+    from auth import ensure_field_record_writer
+    # Report-linked records first, so their refusal keeps the daily report
+    # wording the phone already shows.
+    await ensure_can_change_linked_report(ctx, *records)
+    ensure_field_record_writer(ctx)
+
+
+# Deleting a field record (2026-11-30 regression fixes). A superintendent
+# keeps deleting what they logged themselves, but not other people's records.
+# Who logged a record is stored under different names by the different
+# routes (reported_by on delays, safety events and quality issues,
+# created_by on RFIs and most others, created_by_user_id on coordination
+# events).
+RECORD_CREATOR_FIELDS = ("reported_by", "created_by", "created_by_user_id")
+FIELD_RECORD_DELETE_FORBIDDEN = (
+    "Only the person who logged this, an admin or a project manager can "
+    "delete it."
+)
+
+
+def record_creator_ids(record: Optional[dict]) -> set:
+    rec = record or {}
+    return {rec.get(k) for k in RECORD_CREATOR_FIELDS if rec.get(k)}
+
+
+async def ensure_can_delete_field_record(ctx: dict, record: Optional[dict]) -> None:
+    """Refuse the delete unless the caller may write field records AND is an
+    admin / project manager / project executive, the person who logged the
+    record, or the author of the daily report the record is filed on.
+    Refusals are 403s with a plain message."""
+    from auth import ensure_field_record_writer, role_is_manager, report_link_ids
+    ensure_field_record_writer(ctx)
+    user = (ctx or {}).get("user") or {}
+    if role_is_manager(user.get("role") or (ctx or {}).get("role")):
+        return
+    user_id = user.get("id")
+    if user_id and user_id in record_creator_ids(record):
+        return
+    ids = report_link_ids(record)
+    if user_id and ids:
+        db = get_db()
+        tenant_id = (ctx or {}).get("tenant_id")
+        for rid in ids:
+            dr = await db.daily_reports.find_one(
+                tenant_filter(tenant_id, {"id": rid}),
+                {"_id": 0, "prepared_by": 1, "created_by": 1, "submitted_by": 1},
+            )
+            if dr and user_id in {dr.get("prepared_by"), dr.get("created_by"),
+                                  dr.get("submitted_by")}:
+                return
+    raise HTTPException(403, FIELD_RECORD_DELETE_FORBIDDEN)
