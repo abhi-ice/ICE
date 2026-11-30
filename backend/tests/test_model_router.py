@@ -3,10 +3,19 @@ classifier's chat is replaced by a stub."""
 import asyncio
 import os
 
+# Importing the router needs a database address. Set a dummy one only for
+# this import and put the environment back right after: a module-level
+# setdefault leaked "127.0.0.1:1" into every later test in a full run, so
+# all database-backed tests after this file failed to connect.
+_saved = {k: os.environ.get(k) for k in ("MONGO_URL", "DB_NAME")}
 os.environ.setdefault("MONGO_URL", "mongodb://127.0.0.1:1")
 os.environ.setdefault("DB_NAME", "test_router")
-
-from services import model_router as mr
+from services import model_router as mr  # noqa: E402
+for _k, _v in _saved.items():
+    if _v is None:
+        os.environ.pop(_k, None)
+    else:
+        os.environ[_k] = _v
 
 
 def _run(c):

@@ -41,6 +41,42 @@ from routers.calendar_reconciliation_router import calendar_reconciliation  # no
 from services import task_status  # noqa: E402
 from services import lookahead_grid_export as lge  # noqa: E402
 
+_REAL_DB_MOD = None
+
+
+def _real_database_module():
+    """The real backend/database.py, even when a sibling test has put a stub
+    module under the name "database" in sys.modules."""
+    global _REAL_DB_MOD
+    import sys as _sys
+    mod = _sys.modules.get("database")
+    if mod is not None and getattr(mod, "__file__", None):
+        return mod
+    if _REAL_DB_MOD is None:
+        import importlib.util as _ilu
+        _path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "database.py")
+        _spec = _ilu.spec_from_file_location("_real_database_for_tests", _path)
+        _REAL_DB_MOD = _ilu.module_from_spec(_spec)
+        _spec.loader.exec_module(_REAL_DB_MOD)
+    return _REAL_DB_MOD
+
+
+# A sibling test file (test_enterprise_cpm) rebinds get_db/tenant_filter on
+# already-imported service modules to its in-memory stub at import time and
+# never restores them. Put the real ones back for every test here so this
+# file passes in a full run as well as on its own.
+@pytest.fixture(autouse=True)
+def _real_database_bindings(monkeypatch):
+    import sys as _sys
+    _real = _real_database_module()
+    for _name, _mod in list(_sys.modules.items()):
+        if not _mod or not (_name == "database" or _name.startswith(("services.", "routers."))):
+            continue
+        for _attr, _val in (("get_db", _real.get_db), ("tenant_filter", _real.tenant_filter)):
+            if _attr in vars(_mod) and getattr(_mod, _attr) is not _val:
+                monkeypatch.setattr(_mod, _attr, _val)
+
+
 TID = "t-cal"
 DAY_AFTER = date(2026, 11, 27)  # day after Thanksgiving: not a federal holiday
 
@@ -221,6 +257,7 @@ COLLS = ["tasks", "projects", "calendars", "daily_reports", "daily_report_activi
 
 def _run_db(coro_fn):
     async def wrapper():
+        database = _real_database_module()  # the real module, even if a sibling test stubbed it
         database._client, database._db = None, None
         tenant = "t-cal-link-" + uuid.uuid4().hex[:8]
         db = database.get_db()
