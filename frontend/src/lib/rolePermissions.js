@@ -45,7 +45,7 @@ export function isFullAdmin(user) {
 }
 
 // Fields that record who logged a record (they differ by record type).
-const CREATOR_FIELDS = ["reported_by", "created_by", "created_by_user_id"];
+const CREATOR_FIELDS = ["reported_by", "created_by", "created_by_user_id", "opened_by"]; // opened_by: field issues
 
 /** May the user delete this field record? `reportAuthorId` is optional: the
  *  author of the daily report the record is filed on, when the page knows. */

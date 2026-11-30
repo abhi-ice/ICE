@@ -189,10 +189,19 @@ def test_field_issue_roles(db, uid, ok):
     assert (r.status_code == 200) == ok, r.text
     r = c.patch("/api/work-items/wi-open", headers=_h(uid), json={"status": "in_progress"})
     assert (r.status_code == 200) == ok, r.text
+    # Deleting: only whoever logged it, an admin or a project manager
+    # (the field-record delete rule). wi-open was logged by pm1.
     r = c.delete("/api/crud/work-items/wi-open", headers=_h(uid))
-    assert (r.status_code == 200) == ok, r.text
-    if not ok:
+    may_delete_others = uid in ("pm1",)
+    assert (r.status_code == 200) == may_delete_others, r.text
+    if not may_delete_others:
         assert next(w for w in db.work_items.docs if w["id"] == "wi-open")["status"] != "deleted"
+    if ok and not may_delete_others:
+        # ...but a superintendent or foreman may delete one they logged themselves.
+        mine = c.post("/api/work-items", headers=_h(uid),
+                      json={"project_id": P1, "title": "mine", "description": "d"}).json()["id"]
+        r = c.delete(f"/api/crud/work-items/{mine}", headers=_h(uid))
+        assert r.status_code == 200, r.text
 
 
 def test_deleting_a_field_issue_keeps_the_list_working(db):

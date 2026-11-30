@@ -958,7 +958,7 @@ async def ensure_can_write_field_record(ctx: dict, *records) -> None:
 # routes (reported_by on delays, safety events and quality issues,
 # created_by on RFIs and most others, created_by_user_id on coordination
 # events).
-RECORD_CREATOR_FIELDS = ("reported_by", "created_by", "created_by_user_id")
+RECORD_CREATOR_FIELDS = ("reported_by", "created_by", "created_by_user_id", "opened_by")  # opened_by: field issues
 FIELD_RECORD_DELETE_FORBIDDEN = (
     "Only the person who logged this, an admin or a project manager can "
     "delete it."
