@@ -436,13 +436,19 @@ async def dashboard_summary(
     open_safety = await db.safety_events.count_documents({**pf, "status": {"$nin": ["closed", "deleted"]}})
     open_delays = await db.delays.count_documents({**pf, "status": {"$nin": ["resolved", "closed"]}})
     pending_deliveries = await db.deliveries.count_documents({**pf, "status": {"$nin": ["delivered", "received", "rejected"]}})
-    # schedule health: % of critical-path tasks with pct_complete < expected
+    # Schedule health (2026-11-30): the share of critical-path activities
+    # whose percent complete is at least what the plan expects today
+    # (services/schedule_health). It used to be their average percent
+    # complete, which only showed how far along the project was.
     # Unplanned field work is not part of the schedule (2026-11-18).
-    cp_tasks = await db.tasks.find({**pf, "is_critical_path": True, "status": {"$ne": "deleted"}, "created_in_field": {"$ne": True}}, {"_id": 0, "pct_complete": 1}).to_list(2000)
-    schedule_health = 100
-    if cp_tasks:
-        avg_pct = sum(float(t.get("pct_complete") or 0) for t in cp_tasks) / len(cp_tasks)
-        schedule_health = int(round(avg_pct))
+    from services.schedule_health import schedule_health_pct
+    from services.site_time import project_today, project_tz
+    cp_tasks = await db.tasks.find(
+        {**pf, "is_critical_path": True, "status": {"$ne": "deleted"}, "created_in_field": {"$ne": True}},
+        {"_id": 0, "pct_complete": 1, "status": 1, "planned_start": 1, "planned_finish": 1},
+    ).to_list(2000)
+    tz = await project_tz(db, ctx["tenant_id"], project_id) if project_id else None
+    schedule_health = schedule_health_pct(cp_tasks, project_today(tz))
     return {
         "active_projects": active_projects,
         "open_rfis": open_rfis,

@@ -19,6 +19,7 @@ from database import get_db, tenant_filter
 from auth import require_tenant
 from services.xlsx_safe import escape_row
 from services.no_work_day import no_work_heading
+from services.date_format import format_date_mmddyyyy
 
 
 router = APIRouter(tags=["calendar-reconciliation"])
@@ -35,10 +36,23 @@ async def _build_rows(tenant_id: str, project_id: str,
                        start: date, end: date) -> list[dict]:
     """Per-date aggregation: pull project_calendar_days for the range,
     sum daily_report_activities aggregates per report_date, then merge.
-    Dates in range that have neither calendar row nor DR fall back to a
-    Mon-Fri working-day default (mirrors the cascade engine's working
-    day fallback in services.gating_entities)."""
+
+    Working days (2026-11-30): a day counts as worked only when
+      * the project's calendar works that weekday (its workweek; Monday
+        to Friday without a calendar), or a per-day calendar row says so;
+      * it is not a holiday on the project's calendar (its holidays, extra
+        holidays and, unless switched off, the federal holidays) and not a
+        holiday on a per-day calendar row;
+      * no daily report for that date declares it a no-work day (rain,
+        site closed and so on).
+    Before this, project holidays (Thanksgiving, the day after) and no-work
+    reports still showed as working days. See services/project_calendar."""
     db = get_db()
+    from services.project_calendar import project_calendar_rules
+    proj = await db.projects.find_one(
+        tenant_filter(tenant_id, {"id": project_id}), {"_id": 0, "calendar_id": 1},
+    )
+    workweek, holidays = await project_calendar_rules(db, tenant_id, proj)
 
     # Calendar rows
     cal_docs = await db.project_calendar_days.find(
@@ -100,13 +114,20 @@ async def _build_rows(tenant_id: str, project_id: str,
     while cur <= end:
         key = cur.isoformat()
         cal = cal_by_date.get(key)
-        is_working = (cal["is_working_day"] if cal else (cur.weekday() < 5))
         dr = dr_by_date.get(key)
         agg = agg_by_dr.get(dr["id"]) if dr else None
+        is_holiday = cur in holidays or bool(cal.get("is_holiday") if cal else False)
+        is_no_work = bool(dr.get("is_no_work_day")) if dr else False
+        if cal and cal.get("is_working_day") is not None:
+            base_working = bool(cal.get("is_working_day"))
+        else:
+            base_working = cur.weekday() in workweek
+        is_working = base_working and not is_holiday and not is_no_work
         row = {
             "date": key,
+            "date_display": format_date_mmddyyyy(key),
             "is_working_day": bool(is_working),
-            "is_holiday": bool(cal.get("is_holiday")) if cal else False,
+            "is_holiday": is_holiday,
             "is_building_closed": bool(cal.get("is_building_closed")) if cal else False,
             "is_restricted_access": bool(cal.get("is_restricted_access")) if cal else False,
             "notes": (cal.get("notes") if cal else None),
@@ -120,7 +141,7 @@ async def _build_rows(tenant_id: str, project_id: str,
             # Addition 3 -- explicit no-work-day acknowledgment surfaces
             # in TIA Section 11. Rendered ONLY for submitted DRs since
             # the field is set at submit time and unset on draft DRs.
-            "is_no_work_day": bool(dr.get("is_no_work_day")) if dr else False,
+            "is_no_work_day": is_no_work,
             "no_work_reason": (dr.get("no_work_reason") if dr else None),
             "no_work_note": (dr.get("no_work_note") if dr else None),
             # "No work day — <reason>" (services/no_work_day), else None.
@@ -156,6 +177,8 @@ async def calendar_reconciliation(
 
     # Summary aggregates
     working_days = sum(1 for r in rows if r["is_working_day"])
+    holiday_days = sum(1 for r in rows if r["is_holiday"])
+    no_work_days = sum(1 for r in rows if r["is_no_work_day"])
     calendar_days = len(rows)
     total_prod_hours = round(sum(r["production_hours"] for r in rows), 2)
     total_weather_hours = round(sum(r["weather_impact_hours"] for r in rows), 2)
@@ -168,6 +191,8 @@ async def calendar_reconciliation(
         "date_range_end": end.isoformat(),
         "calendar_days": calendar_days,
         "working_days": working_days,
+        "holiday_days": holiday_days,
+        "no_work_days": no_work_days,
         "total_production_hours": total_prod_hours,
         "total_weather_impact_hours": total_weather_hours,
         "total_delay_hours": total_delay_hours,
@@ -212,7 +237,7 @@ async def calendar_reconciliation_csv(
         # escape_row: notes / weather text are typed by users; a leading
         # '=' must not become a live formula when the CSV is opened.
         w.writerow(escape_row([
-            r["date"],
+            r["date_display"],
             "Y" if r["is_working_day"] else "N",
             "Y" if r["is_holiday"] else "",
             "Y" if r["is_building_closed"] else "",

@@ -12,8 +12,8 @@ import { formatDateDisplay } from "../lib/dateUtil";
 // single-number content. Now px-3 py-2.5 / text-2xl with row-rhythm
 // label so the 6-tile band reads as a compact scoreboard instead of 6
 // dashboard cards.
-const Tile = ({ label, value, icon: Icon, tone = "slate", testid, delta }) => (
-  <div data-testid={testid} className="bg-card border border-border rounded-md px-3 py-2.5">
+const Tile = ({ label, value, icon: Icon, tone = "slate", testid, delta, title }) => (
+  <div data-testid={testid} title={title} className="bg-card border border-border rounded-md px-3 py-2.5">
     <div className="flex items-center gap-1.5 text-[11px] max-md:text-xs font-medium text-muted-foreground">
       <Icon className="h-3.5 w-3.5" /> {label}
     </div>
@@ -83,7 +83,8 @@ export default function Dashboard() {
           <Tile testid="kpi-open-delays" label="Open delays" value={summary.open_delays ?? 0} icon={Clock} tone="amber" />
           <Tile testid="kpi-pending-deliveries" label="Pending deliveries" value={summary.pending_deliveries ?? 0} icon={Truck} tone="amber" />
           <Tile testid="kpi-safety" label="Open safety events" value={summary.open_safety_events} icon={ShieldAlert} tone="red" />
-          <Tile testid="kpi-schedule-health" label="Schedule health" value={`${summary.schedule_health_pct}%`} icon={Activity} tone="emerald" />
+          <Tile testid="kpi-schedule-health" label="Schedule health" value={`${summary.schedule_health_pct}%`} icon={Activity} tone="emerald"
+            title="Share of critical-path activities that are on track today: their percent complete is at least what the plan expects by today (0% before the planned start, 100% by the planned finish, a straight line in between). Activities not due yet count as on track." />
         </div>
       )}
 
@@ -118,8 +119,21 @@ export default function Dashboard() {
                       </span>
                     )}
                   </td>
-                  {/* Finish shows the slipped (projected) date when there is one. */}
-                  <td className="font-mono text-xs" data-label="Finish">{formatDateDisplay(t.projected_finish_date || t.planned_finish)}</td>
+                  {/* Finish shows the slipped (projected) date when there is one.
+                      An overdue activity is overdue because its PLANNED finish has
+                      passed, so that date is shown too; otherwise the red badge
+                      sat next to a future (forecast) date with no explanation. */}
+                  <td className="font-mono text-xs" data-label="Finish">
+                    {t.overdue && t.planned_finish ? (
+                      <span data-testid={`dash-task-finish-${t.activity_code}`}
+                        title="Planned finish has passed and the activity is not complete. The second date is the current forecast.">
+                        <span className="text-red-700">Planned {formatDateDisplay(t.planned_finish)}</span>
+                        {t.projected_finish_date && t.projected_finish_date !== t.planned_finish && (
+                          <span className="block text-muted-foreground">Forecast {formatDateDisplay(t.projected_finish_date)}</span>
+                        )}
+                      </span>
+                    ) : formatDateDisplay(t.projected_finish_date || t.planned_finish)}
+                  </td>
                   <td className="tabular-nums" data-label="%">{Math.round(Number(t.pct_complete) || 0)}%</td>
                 </tr>
               ))}

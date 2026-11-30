@@ -4,7 +4,7 @@
 import { useEffect, useState, useCallback } from "react";
 import { CalendarClock, Download, Search } from "lucide-react";
 import api from "../lib/api";
-import { localTodayISO, localISODate } from "../lib/dateUtil";
+import { localTodayISO, localISODate, formatDateDisplay } from "../lib/dateUtil";
 import { useProjects } from "../lib/projects";
 import { toast } from "../components/ui/sonner";
 
@@ -127,7 +127,7 @@ export default function CalendarReconciliation() {
               <tbody>
                 {(data.rows || []).map((r) => (
                   <tr key={r.date} data-testid={`reconciliation-row-${r.date}`} className={rowTone(r)}>
-                    <td className="p-2 border border-slate-200 font-mono">{r.date}</td>
+                    <td className="p-2 border border-slate-200 font-mono">{formatDateDisplay(r.date)}</td>
                     <td className="p-2 border border-slate-200 text-center">{r.is_working_day ? "✓" : ""}</td>
                     <td className="p-2 border border-slate-200 text-center">{r.is_holiday ? "✓" : ""}</td>
                     <td className="p-2 border border-slate-200 text-center">{r.is_building_closed ? "✓" : ""}</td>
