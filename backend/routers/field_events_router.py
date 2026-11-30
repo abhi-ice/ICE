@@ -590,6 +590,15 @@ async def get_delay(delay_id: str, ctx: dict = Depends(require_tenant)):
     return Delay(**_enrich_delay_for_read(d))
 
 
+# Fields written when a delay is resolved. Cleared when it is reopened
+# (see update_delay); the audit trail keeps the old values.
+DELAY_RESOLUTION_FIELDS = (
+    "resolved_date", "resolved_note", "resolved_by_user_id",
+    "actual_impact_days", "cpm_impact_summary", "released_float_on_resolution",
+)
+_DELAY_RESOLUTION_LIST_FIELDS = {"cpm_impact_summary", "released_float_on_resolution"}
+
+
 @router.patch("/delays/{delay_id}", response_model=Delay)
 async def update_delay(delay_id: str, payload: DelayUpdate, ctx: dict = Depends(require_tenant)):
     db = get_db()
@@ -706,7 +715,8 @@ async def update_delay(delay_id: str, payload: DelayUpdate, ctx: dict = Depends(
         #     status=resolved is in the PATCH, and since 2026-07-03 also
         #     when resolved_date OR impact_start_date is patched while
         #     the delay stays resolved); a transition OUT of resolved
-        #     leaves the stamp alone (audit trail).
+        #     clears the stamp (2026-11-30, see "Reopening" below; the
+        #     audit trail keeps the old value).
         try:
             from services.working_days import working_days_between
             from datetime import date as _date
@@ -743,13 +753,39 @@ async def update_delay(delay_id: str, payload: DelayUpdate, ctx: dict = Depends(
                 "Part L-3 actual_impact_days computation failed for "
                 "delay=%s: %s", delay_id, exc,
             )
+    # Reopening (2026-11-30): a delay moving from resolved back to open (or
+    # in progress) must not keep its old resolution behind. Left in place,
+    # resolved_date / resolved_note / actual_impact_days made an open delay
+    # look resolved and the time impact analysis counted it as 0 days
+    # instead of its estimate. The values are cleared here; the UPDATE
+    # audit below keeps the before-image and a DELAY_REOPENED entry records
+    # exactly what was cleared, so the history is not lost.
+    _reopening = (
+        before.get("status") == "resolved"
+        and "status" in updates
+        and updates["status"] != "resolved"
+    )
+    _cleared_resolution: dict = {}
+    if _reopening:
+        _cleared_resolution = {
+            k: before.get(k) for k in DELAY_RESOLUTION_FIELDS
+            if before.get(k) not in (None, [], "")
+        }
+        for k in DELAY_RESOLUTION_FIELDS:
+            updates[k] = [] if k in _DELAY_RESOLUTION_LIST_FIELDS else None
+    elif updates.get("status", before.get("status")) != "resolved":
+        # A delay that is not resolved does not take a resolution: a stray
+        # resolved_date / resolved_note on an open delay is not stored.
+        for k in DELAY_RESOLUTION_FIELDS:
+            updates.pop(k, None)
     # Any AI-report write also stamps generated_at
     if "ai_report" in updates:
         updates["ai_report_generated_at"] = utc_now().isoformat()
 
-    await db.delays.update_one(
-        tenant_filter(ctx["tenant_id"], {"id": delay_id}), {"$set": updates},
-    )
+    if updates:
+        await db.delays.update_one(
+            tenant_filter(ctx["tenant_id"], {"id": delay_id}), {"$set": updates},
+        )
     after = await db.delays.find_one(tenant_filter(ctx["tenant_id"], {"id": delay_id}), {"_id": 0})
 
     # Bucket C1 Phase 5 — when a delay transitions to resolved, compute
@@ -800,6 +836,22 @@ async def update_delay(delay_id: str, payload: DelayUpdate, ctx: dict = Depends(
     await write_audit(tenant_id=ctx["tenant_id"], table_name="delays", op="UPDATE",
                       record_id=delay_id, before=before, after=after,
                       actor_id=ctx["user"]["id"], request_id=ctx["request_id"])
+
+    if _reopening:
+        try:
+            await write_audit(
+                tenant_id=ctx["tenant_id"], table_name="delays",
+                op="DELAY_REOPENED", record_id=delay_id,
+                before={"status": before.get("status"), **_cleared_resolution},
+                after={"status": after.get("status")},
+                actor_id=ctx["user"]["id"], request_id=ctx["request_id"],
+            )
+        except Exception:
+            import logging
+            logging.getLogger("field_events_router").warning(
+                "DELAY_REOPENED audit failed for delay=%s", delay_id,
+                exc_info=True,
+            )
 
     # CPM Part L-3 (2026-05-16) -- DELAY_RESOLVED audit op fires only
     # on the open -> resolved transition. Captures the variance

@@ -11,6 +11,8 @@ import { toast } from "./ui/sonner";
 import { confirmAction } from "../lib/confirmAction";
 import { singularTitle, inSentence } from "../lib/listLabels";
 import { firstMissingRequired } from "../lib/requiredFields";
+import { visibleFormFields } from "../lib/recordCloseOut";
+import FormField from "./CrudFormField";
 
 /**
  * Props:
@@ -20,7 +22,12 @@ import { firstMissingRequired } from "../lib/requiredFields";
  *   patchEndpoint    function (record) => path. If null, hides edit.
  *   deleteEndpoint   function (record) => path. If null, hides delete.
  *   columns          [{key, label, render?(row)}]
- *   formFields       [{key, label, type: 'text'|'number'|'date'|'select'|'textarea'|'checkbox', options?: [{value,label}], required?, default?}]
+ *   formFields       [{key, label, type: 'text'|'number'|'date'|'select'|'textarea'|'checkbox', options?: [{value,label}], required?, default?, editOnly?}]
+ *                    editOnly: shown only when changing an existing record
+ *                    (for example Status on safety events), never on a new one.
+ *   preparePatch     optional (patchBody, row) => patchBody; last say on the
+ *                    change sent when saving an edit (for example adding the
+ *                    closing date when the status moves to closed).
  *   buildPayload     optional (form, ctx) => payload — defaults to identity
  *   testidPrefix     for data-testid hooks
  *   refreshKey       changes → triggers reload
@@ -42,8 +49,7 @@ import { firstMissingRequired } from "../lib/requiredFields";
  *                        minChars?: number           // default 10
  *                      }
  *                    Allowed=empty-set means "no status-only path" --
- *                    every edit requires a reason on a locked DR
- *                    (used for safety_events, which has no status field).
+ *                    every edit requires a reason on a locked DR.
  */
 const EDIT_REASON_MIN_DEFAULT = 10;
 
@@ -63,6 +69,7 @@ export default function CrudList({
   // rules, lib/rolePermissions). Not given = shown, as before.
   canEditRow = null,
   canDeleteRow = null,
+  preparePatch = null,
 }) {
   // "Deliveries" -> "Delivery" (cutting the last "s" gave "Deliverie").
   const singularName = singular || singularTitle(title);
@@ -94,7 +101,7 @@ export default function CrudList({
 
   const startCreate = () => {
     const def = {};
-    formFields.forEach((f) => { def[f.key] = f.default ?? (f.type === "checkbox" ? false : ""); });
+    visibleFormFields(formFields, null).forEach((f) => { def[f.key] = f.default ?? (f.type === "checkbox" ? false : ""); });
     setForm(def); setEditing(null); setOpen(true);
     setEditReason(""); setEditLockedDr(false);
   };
@@ -219,10 +226,11 @@ export default function CrudList({
         // Bug #54 -- attach edit_reason on PATCH when supplied. Empty
         // is omitted (backend doesn't need it on draft DRs or on
         // status-only patches via Bug #49 exemption).
+        const finalBody = preparePatch ? preparePatch(patchBody, editing) : patchBody;
         if (editReason && editReason.trim()) {
-          patchBody.edit_reason = editReason.trim();
+          finalBody.edit_reason = editReason.trim();
         }
-        await api.patch(patchEndpoint(editing), patchBody);
+        await api.patch(patchEndpoint(editing), finalBody);
         toast.success("Saved");
       } else {
         // CREATE -- full payload via buildPayload (which injects
@@ -357,7 +365,7 @@ export default function CrudList({
         <DialogContent className="max-w-lg">
           <DialogHeader><DialogTitle>{editing ? `Edit ${inSentence(singularName)}` : `New ${inSentence(singularName)}`}</DialogTitle></DialogHeader>
           <div className="space-y-3">
-            {formFields.map((f) => (
+            {visibleFormFields(formFields, editing).map((f) => (
               <FormField key={f.key} f={f} value={form[f.key]} onChange={(v) => setForm({ ...form, [f.key]: v })} testidPrefix={testidPrefix} />
             ))}
             {/* Bug #54 (2026-05-13) -- edit_reason textarea for field
@@ -368,10 +376,11 @@ export default function CrudList({
                 (status-only) vs required (field edit). */}
             {editing && editLockedDr && editReasonConfig && (
               <div className="pt-2 border-t border-slate-100">
-                <label className="field-label">
+                <label className="field-label" htmlFor={`${testidPrefix}-edit-reason`}>
                   Edit reason{isFieldEditCrud ? " *" : " (optional for status-only)"}
                 </label>
                 <textarea
+                  id={`${testidPrefix}-edit-reason`}
                   data-testid={`${testidPrefix}-edit-reason`}
                   rows={2}
                   value={editReason}
@@ -397,39 +406,3 @@ export default function CrudList({
   );
 }
 
-function FormField({ f, value, onChange, testidPrefix }) {
-  const id = `${testidPrefix}-field-${f.key}`;
-  if (f.type === "checkbox") {
-    return (
-      <label className="flex items-center gap-2 text-sm">
-        <input data-testid={id} type="checkbox" checked={!!value} onChange={(e) => onChange(e.target.checked)} />
-        {f.label}
-      </label>
-    );
-  }
-  if (f.type === "select") {
-    return (
-      <div>
-        <label className="field-label">{f.label}{f.required && " *"}</label>
-        <select data-testid={id} value={value ?? ""} onChange={(e) => onChange(e.target.value)} className="w-full h-9 px-2 rounded border border-slate-200 text-sm max-md:min-h-[44px]">
-          <option value="">Select…</option>
-          {(f.options || []).map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
-        </select>
-      </div>
-    );
-  }
-  if (f.type === "textarea") {
-    return (
-      <div>
-        <label className="field-label">{f.label}{f.required && " *"}</label>
-        <textarea data-testid={id} value={value ?? ""} onChange={(e) => onChange(e.target.value)} className="w-full p-2 rounded border border-slate-200 text-sm h-24" />
-      </div>
-    );
-  }
-  return (
-    <div>
-      <label className="field-label">{f.label}{f.required && " *"}</label>
-      <input data-testid={id} type={f.type || "text"} value={value ?? ""} onChange={(e) => onChange(e.target.value)} className="w-full h-9 px-3 rounded border border-slate-200 max-md:min-h-[44px]" />
-    </div>
-  );
-}
