@@ -25,6 +25,7 @@ import { formatDateDisplay } from "../lib/dateUtil";
 import { useCurrentUser } from "../lib/drPermissions";
 import { canWriteRecordKind, readOnlyNote } from "../lib/recordPermissions";
 import { useRolePermissions } from "../lib/rolePermissions";
+import { SAFETY_STATUS, QC_STATUS, withCloseOutStamp, formatUsd } from "../lib/recordCloseOut";
 
 // Columns that hold a plain date (YYYY-MM-DD) and are shown as MM/DD/YYYY.
 const DATE_COLUMN_KEYS = new Set(["date", "date_initiated", "delivery_date", "due_date", "resolved_date"]);
@@ -47,7 +48,8 @@ const DELIVERY_STATUS = [
   { value: "cancelled", label: "Cancelled" },
 ];
 const DELIVERY_STATUS_LABEL = Object.fromEntries(DELIVERY_STATUS.map((s) => [s.value, s.label]));
-const usd = (n) => `$${Number(n).toLocaleString("en-US", { minimumFractionDigits: 0, maximumFractionDigits: 2 })}`;
+// Money always shows cents: "$12,500.50", not "$12,500.5".
+const usd = formatUsd;
 const SEVERITY_LMH = ["low", "moderate", "high"].map((s) => ({ value: s, label: s }));
 const SEVERITY_QC = ["minor", "major", "critical"].map((s) => ({ value: s, label: s }));
 // Phase C — backend Severity enum is minor/moderate/major/critical for both QC + Safety.
@@ -182,7 +184,7 @@ const KIND_CONFIG = {
     form: [
       { key: "title", label: "Title", required: true },
       { key: "description", label: "Description", type: "textarea", required: true },
-      { key: "amount_usd", label: "Amount (USD)", type: "number" },
+      { key: "amount_usd", label: "Amount (USD)", type: "number", step: "0.01" },
       { key: "time_extension_days", label: "Time extension (days)", type: "number" },
     ],
     buildPayload: (form, projectId) => ({ project_id: projectId, ...form }),
@@ -231,8 +233,14 @@ const KIND_CONFIG = {
       { key: "description", label: "Describe the event", type: "textarea", required: true },
       { key: "event_type", label: "Type", type: "select", options: SAFETY_TYPES, default: "near_miss" },
       { key: "severity", label: "Severity", type: "select", options: SEVERITY_FULL, default: "minor" },
+      // 2026-11-30: Status and a closing note, shown when changing an event,
+      // so it can be closed from this page. Changing only these sends only
+      // status fields, which the server treats as a close-out.
+      { key: "status", label: "Status", type: "select", options: SAFETY_STATUS, editOnly: true },
+      { key: "closed_note", label: "Closing note", type: "textarea", editOnly: true },
     ],
     buildPayload: (form, projectId) => ({ project_id: projectId, ...form }),
+    preparePatch: (body, row) => withCloseOutStamp("safety-events", body, row),
   },
   "qc-issues": {
     // Phase C — simplified to description + severity. Spec section field removed.
@@ -253,8 +261,13 @@ const KIND_CONFIG = {
       { key: "date", label: "Date", type: "date" },
       { key: "description", label: "Describe the issue", type: "textarea", required: true },
       { key: "severity", label: "Severity", type: "select", options: SEVERITY_FULL, default: "minor" },
+      // 2026-11-30: Status and resolution notes when changing an issue (see
+      // safety events above).
+      { key: "status", label: "Status", type: "select", options: QC_STATUS, editOnly: true },
+      { key: "resolution_notes", label: "Resolution notes", type: "textarea", editOnly: true },
     ],
     buildPayload: (form, projectId) => ({ project_id: projectId, ...form }),
+    preparePatch: (body, row) => withCloseOutStamp("qc-issues", body, row),
   },
   locations: {
     title: "Locations",
@@ -327,22 +340,20 @@ const BUG55_DEDICATED_ROUTERS = {
 // (services/edit_permissions.py). minChars not specified -> default 10
 // to match the backend's EDIT_REASON_MIN_LEN constant.
 //
-// safety-events: status / closed_note / closed_date were added to
-// SafetyEventUpdate as part of Bug #55. The form fields (form: [...]
-// above) don't yet expose them -- the close flow there is a follow-up
-// (status field will be added when the close UX is designed). Until
-// then, every standalone safety-event edit counts as a field edit and
-// will require edit_reason. That's the correct default; the editReason
-// gate is opt-in via this config + parent-DR-lock detection.
+// safety-events: status / closed_note / closed_date (SafetyEventUpdate,
+// Bug #55). Since 2026-11-30 the edit form shows Status and Closing note;
+// changing only those (plus the closing date added by preparePatch) is a
+// status-only change, so no edit reason is asked and the server's
+// close-out path applies. Any other field change still needs a reason on
+// a locked daily report.
 //
 // rfis: status / answer / date_responded mirror RfiUpdate's status-
 // only fields. Note "answer" is the form-side field name (Pydantic
 // alias from Bug #55 step 1); the diff in CrudList compares form-state
 // keys vs the original row, so it must use the form-side name.
 //
-// qc-issues: form fields don't yet expose status / resolution_notes
-// for the close flow -- same deferred-UX situation as safety-events.
-// Config is in place so the wiring works once the form is extended.
+// qc-issues: same as safety-events, with Status / Resolution notes in the
+// edit form and resolved_at added when the issue is resolved or closed.
 const BUG55_EDIT_REASON_CONFIG = {
   "rfis": {
     allowedFields: new Set(["status", "answer", "date_responded"]),
@@ -530,6 +541,7 @@ export default function ProjectScopedList({ kind }) {
         formFields={cfg.form}
         buildPayload={cfg.buildPayload ? (form, ed) => cfg.buildPayload(form, activeId) : null}
         editReasonConfig={BUG55_EDIT_REASON_CONFIG[entityName] || null}
+        preparePatch={cfg.preparePatch || null}
         customAddButton={writeOk && cfg.galleryEventKind && KIND_TO_CREATE_EVENT[kind] ? (
           <Button data-testid={`${kind}-add-via-dr`} onClick={routeToTodaysDr}
             disabled={routing} className="bg-blue-600 hover:bg-blue-700 disabled:opacity-50 gap-1">

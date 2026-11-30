@@ -408,6 +408,11 @@ async def _gather_data(
     from services.site_time import project_today as _ptoday
     as_of = min(end, _ptoday(project.get("timezone")))
     for d in delays:
+        if not _resolution_counts(d):
+            # Reopened delay still carrying old resolution fields: the
+            # report must not show it as resolved or count its old actual.
+            for _k in ("resolved_date", "resolved_note", "actual_impact_days"):
+                d[_k] = None
         days, source = delay_length_days(d, as_of)
         d["entered_delay_days"] = d.get("delay_days")
         d["delay_days"] = days
@@ -635,13 +640,26 @@ def _num(v) -> Optional[float]:
         return None
 
 
+# Statuses under which a delay's resolution fields (resolved_date,
+# actual_impact_days) mean something. A delay that was resolved and then
+# reopened may still carry them on older records; they are ignored then.
+_RESOLVED_DELAY_STATUSES = {"resolved", "closed"}
+
+
+def _resolution_counts(d: dict) -> bool:
+    """True when the delay's resolution fields should be read: the delay is
+    resolved, or it is an older record with no status at all."""
+    status = str(d.get("status") or "").strip().lower()
+    return not status or status in _RESOLVED_DELAY_STATUSES
+
+
 def _days_open(d: dict, as_of: date) -> Optional[int]:
     """Calendar days from the log date to the resolved date (or to as_of
     while the delay is still open). None when the log date is unknown."""
     logged = _as_date(d.get("logged_date") or d.get("date"))
     if logged is None:
         return None
-    resolved = _as_date(d.get("resolved_date"))
+    resolved = _as_date(d.get("resolved_date")) if _resolution_counts(d) else None
     stop = resolved if resolved else as_of
     return max(0, (stop - logged).days)
 
@@ -653,7 +671,8 @@ def delay_length_days(d: dict, as_of: date) -> tuple[float, str]:
     logged from a daily report leave empty, so every delay showed 0 days.
     The first of these that is present wins:
       1. delay_days typed on the delay (older records);
-      2. actual_impact_days, the working days counted when it was resolved;
+      2. actual_impact_days, the working days counted when it was resolved
+         (read only while the delay is still resolved);
       3. the largest estimated impact on any linked activity
          (per_task_impacts.projected_impact_days; linked activities run side
          by side, so the impacts are not added up);
@@ -663,7 +682,9 @@ def delay_length_days(d: dict, as_of: date) -> tuple[float, str]:
     typed = _num(d.get("delay_days"))
     if typed is not None and typed > 0:
         return round(typed, 2), "entered"
-    actual = _num(d.get("actual_impact_days"))
+    # A delay that is open again (reopened after being resolved) is measured
+    # like any open delay: an old actual impact no longer applies.
+    actual = _num(d.get("actual_impact_days")) if _resolution_counts(d) else None
     if actual is not None:
         return round(actual, 2), "actual impact (working days)"
     est = [_num((i or {}).get("projected_impact_days")) for i in (d.get("per_task_impacts") or [])
