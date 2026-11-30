@@ -393,7 +393,12 @@ async def get_pending_suggestions_for_current_user(
             tenant_id=ctx["tenant_id"], user_id=ctx["user"]["id"],
             user_role=_user_role(ctx), project_id=project_id,
         )
-        if not ok:
+        # Follows the per-project access switch (watch only while it is
+        # off), like the rest of the project's pages (2026-11-30).
+        from services.project_access import older_read_check_allows
+        if not await older_read_check_allows(
+                ctx, project_id, assigned=ok,
+                route="/api/users/current/pending-suggestions"):
             raise HTTPException(404, "Project not found")
     out = await fs.get_pending_suggestions_for_user(
         tenant_id=ctx["tenant_id"],

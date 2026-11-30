@@ -13,6 +13,7 @@ import CoordinationEventForm from "../components/forms/CoordinationEventForm";
 import { useUrlState } from "../lib/useUrlState";
 import { useNavigate } from "react-router-dom";
 import { navigateToTodaysDrForCreate } from "../lib/todaysDr";
+import { useRolePermissions } from "../lib/rolePermissions";
 
 const TOPIC_LABELS = {
   tenant_access: "Tenant access",
@@ -43,6 +44,8 @@ export default function CoordinationEvents() {
   const [rows, setRows] = useState([]);
   const [loading, setLoading] = useState(false);
   const [open, setOpen] = useState(false);
+  // 2026-11-30 -- the read-only roles see no New button.
+  const perms = useRolePermissions();
   // Bucket D Fix H -- filters mirrored to URL.
   const [filters, setFilters] = useUrlState({ topic: "", channel: "", direction: "", date_from: "", date_to: "" });
 
@@ -79,8 +82,10 @@ export default function CoordinationEvents() {
           <h1 className="text-2xl font-semibold tracking-tight">Coordination log</h1>
           <p className="text-sm text-slate-500 page-desc">Every email, call, meeting, and letter that affects schedule or scope. TIA-ready.</p>
         </div>
-        <CoordinationNewButton projectId={activeId}
-          fallbackOpen={() => setOpen(true)} />
+        {perms.canWriteFieldRecords && (
+          <CoordinationNewButton projectId={activeId}
+            fallbackOpen={() => setOpen(true)} />
+        )}
       </div>
 
       {/* Filter bar */}

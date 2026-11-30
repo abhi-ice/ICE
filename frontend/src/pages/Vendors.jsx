@@ -18,6 +18,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from "../components/
 import api from "../lib/api";
 import { confirmAction } from "../lib/confirmAction";
 import FieldLabel from "../components/forms/FieldLabel";
+import { useRolePermissions } from "../lib/rolePermissions";
 
 const BLANK = {
   name: "", trades: [], contact_name: "", contact_email: "",
@@ -56,6 +57,10 @@ function VendorTable({ kind }) {
   const [importing, setImporting] = useState(false);
   const [importPreview, setImportPreview] = useState(null); // null | { rows: [...], filename }
   const fileInputRef = useRef(null);
+  // 2026-11-30 -- the company list is kept by the office: Add / Import / Edit
+  // for admin, project manager and project executive; Delete for admin and
+  // project manager (the server's rules). Everyone else reads it.
+  const perms = useRolePermissions();
 
   const load = () => api.get(path).then(({ data }) => setRows(data || []));
   useEffect(() => { load(); }, [path]);
@@ -215,6 +220,7 @@ function VendorTable({ kind }) {
             (Template/Import/Add) total ~366px and were clipped by MAIN's
             overflow-x:hidden at 320px; wrapping keeps the primary "Add"
             button reachable. Desktop (>=768px) stays one nowrap row. */}
+        {perms.isManager && (
         <div className="flex items-center gap-2 max-md:flex-wrap">
           <button
             data-testid={`vendors-import-template-${kind}`}
@@ -251,6 +257,7 @@ function VendorTable({ kind }) {
             Add {titleSingular}
           </button>
         </div>
+        )}
       </div>
       <div className="surface p-0 overflow-hidden">
         {/* pt.37: header-only vertical dividers via
@@ -282,19 +289,23 @@ function VendorTable({ kind }) {
                 </td>
                 <td className="px-3 py-2 text-slate-400">{v.contact_phone || "—"}</td>
                 <td className="px-3 py-2 text-right">
-                  <button onClick={() => openEdit(v)} className="text-xs text-slate-400 hover:text-white mr-3 inline-flex items-center gap-1 max-md:min-h-[44px] max-md:px-3">
-                    <Pencil className="h-3 w-3" /> Edit
-                  </button>
-                  <button data-testid={`vendor-delete-${v.id}`}
-                    onClick={() => remove(v)} className="text-xs text-rose-500 hover:text-rose-400 inline-flex items-center gap-1 max-md:min-h-[44px] max-md:px-3">
-                    <Trash2 className="h-3 w-3" /> Delete
-                  </button>
+                  {perms.isManager && (
+                    <button onClick={() => openEdit(v)} className="text-xs text-slate-400 hover:text-white mr-3 inline-flex items-center gap-1 max-md:min-h-[44px] max-md:px-3">
+                      <Pencil className="h-3 w-3" /> Edit
+                    </button>
+                  )}
+                  {perms.canDeleteCompanyListEntry && (
+                    <button data-testid={`vendor-delete-${v.id}`}
+                      onClick={() => remove(v)} className="text-xs text-rose-500 hover:text-rose-400 inline-flex items-center gap-1 max-md:min-h-[44px] max-md:px-3">
+                      <Trash2 className="h-3 w-3" /> Delete
+                    </button>
+                  )}
                 </td>
               </tr>
             ))}
             {!rows.length && (
               <tr><td colSpan={5} className="text-center py-6 text-slate-500 text-sm">
-                No {kind === "subcontractor" ? "subcontractors" : "suppliers"} yet — click "Add {titleSingular}" to create the first one.
+                No {kind === "subcontractor" ? "subcontractors" : "suppliers"} yet{perms.isManager ? ` — click "Add ${titleSingular}" to create the first one.` : "."}
               </td></tr>
             )}
           </tbody>

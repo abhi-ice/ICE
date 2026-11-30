@@ -5,10 +5,14 @@ import { Plus, FileUp, BookOpen, FileText } from "lucide-react";
 import { Button } from "../components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from "../components/ui/dialog";
 import { toast } from "../components/ui/sonner";
+import { useRolePermissions } from "../lib/rolePermissions";
 import FieldLabel from "../components/forms/FieldLabel";
 import SpecViewer from "../components/specs/SpecViewer";
 
 export default function Specs() {
+  // 2026-11-30 -- a project's drawings and specifications are set up by the
+  // office: New and Upload PDF only for admin / project manager.
+  const perms = useRolePermissions();
   const { activeId, projects } = useProjects();
   const [list, setList] = useState([]);
   const [open, setOpen] = useState(false);
@@ -79,7 +83,7 @@ export default function Specs() {
           <h1 className="text-2xl font-semibold tracking-tight">Specifications</h1>
           <p className="text-sm text-slate-500">{project?.name}</p>
         </div>
-        <Dialog open={open} onOpenChange={setOpen}>
+        {perms.isManager && (<Dialog open={open} onOpenChange={setOpen}>
           <DialogTrigger asChild>
             {/* pt.40: primary sbtn, no Plus icon. */}
             <button data-testid="new-spec" className="sbtn sbtn-sm sbtn-primary">New spec</button>
@@ -98,7 +102,7 @@ export default function Specs() {
               <Button data-testid="spec-create" onClick={create} disabled={!form.name} className="bg-blue-600 hover:bg-blue-700">Create</Button>
             </div>
           </DialogContent>
-        </Dialog>
+        </Dialog>)}
       </div>
 
       <div className="surface overflow-hidden">
@@ -124,7 +128,7 @@ export default function Specs() {
                   {s.pdf_page_count > 0 && (
                     <button data-testid={`view-spec-pdf-${s.id}`} onClick={() => setViewSpec(s)} className="text-xs text-blue-600 hover:underline inline-flex items-center gap-1"><FileText className="h-3 w-3" /> View PDF</button>
                   )}
-                  <button data-testid={`upload-spec-${s.id}`} onClick={() => setUploadFor(s)} className="text-xs text-blue-600 hover:underline inline-flex items-center gap-1"><FileUp className="h-3 w-3" /> Upload PDF</button>
+                  {perms.isManager && (<button data-testid={`upload-spec-${s.id}`} onClick={() => setUploadFor(s)} className="text-xs text-blue-600 hover:underline inline-flex items-center gap-1"><FileUp className="h-3 w-3" /> Upload PDF</button>)}
                   {s.total_sections > 0 && (
                     <button data-testid={`open-spec-${s.id}`} onClick={() => openSections(s)} className="text-xs text-blue-600 hover:underline inline-flex items-center gap-1"><BookOpen className="h-3 w-3" /> Open sections</button>
                   )}

@@ -224,6 +224,28 @@ async def check_project_access(ctx: dict, project_id, *, write: bool,
     raise HTTPException(404, NOT_FOUND)
 
 
+async def older_read_check_allows(ctx: dict, project_id, *, assigned: bool,
+                                  route: str = "") -> bool:
+    """For the older always-on project checks on READ panels (resource
+    leveling dashboard, pending suggestions, AI-flagged photos). Before
+    2026-11-30 those refused a caller not assigned to the project whatever
+    the switch said, so with the switch off (watch only) a superintendent
+    could open an unassigned project but some of its panels quietly failed.
+
+    `assigned` is the older check's own answer. Returns True when the read
+    may go ahead: always when assigned; when not assigned, only while the
+    switch is off (watch only), and then the would-be refusal is recorded in
+    project_access_watch like every other route. Returns False when the
+    switch is on (the caller then refuses as before)."""
+    if assigned:
+        return True
+    if is_enforced(ctx):
+        return False
+    if isinstance(project_id, str) and project_id.strip() and ctx:
+        await _record_watch(ctx, project_id, write=False, route=route, blocked=False)
+    return True
+
+
 def _is_write(ctx: dict, default: bool = True) -> bool:
     method = (ctx or {}).get("_pa_method")
     if not method:

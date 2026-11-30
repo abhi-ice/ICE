@@ -9,11 +9,15 @@ import api from "../lib/api";
 import { useProjects } from "../lib/projects";
 import { Button } from "../components/ui/button";
 import { toast } from "../components/ui/sonner";
+import { useRolePermissions } from "../lib/rolePermissions";
 
 pdfjs.GlobalWorkerOptions.workerSrc = `https://cdnjs.cloudflare.com/ajax/libs/pdf.js/${pdfjs.version}/pdf.worker.min.js`;
 
 export default function PolygonEditor() {
   const { activeId, projects } = useProjects();
+  // 2026-11-30 -- room outlines and locations are project setup: only an
+  // admin or a project manager can save them (the server's rule).
+  const perms = useRolePermissions();
   const [floors, setFloors] = useState([]);
   const [floorId, setFloorId] = useState("");
   const [locations, setLocations] = useState([]);
@@ -164,7 +168,7 @@ export default function PolygonEditor() {
           }} variant="outline" disabled={!revisionId || !selectedLoc} className="gap-1">
             <Wand2 className="h-4 w-4" /> AI suggest 1
           </Button>
-          <Button data-testid="pe-detect-all" onClick={async () => {
+          {perms.isManager && (<Button data-testid="pe-detect-all" onClick={async () => {
             if (!revisionId || !floorId) { toast.error("Pick floor + drawing first"); return; }
             toast.info("Claude is reading the plan to identify every room…");
             try {
@@ -176,8 +180,12 @@ export default function PolygonEditor() {
             } catch (e) { toast.error(e.response?.data?.detail || "Auto-detect failed"); }
           }} disabled={!revisionId || !floorId} className="bg-violet-600 hover:bg-violet-700 gap-1">
             <Wand2 className="h-4 w-4" /> AI detect all rooms
-          </Button>
-          <Button data-testid="pe-save" onClick={save} disabled={!isClosed || !selectedLoc} className="bg-blue-600 hover:bg-blue-700 gap-1"><Save className="h-4 w-4" /> Save</Button>
+          </Button>)}
+          {perms.isManager ? (
+            <Button data-testid="pe-save" onClick={save} disabled={!isClosed || !selectedLoc} className="bg-blue-600 hover:bg-blue-700 gap-1"><Save className="h-4 w-4" /> Save</Button>
+          ) : (
+            <span data-testid="pe-view-only" className="text-xs text-slate-500">Only an admin or a project manager can save room outlines.</span>
+          )}
         </div>
       </div>
 

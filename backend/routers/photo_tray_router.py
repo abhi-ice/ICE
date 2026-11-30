@@ -2017,7 +2017,12 @@ async def list_photos_flagged_by_ai(
             tenant_id=ctx["tenant_id"], user_id=ctx["user"]["id"],
             user_role=role, project_id=project_id,
         )
-        if not ok:
+        # Follows the per-project access switch (watch only while it is
+        # off), like the rest of the project's pages (2026-11-30).
+        from services.project_access import older_read_check_allows
+        if not await older_read_check_allows(
+                ctx, project_id, assigned=ok,
+                route="/api/projects/{project_id}/photos-flagged-by-ai"):
             raise HTTPException(404, "Project not found")
     # Walk tray rows with safety concerns + complete analysis.
     q: dict = {

@@ -178,6 +178,18 @@ async def get_dashboard(
     )
     # Build effective filter: intersect requested filter with accessible
     # set. None (admin) = no scoping; explicit empty = no access.
+    if accessible is not None and requested_filter:
+        # Per-project access switch off (watch only): a project the caller
+        # is not assigned to is still shown, and recorded, like the rest of
+        # that project's pages (2026-11-30). Switch on: refused as before.
+        from services.project_access import older_read_check_allows
+        allowed_set = set(accessible)
+        watched = [p for p in requested_filter if p not in allowed_set
+                   and await older_read_check_allows(
+                       ctx, p, assigned=False,
+                       route="/api/resource-leveling/dashboard")]
+        if watched:
+            accessible = list(accessible) + watched
     if accessible is None:
         effective_filter = requested_filter
     else:

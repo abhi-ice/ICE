@@ -300,6 +300,16 @@ _ROLE_WRITE_TOOLS = {
     "scheduling_engineer": {"create_task", "update_task", "mark_task_complete", "update_entity"},
 }
 _ROLE_ENTITY_TYPES = {"submittal_tech": {"submittal"}, "scheduling_engineer": {"task"}}
+_SETUP_ROLES = {"admin", "pm", "px"}
+_SETUP_TOOLS = {"create_floor", "create_location"}
+_SETUP_ENTITY_TYPES = {"floor", "location"}
+# Field records: deleted only by whoever logged them (or the author of the
+# daily report they are filed on), an admin or a project manager
+# (services/edit_permissions.ensure_can_delete_field_record, 2026-11-30).
+_FIELD_RECORD_ENTITY_TYPES = {
+    "delay", "safety_event", "qc_issue", "rfi", "delivery",
+    "change_order", "work_item",
+}
 MAX_WRITES_PER_TURN = 5
 MAX_DELETES_PER_TURN = 1
 _DELETE_WORDS = re.compile(r"\b(delete|remove|erase|get rid of|cancel|void)\b", re.I)
@@ -342,6 +352,15 @@ def _role_refusal(tool: str, args: dict, role: str) -> Optional[str]:
         # Setting status to deleted/archived (or a deleted_at date) is a
         # delete: the same role rules apply.
         tool = "delete_entity"
+    # A project's floors and locations are set up by the office: admin,
+    # project manager or project executive (2026-11-30, same rule as the
+    # screens and the floor / location routes).
+    if role not in _SETUP_ROLES:
+        et = str((args or {}).get("entity_type") or "").lower()
+        if (tool in _SETUP_TOOLS
+                or (tool in ("update_entity", "delete_entity") and et in _SETUP_ENTITY_TYPES)):
+            return ("Not done: only an admin or a project manager can change a "
+                    "project's floors and locations.")
     allowed = _ROLE_WRITE_TOOLS.get(role)
     if allowed is not None and tool not in allowed:
         return (f"Not done: your role ({role or 'unknown'}) can't make this change through "
@@ -2287,6 +2306,25 @@ async def _resolve_short_id(ctx: dict, coll_name: str, target_id):
     return rows[0]["id"] if len(rows) == 1 else target_id
 
 
+async def _delete_own_refusal(ctx: dict, et: str, coll_name: str, target_id) -> Optional[dict]:
+    """An error result when the caller may not delete this field record
+    (not the person who logged it, not the author of its daily report, and
+    not an admin or project manager); None when the delete may go ahead."""
+    if et not in _FIELD_RECORD_ENTITY_TYPES:
+        return None
+    rec = await get_db()[coll_name].find_one(
+        tenant_filter(ctx["tenant_id"], {"id": target_id}), {"_id": 0})
+    if not rec:
+        return None  # the "not found" answer comes from the delete itself
+    from fastapi import HTTPException
+    from services.edit_permissions import ensure_can_delete_field_record
+    try:
+        await ensure_can_delete_field_record(ctx, rec)
+    except HTTPException as e:
+        return {"error": f"Not done: {e.detail}"}
+    return None
+
+
 async def _tool_delete_entity(ctx: dict, args: dict) -> dict:
     """Soft-delete (status='deleted') any record by id or by code lookup."""
     et = args.get("entity_type")
@@ -2309,6 +2347,9 @@ async def _tool_delete_entity(ctx: dict, args: dict) -> dict:
     target_id = await _resolve_short_id(ctx, coll_name, target_id)
     # The record's project must be one the caller is assigned to.
     denied = await _guard_row(ctx, coll_name, target_id, write=True, tool="delete_entity")
+    if denied:
+        return denied
+    denied = await _delete_own_refusal(ctx, et, coll_name, target_id)
     if denied:
         return denied
     res = await coll.update_one(
@@ -2366,6 +2407,11 @@ async def _tool_update_entity(ctx: dict, args: dict) -> dict:
     denied = await _guard_row(ctx, coll_name, target_id, write=True, tool="update_entity")
     if denied:
         return denied
+    if _is_soft_delete({"fields": fields}):
+        # Setting a field record to deleted is a delete: same rule.
+        denied = await _delete_own_refusal(ctx, et, coll_name, target_id)
+        if denied:
+            return denied
     fields["updated_at"] = utc_now().isoformat()
     fields["updated_by"] = ctx["user"]["id"]
     res = await coll.update_one(

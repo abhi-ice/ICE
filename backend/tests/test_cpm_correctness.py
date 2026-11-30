@@ -306,6 +306,9 @@ _auth_mod.require_tenant = lambda: {}
 # Daily-report role guard (2026-11-16) imported by the same routers.
 _auth_mod.require_daily_report_writer = lambda: {}
 _auth_mod.ensure_daily_report_writer_if_linked = lambda *a, **k: None
+# Record role guards (2026-11-30) imported by docs_router.
+_auth_mod.ensure_manager = lambda *a, **k: None
+_auth_mod.ensure_field_record_writer = lambda *a, **k: None
 sys.modules["auth"] = _auth_mod
 
 # Now import the real services. This must come AFTER the stubs above.

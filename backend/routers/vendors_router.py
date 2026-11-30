@@ -16,7 +16,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
 from database import get_db
-from auth import require_tenant
+from auth import require_tenant, ensure_manager
 from audit import write_audit
 from models import gen_id
 
@@ -40,6 +40,12 @@ class VendorOut(VendorIn):
     updated_at: datetime
 
 
+_MANAGE_MESSAGE = {
+    "subcontractor": "Only an admin or a project manager can add or change subcontractors.",
+    "supplier": "Only an admin or a project manager can add or change suppliers.",
+}
+
+
 def _tenant_filter(tenant_id: str, extra: dict | None = None) -> dict:
     q = {"tenant_id": tenant_id}
     if extra:
@@ -57,6 +63,9 @@ async def _list_kind(kind: str, ctx: dict) -> list[dict]:
 
 
 async def _create_kind(kind: str, payload: VendorIn, ctx: dict) -> dict:
+    # The company's subcontractor / supplier list is kept by the office
+    # (2026-11-30): admin, project manager or project executive.
+    ensure_manager(ctx, _MANAGE_MESSAGE[kind])
     db = get_db()
     coll = db.subcontractors if kind == "subcontractor" else db.suppliers
     now = datetime.now(timezone.utc)
@@ -92,6 +101,7 @@ async def _create_kind(kind: str, payload: VendorIn, ctx: dict) -> dict:
 
 
 async def _patch_kind(kind: str, vid: str, payload: dict, ctx: dict) -> dict:
+    ensure_manager(ctx, _MANAGE_MESSAGE[kind])
     db = get_db()
     coll = db.subcontractors if kind == "subcontractor" else db.suppliers
     before = await coll.find_one(

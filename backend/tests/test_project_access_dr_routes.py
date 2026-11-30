@@ -66,7 +66,7 @@ def _seed_records(db):
             "status": "draft", "created_at": created})
         db.daily_reports.docs.append({
             "id": rid + "s", "tenant_id": A, "project_id": pid, "report_date": "2026-10-30",
-            "status": "submitted", "created_at": created, "submitted_by": "super1"})
+            "status": "submitted", "created_at": created, "submitted_by": "super1" if rid == "dr1" else "foreman1"})
     db.daily_report_activities.docs += [
         {"id": "act1", "daily_report_id": "dr1", "activity_code": "A1", "position": 0},
         {"id": "act2", "daily_report_id": "dr2", "activity_code": "A2", "position": 0},

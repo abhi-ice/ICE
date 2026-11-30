@@ -4,6 +4,9 @@ import { ChevronDown, ChevronRight, PanelLeftClose, PanelLeftOpen } from "lucide
 import { SIDEBAR_SECTIONS, APP_BRAND } from "../lib/sidebar";
 import api from "../lib/api";
 import SiteOpsLogo from "./SiteOpsLogo";
+// Admin-only pages are left out of the menu for other roles (2026-11-30).
+import { useCurrentUser } from "../lib/drPermissions";
+import { canSeePage } from "../lib/rolePermissions";
 
 const SECTION_COLLAPSE_KEY = "ice.sidebar.collapsed";
 // 2026-05-19 -- whole-sidebar collapse state. Default = collapsed
@@ -13,6 +16,7 @@ const SECTION_COLLAPSE_KEY = "ice.sidebar.collapsed";
 const RAIL_COLLAPSE_KEY = "ice.sidebar.rail.collapsed";
 
 export default function Sidebar({ onNavigate }) {
+  const user = useCurrentUser();
   const [badges, setBadges] = useState({
     approvals: 0, rfis: 0, submittals: 0, work_items: 0,
     aging: 0, edit_requests: 0, suggestions: 0,
@@ -233,7 +237,7 @@ export default function Sidebar({ onNavigate }) {
                    tray / Delays / Safety / QC issues / Coordination
                    live UNDER Daily reports" structure is preserved. */
                 <div className={`space-y-0.5 ${rail ? "px-2" : "pl-2"}`}>
-                  {section.items.map((item) => {
+                  {section.items.filter((item) => canSeePage(item.path, user)).map((item) => {
                     const Icon = item.icon;
                     const badge = item.badgeKey ? badges[item.badgeKey] : 0;
                     const badgeMore = item.badgeKey === "approvals"

@@ -753,6 +753,9 @@ class SpatialMeta(ReadModel):
 
 @router.post("/drawings-spatial-metadata", response_model=SpatialMeta)
 async def upsert_spatial_meta(payload: SpatialMetaUpsert, ctx: dict = Depends(require_tenant)):
+    # Project setup is done by the office (2026-11-30).
+    from auth import ensure_manager
+    ensure_manager(ctx, "Only an admin or a project manager can change drawing scale and position.")
     db = get_db()
     rev = await db.drawing_revisions.find_one(
         tenant_filter(ctx["tenant_id"], {"id": payload.drawing_revision_id}), {"_id": 0, "id": 1, "drawing_id": 1},
@@ -850,6 +853,9 @@ class LocationPolygonUpdate(StrictModel):
 
 @router.patch("/locations/{location_id}/polygon")
 async def update_location_polygon(location_id: str, payload: LocationPolygonUpdate, ctx: dict = Depends(require_tenant)):
+    # Project setup is done by the office (2026-11-30).
+    from auth import ensure_manager
+    ensure_manager(ctx, "Only an admin or a project manager can change room outlines.")
     db = get_db()
     coords = payload.polygon_geojson.get("coordinates", [[]])[0]
     if len(coords) < 4:

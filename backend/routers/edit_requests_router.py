@@ -87,6 +87,20 @@ async def file_edit_request(
             "Edit requests are only meaningful on locked DRs. This DR "
             "is in draft state -- edit the event directly instead.",
         )
+    # Only the person who submitted the report may ask to edit it
+    # (2026-11-30). An approved request only ever opens the edit window for
+    # the report's submitter (services/edit_permissions.check_edit_permission
+    # refuses everyone else outright), so a request from anyone else could be
+    # approved and still change nothing. Admins and project managers can
+    # already edit any report and are let through unchanged.
+    from services.edit_permissions import PRIVILEGED_ROLES
+    _role = ((ctx.get("user") or {}).get("role") or "").strip().lower()
+    if _role not in PRIVILEGED_ROLES and dr.get("submitted_by") != ctx["user"]["id"]:
+        raise HTTPException(
+            403,
+            "Only the person who submitted this report can ask to edit it. "
+            "Ask an admin or a project manager to make the change.",
+        )
 
     # Validate the event exists on the DR.
     coll = _EVENT_COLLECTION[payload.event_type]
@@ -193,6 +207,29 @@ async def list_edit_requests(
     return [EditRequest(**d) for d in docs]
 
 
+async def _requester_is_privileged(ctx: dict, user_id: Optional[str]) -> bool:
+    """Is the person who filed a request an admin or project manager in this
+    company? Their membership row decides, then their own user record."""
+    if not user_id:
+        return False
+    db = get_db()
+    try:
+        tu = await db.tenant_users.find_one(
+            {"tenant_id": ctx["tenant_id"], "user_id": user_id},
+            {"_id": 0, "role": 1},
+        )
+        role = (tu or {}).get("role")
+        if not role:
+            u = await db.users.find_one(
+                {"id": user_id, "tenant_id": ctx["tenant_id"]},
+                {"_id": 0, "role": 1},
+            )
+            role = (u or {}).get("role")
+    except Exception:
+        return False
+    return (role or "").strip().lower() in PRIVILEGED_ROLES
+
+
 def _require_reviewer(ctx: dict) -> None:
     role = (ctx["user"].get("role") or "").lower()
     if role not in PRIVILEGED_ROLES:
@@ -218,6 +255,23 @@ async def approve_edit_request(
             409,
             f"Edit request is in status={before.get('status')!r}; only "
             f"'pending' requests can be approved.",
+        )
+    # A request filed (before 2026-11-30) by someone other than the report's
+    # submitter cannot be honored: the edit rules only open the window for
+    # the submitter. Say so instead of approving something that does nothing.
+    dr = await db.daily_reports.find_one(
+        tenant_filter(ctx["tenant_id"], {"id": before.get("daily_report_id")}),
+        {"_id": 0, "submitted_by": 1},
+    )
+    if (dr and dr.get("submitted_by") != before.get("requested_by")
+            and not await _requester_is_privileged(ctx, before.get("requested_by"))):
+        # (An admin or project manager may file one too; they can already
+        # edit any report, so approving theirs is harmless.)
+        raise HTTPException(
+            409,
+            "This request was filed by someone who did not submit the report, "
+            "so approving it would not let them edit. Deny it, or make the "
+            "change yourself.",
         )
     now = datetime.now(timezone.utc)
     expires = now + timedelta(hours=APPROVED_EDIT_WINDOW_HOURS)

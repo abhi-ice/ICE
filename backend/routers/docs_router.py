@@ -19,8 +19,8 @@ from models import (
     ProjectSpec, SpecCreate, SpecSection,
     gen_id, utc_now,
 )
-from auth import require_tenant
-from services.edit_permissions import ensure_can_change_linked_report
+from auth import require_tenant, ensure_manager
+from services.edit_permissions import ensure_can_change_linked_report, ensure_can_write_field_record  # noqa: F401
 from audit import write_audit
 from services.project_scope import require_project
 from services.project_access import check_record_access
@@ -231,7 +231,7 @@ async def _resolve_rfi_task_impacts(
 async def create_rfi(payload: RfiCreate, ctx: dict = Depends(require_tenant)):
     db = get_db()
     # A read-only role may not file this on a daily report (403 role_read_only).
-    await ensure_can_change_linked_report(ctx, payload)
+    await ensure_can_write_field_record(ctx, payload)
     await require_project(ctx, payload.project_id)
     await _check_linked_records(ctx, [
         ("daily_report", payload.daily_report_id),
@@ -403,7 +403,7 @@ async def update_rfi(rfi_id: str, payload: RfiUpdate, ctx: dict = Depends(requir
     if not before:
         raise HTTPException(404, "RFI not found")
     # A read-only role may not file this on a daily report (403 role_read_only).
-    await ensure_can_change_linked_report(ctx, before, payload)
+    await ensure_can_write_field_record(ctx, before, payload)
     # Addition 4 -- locked-DR edit policy.
     from services.edit_permissions import (
         enforce_locked_dr_edit_policy, stamp_edit_metadata,
@@ -717,6 +717,8 @@ async def list_work_item_links(work_item_id: str, ctx: dict = Depends(require_te
 async def create_drawing(payload: DrawingCreate, ctx: dict = Depends(require_tenant)):
     db = get_db()
     await require_project(ctx, payload.project_id)
+    # A project's drawing set is set up by the office (2026-11-30).
+    ensure_manager(ctx, "Only an admin or a project manager can add drawings.")
     doc = payload.model_dump(mode="json")
     doc.update({
         "id": gen_id(), "tenant_id": ctx["tenant_id"],
@@ -756,6 +758,8 @@ async def list_drawings(project_id: str, ctx: dict = Depends(require_tenant)):
 async def create_spec(payload: SpecCreate, ctx: dict = Depends(require_tenant)):
     db = get_db()
     await require_project(ctx, payload.project_id)
+    # A project's specifications are set up by the office (2026-11-30).
+    ensure_manager(ctx, "Only an admin or a project manager can add specifications.")
     doc = payload.model_dump(mode="json")
     doc.update({
         "id": gen_id(), "tenant_id": ctx["tenant_id"],

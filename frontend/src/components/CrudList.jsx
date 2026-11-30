@@ -29,6 +29,9 @@ import { firstMissingRequired } from "../lib/requiredFields";
  *                    "Delete ...?" (default: worked out from the title, so
  *                    "Deliveries" gives "Delivery", not "Deliverie")
  *
+ *   canEditRow       optional (row) => boolean; hides that row's Edit when false.
+ *   canDeleteRow     optional (row) => boolean; hides that row's Delete when false.
+ *
  *   editReasonConfig Bug #54 (2026-05-13) -- optional. When present AND
  *                    in edit mode AND the row's parent DR is locked,
  *                    render an edit_reason textarea + gate Save when
@@ -55,6 +58,11 @@ export default function CrudList({
   customAddButton,
   // Bug #54 (2026-05-13) -- edit_reason capture for field edits.
   editReasonConfig = null,
+  // 2026-11-30 -- optional (row) => boolean. When given, a row's Edit or
+  // Delete button shows only when it returns true (role and ownership
+  // rules, lib/rolePermissions). Not given = shown, as before.
+  canEditRow = null,
+  canDeleteRow = null,
 }) {
   // "Deliveries" -> "Delivery" (cutting the last "s" gave "Deliverie").
   const singularName = singular || singularTitle(title);
@@ -323,10 +331,10 @@ export default function CrudList({
                 })}
                 {(patchEndpoint || deleteEndpoint) && (
                   <td className="text-right" data-label="">
-                    {patchEndpoint && (
+                    {patchEndpoint && (!canEditRow || canEditRow(r)) && (
                       <button data-testid={`${testidPrefix}-edit-${r.id}`} onClick={() => startEdit(r)} className="h-7 w-7 grid place-items-center rounded hover:bg-slate-100 text-slate-500 max-md:min-h-[44px] max-md:min-w-[44px]"><Pencil className="h-3.5 w-3.5" /></button>
                     )}
-                    {deleteEndpoint && (
+                    {deleteEndpoint && (!canDeleteRow || canDeleteRow(r)) && (
                       <button data-testid={`${testidPrefix}-delete-${r.id}`} onClick={() => remove(r)}
                         disabled={deletingIds.has(r.id)}
                         className="h-7 w-7 grid place-items-center rounded hover:bg-red-50 text-red-500 disabled:opacity-50 max-md:min-h-[44px] max-md:min-w-[44px]"><Trash2 className="h-3.5 w-3.5" /></button>

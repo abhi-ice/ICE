@@ -600,6 +600,52 @@ def ensure_daily_report_writer_if_linked(ctx: dict, *records) -> None:
             return
 
 
+# Record write guards (2026-11-30 regression fixes).
+#
+# The read-only viewer must not change anything, and only the office roles
+# may change the company-wide lists and a project's setup:
+#   * field records (delays, safety events, quality issues, RFIs,
+#     coordination items, deliveries, field issues, change orders, photos):
+#     the same roles that may write daily reports (role_can_write_field_events);
+#   * the company's subcontractor and supplier list, and a project's floors,
+#     locations, drawings and specifications: admin, project manager (pm) and
+#     project executive (px, treated like a project manager everywhere else);
+#   * everything else: any role except the read-only viewer.
+# A field record is deleted only by whoever logged it (or the author of the
+# daily report it is filed on), an admin or a project manager
+# (services/edit_permissions.ensure_can_delete_field_record).
+MANAGER_ROLES = frozenset({"admin", "pm", "px"})
+READ_ONLY_ROLES = frozenset({"viewer"})
+FIELD_RECORD_READ_ONLY_MESSAGE = "Your role can view these records but not change them."
+MANAGER_ONLY_MESSAGE = "Only an admin or a project manager can change this."
+
+
+def role_is_manager(user_role: Optional[str]) -> bool:
+    """Admin, project manager or project executive."""
+    return (user_role or "").strip().lower() in MANAGER_ROLES
+
+
+def ensure_field_record_writer(ctx: dict,
+                               message: str = FIELD_RECORD_READ_ONLY_MESSAGE) -> None:
+    """Refuse (403, code "role_read_only") a role that may not add or change
+    field records, whether or not the record is filed on a daily report."""
+    if not role_can_write_field_events(_ctx_role(ctx)):
+        raise RoleReadOnlyError(message)
+
+
+def ensure_manager(ctx: dict, message: str = MANAGER_ONLY_MESSAGE) -> None:
+    """Refuse (403) anyone but an admin, project manager or project executive."""
+    if not role_is_manager(_ctx_role(ctx)):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, message)
+
+
+def ensure_not_read_only(ctx: dict,
+                         message: str = FIELD_RECORD_READ_ONLY_MESSAGE) -> None:
+    """Refuse (403, code "role_read_only") the read-only viewer."""
+    if _ctx_role(ctx) in READ_ONLY_ROLES:
+        raise RoleReadOnlyError(message)
+
+
 def role_can_commit_reallocation(user_role: str) -> bool:
     """Resource leveling reallocation commit. submittal_tech +
     scheduling_engineer can VIEW but cannot commit; only admin +

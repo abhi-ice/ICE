@@ -187,10 +187,23 @@ def test_read_only_roles_refused_everywhere(client, db, uid):
     assert next(d for d in db.daily_reports.docs if d["id"] == "dr1")["status"] == "draft"
 
 
-def test_crud_on_unlinked_record_not_blocked_by_daily_report_rule(client, db):
-    """A record with no report link stays outside the daily report rule."""
+RECORDS_MESSAGE = "Your role can view these records but not change them."
+
+
+def _assert_records_read_only(r, label):
+    assert r.status_code == 403, (label, r.status_code, r.text[:200])
+    assert r.json() == {"detail": RECORDS_MESSAGE, "code": "role_read_only"}, label
+
+
+def test_crud_on_unlinked_record_refused_for_viewer_allowed_for_super(client, db):
+    """2026-11-30: a record with no report link is outside the daily report
+    rule, but the read-only roles still may not change it (before this the
+    viewer's edit went through). A superintendent still can."""
     r = client.patch("/api/crud/delays/dl-free", json={"description": "edited"},
                      headers=_h("viewer1"))
+    _assert_records_read_only(r, "unlinked delay")
+    r = client.patch("/api/crud/delays/dl-free", json={"description": "edited"},
+                     headers=_h("super1"))
     assert r.status_code == 200, r.text[:200]
 
 
@@ -203,18 +216,17 @@ def test_crud_photo_edit_needs_a_report_writer_even_unlinked(client, db):
 
 
 def test_viewer_cannot_link_own_unlinked_coordination_event_to_a_report(client, db):
-    """Create unlinked (allowed), then PATCH the link on: refused, and the
-    event stays unlinked."""
-    body = {"project_id": P1, "occurred_at": "2026-11-01T10:00:00Z", "channel": "email",
-            "direction": "inbound", "other_party_name": "Owner", "topic": "other",
-            "summary": "call"}
-    r = client.post("/api/coordination-events", json=body, headers=_h("viewer1"))
-    assert r.status_code == 200, r.text[:200]
-    eid = r.json()["id"]
-    r = client.patch(f"/api/coordination-events/{eid}", json={"linked_daily_report_id": "dr1"},
+    """An unlinked event the viewer somehow owns (made before 2026-11-30):
+    PATCHing the link on is refused, and the event stays unlinked."""
+    db.coordination_events.docs.append({
+        "id": "ce-own", "tenant_id": D.A, "project_id": P1, "occurred_at": "2026-11-01",
+        "channel": "email", "direction": "inbound", "other_party_name": "Owner",
+        "topic": "other", "summary": "call", "created_at": "2026-11-01",
+        "created_by_user_id": "viewer1"})
+    r = client.patch("/api/coordination-events/ce-own", json={"linked_daily_report_id": "dr1"},
                      headers=_h("viewer1"))
     _assert_read_only(r, "link")
-    ev = next(d for d in db.coordination_events.docs if d["id"] == eid)
+    ev = next(d for d in db.coordination_events.docs if d["id"] == "ce-own")
     assert not ev.get("linked_daily_report_id")
 
 
@@ -223,14 +235,16 @@ def test_read_only_roles_can_still_read(client):
         assert client.get("/api/daily-reports/dr1", headers=_h(uid)).status_code == 200
 
 
-def test_unlinked_coordination_event_not_blocked_by_daily_report_rule(client):
-    """The rule covers events filed on a daily report; an event with no
-    report link is outside it (not refused with role_read_only)."""
+def test_unlinked_coordination_event_refused_for_viewer_allowed_for_super(client):
+    """2026-11-30: an event with no report link is still refused for the
+    read-only roles (records wording); a superintendent can log it."""
     body = {"project_id": P1, "occurred_at": "2026-11-01T10:00:00Z", "channel": "email",
             "direction": "inbound", "other_party_name": "Owner", "topic": "other",
             "summary": "call"}
     r = client.post("/api/coordination-events", json=body, headers=_h("viewer1"))
-    assert r.status_code == 200
+    _assert_records_read_only(r, "coordination")
+    r = client.post("/api/coordination-events", json=body, headers=_h("super1"))
+    assert r.status_code == 200, r.text[:200]
 
 
 def test_patch_of_report_linked_coordination_event_refused(client, db):

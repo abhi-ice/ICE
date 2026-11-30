@@ -9,7 +9,7 @@ from models import (
     Person, PersonCreate, Certification, CertificationCreate,
     gen_id, utc_now,
 )
-from auth import require_tenant
+from auth import require_tenant, ensure_not_read_only
 from services.project_scope import require_project_if_given
 
 router = APIRouter(tags=["resources"])
@@ -43,6 +43,8 @@ async def _bg_recompute_capacity(tenant_id: str, crew_id: str):
 @router.post("/crews", response_model=Crew)
 async def create_crew(payload: CrewCreate, bg: BackgroundTasks,
                        ctx: dict = Depends(require_tenant)):
+    # The read-only viewer changes nothing (2026-11-30).
+    ensure_not_read_only(ctx, "Your role can view these records but not change them.")
     db = get_db()
     # Home project is optional; when given it must be one of the caller's
     # company's projects.
@@ -69,6 +71,8 @@ async def list_crews(ctx: dict = Depends(require_tenant)):
 # project-scope: tenant-level (company crews, equipment, people, certifications)
 @router.post("/equipment", response_model=Equipment)
 async def create_equipment(payload: EquipmentCreate, ctx: dict = Depends(require_tenant)):
+    # The read-only viewer changes nothing (2026-11-30).
+    ensure_not_read_only(ctx, "Your role can view these records but not change them.")
     db = get_db()
     if await db.equipment.find_one(tenant_filter(ctx["tenant_id"], {"asset_tag": payload.asset_tag}), {"_id": 0}):
         raise HTTPException(409, "Asset tag already exists")
@@ -90,6 +94,8 @@ async def list_equipment(ctx: dict = Depends(require_tenant)):
 # project-scope: tenant-level (company crews, equipment, people, certifications)
 @router.post("/people", response_model=Person)
 async def create_person(payload: PersonCreate, ctx: dict = Depends(require_tenant)):
+    # The read-only viewer changes nothing (2026-11-30).
+    ensure_not_read_only(ctx, "Your role can view these records but not change them.")
     db = get_db()
     doc = payload.model_dump(mode="json")
     doc.update({
@@ -113,6 +119,8 @@ async def list_people(ctx: dict = Depends(require_tenant)):
 # project-scope: tenant-level (company crews, equipment, people, certifications)
 @router.post("/certifications", response_model=Certification)
 async def create_cert(payload: CertificationCreate, ctx: dict = Depends(require_tenant)):
+    # The read-only viewer changes nothing (2026-11-30).
+    ensure_not_read_only(ctx, "Your role can view these records but not change them.")
     db = get_db()
     doc = payload.model_dump(mode="json")
     doc.update({
