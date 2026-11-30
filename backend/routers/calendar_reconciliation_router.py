@@ -39,7 +39,8 @@ async def _build_rows(tenant_id: str, project_id: str,
 
     Working days (2026-11-30): a day counts as worked only when
       * the project's calendar works that weekday (its workweek; Monday
-        to Friday without a calendar), or a per-day calendar row says so;
+        to Friday without a calendar; without a project calendar a per-day
+        calendar row decides);
       * it is not a holiday on the project's calendar (its holidays, extra
         holidays and, unless switched off, the federal holidays) and not a
         holiday on a per-day calendar row;
@@ -53,6 +54,8 @@ async def _build_rows(tenant_id: str, project_id: str,
         tenant_filter(tenant_id, {"id": project_id}), {"_id": 0, "calendar_id": 1},
     )
     workweek, holidays = await project_calendar_rules(db, tenant_id, proj)
+    has_own_calendar = bool(proj and proj.get("calendar_id") and await db.calendars.count_documents(
+        tenant_filter(tenant_id, {"id": proj["calendar_id"]}), limit=1))
 
     # Calendar rows
     cal_docs = await db.project_calendar_days.find(
@@ -118,10 +121,15 @@ async def _build_rows(tenant_id: str, project_id: str,
         agg = agg_by_dr.get(dr["id"]) if dr else None
         is_holiday = cur in holidays or bool(cal.get("is_holiday") if cal else False)
         is_no_work = bool(dr.get("is_no_work_day")) if dr else False
-        if cal and cal.get("is_working_day") is not None:
-            base_working = bool(cal.get("is_working_day"))
-        else:
+        # Per-day rows are filled in automatically as Monday to Friday when
+        # a project is set up (projects_router._initialize_project_calendar)
+        # and nothing edits them, so when the project has its own calendar,
+        # that calendar's workweek decides (a six-day calendar works
+        # Saturdays). Without one, the per-day row (or Monday to Friday) is used.
+        if has_own_calendar or not cal or cal.get("is_working_day") is None:
             base_working = cur.weekday() in workweek
+        else:
+            base_working = bool(cal.get("is_working_day"))
         is_working = base_working and not is_holiday and not is_no_work
         row = {
             "date": key,

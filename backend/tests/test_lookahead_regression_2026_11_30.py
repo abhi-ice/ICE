@@ -254,3 +254,60 @@ def test_resource_gaps_skip_days_off(monkeypatch):
         assert sorted(r["date"] for r in rows) == ["2026-12-04", "2026-12-07"]
         assert all(abs(r["hours_demanded"] - 32) < 1e-9 for r in rows)
     _run(body)
+
+
+# ---------------------------------------------------------------- review follow-ups
+
+@needs_db
+def test_calendar_reconciliation_six_day_calendar_beats_automatic_day_rows():
+    """Per-day rows are created automatically as Monday to Friday. A project
+    whose own calendar works Saturdays must still show Saturdays as worked."""
+
+    async def body(db, tenant):
+        pid = "p-" + uuid.uuid4().hex[:8]
+        await db.calendars.insert_one({"id": "cal-" + pid, "tenant_id": tenant,
+                                       "name": "Six day", "work_days_per_week": 6})
+        await db.projects.insert_one({"id": pid, "tenant_id": tenant, "name": "Six",
+                                      "calendar_id": "cal-" + pid})
+        for i in range(7):
+            d = date(2026, 11, 30) + timedelta(days=i)
+            await db.project_calendar_days.insert_one({
+                "id": f"cd-{i}", "tenant_id": tenant, "project_id": pid,
+                "calendar_date": d.isoformat(), "is_working_day": d.weekday() < 5,
+                "is_holiday": False})
+        ctx = {"tenant_id": tenant, "user": {"id": "u", "role": "admin"}, "request_id": "r"}
+        out = await calendar_reconciliation(pid, "2026-11-30", "2026-12-06", ctx=ctx)
+        rows = {r["date"]: r for r in out["rows"]}
+        assert rows["2026-12-05"]["is_working_day"]       # Saturday worked
+        assert not rows["2026-12-06"]["is_working_day"]   # Sunday off
+        assert out["working_days"] == 6
+    _run(body)
+
+
+@needs_db
+def test_calendar_reconciliation_without_project_calendar_uses_day_rows():
+
+    async def body(db, tenant):
+        pid = "p-" + uuid.uuid4().hex[:8]
+        await db.projects.insert_one({"id": pid, "tenant_id": tenant, "name": "Rows"})
+        # A per-day row marks a weekday as not worked (site closed).
+        await db.project_calendar_days.insert_one({
+            "id": "cd-x", "tenant_id": tenant, "project_id": pid,
+            "calendar_date": "2026-12-01", "is_working_day": False, "is_holiday": False})
+        ctx = {"tenant_id": tenant, "user": {"id": "u", "role": "admin"}, "request_id": "r"}
+        out = await calendar_reconciliation(pid, "2026-11-30", "2026-12-04", ctx=ctx)
+        rows = {r["date"]: r for r in out["rows"]}
+        assert not rows["2026-12-01"]["is_working_day"]
+        assert out["working_days"] == 4
+    _run(body)
+
+
+def test_lookahead_table_export_header_dates_are_mm_dd_yyyy():
+    import io
+    from openpyxl import load_workbook
+    data = tasks_exports.render_lookahead_xlsx({
+        "project": {"name": "P"}, "rows": [], "count": 0, "at_risk_count": 0,
+        "window_start": "2026-11-30", "window_end": "2026-12-13"})
+    ws = load_workbook(io.BytesIO(data)).active
+    text = " ".join(str(c.value) for row in ws.iter_rows(max_row=5) for c in row if c.value)
+    assert "Look-ahead: 11/30/2026 to 12/13/2026" in text

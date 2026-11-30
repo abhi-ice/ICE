@@ -603,6 +603,12 @@ def render_tasks_xlsx(payload: dict) -> bytes:
     )
 
 
+def _mdy_or_blank(v) -> str:
+    """A date shown to users as MM/DD/YYYY ('' when missing)."""
+    from services.date_format import format_date_mmddyyyy
+    return format_date_mmddyyyy(v) if v else ""
+
+
 def render_lookahead_xlsx(payload: dict) -> bytes:
     return _render_xlsx(
         rows=payload.get("rows") or [],
@@ -610,7 +616,8 @@ def render_lookahead_xlsx(payload: dict) -> bytes:
         sheet_title="Look-ahead",
         header_subtitle=(
             f"Project: {(payload.get('project') or {}).get('name') or '—'} | "
-            f"Look-ahead: {payload.get('window_start')} to {payload.get('window_end')} | "
+            f"Look-ahead: {_mdy_or_blank(payload.get('window_start'))} to "
+            f"{_mdy_or_blank(payload.get('window_end'))} | "
             f"Field activities: {payload.get('count', 0)} | "
             f"Paperwork: {payload.get('paperwork_count', 0)} | "
             f"At-risk: {payload.get('at_risk_count', 0)}"
