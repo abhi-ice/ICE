@@ -5,13 +5,13 @@
 // with one filter — pick a daily report — plus the evidence-pack export.
 import { useEffect, useMemo, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import api, { API } from "../lib/api";
+import api from "../lib/api";
 import { useProjects } from "../lib/projects";
 import { useUrlState } from "../lib/useUrlState";
 import { navigateToTodaysDrForCreate } from "../lib/todaysDr";
 import { Camera, AlertTriangle, FileImage, Upload, HelpCircle, Download, Loader2 } from "lucide-react";
 import { toast } from "../components/ui/sonner";
-import { getToken } from "../lib/auth";
+import { loadPhotoFile } from "../lib/photoBlob";
 import { formatDateDisplay } from "../lib/dateUtil";
 import { AiHelpPanel } from "./SystemPages";
 import PageHelp from "../components/PageHelp";
@@ -191,11 +191,8 @@ function PhotoImage({ photoId }) {
     let urlObj = null;
     (async () => {
       try {
-        const res = await fetch(`${API}/photos/${photoId}/file`, {
-          headers: { Authorization: `Bearer ${getToken()}` },
-          credentials: "include",
-        });
-        if (res.ok) { urlObj = URL.createObjectURL(await res.blob()); setUrl(urlObj); }
+        const blob = await loadPhotoFile(api, photoId);
+        urlObj = URL.createObjectURL(blob); setUrl(urlObj);
       } catch {}
     })();
     return () => { if (urlObj) URL.revokeObjectURL(urlObj); };

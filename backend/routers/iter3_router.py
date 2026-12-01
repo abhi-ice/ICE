@@ -19,6 +19,8 @@ search's project or spec (a read: 404).
 from fastapi import APIRouter, Depends, UploadFile, File, Form, HTTPException, Response, BackgroundTasks
 import io
 import asyncio
+import logging
+logger = logging.getLogger(__name__)
 from typing import Optional, List, Literal
 from database import get_db, tenant_filter
 from models import gen_id, utc_now, StrictModel, ReadModel, Photo, PhotoCreate
@@ -332,7 +334,12 @@ async def stream_photo(photo_id: str, ctx: dict = Depends(require_tenant)):
     try:
         data, ct = await aget_object(p["storage_path"])
     except Exception as e:
-        raise HTTPException(500, f"storage: {e}")
+        # Usually temporary (storage busy or slow). Record the real reason,
+        # and answer 503 so the page knows to try again shortly.
+        logger.warning("photo_file_storage_error photo_id=%s error=%s: %s",
+                       photo_id, type(e).__name__, str(e)[:300])
+        raise HTTPException(503, "Photo is temporarily unavailable, try again",
+                            headers={"Retry-After": "2"})
     # The type came from the uploader; only ever send it back as an image.
     if not (ct or "").lower().startswith("image/") or "svg" in (ct or "").lower():
         ct = "application/octet-stream"
