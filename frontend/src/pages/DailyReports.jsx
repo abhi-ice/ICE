@@ -22,7 +22,7 @@ import { resolveOfflineId, getQueue, getQueueSize, drainOfflineQueue } from "../
 import { listPending as listPendingVoiceClips } from "../lib/drVoiceQueue";
 import { warmOfflineCache } from "../lib/drPrefetch";
 import { primeOfflineGet, readCachedGet } from "../lib/api";
-import { loadPhotoFile } from "../lib/photoBlob";
+import { loadPhotoFile, loadViewable } from "../lib/photoBlob";
 // Round 5 (2026-07-06): STATIC imports — the old lazy require() left the
 // offline photo queue unreachable if the require ever failed, turning an
 // offline photo into "Photo upload failed" instead of a local save.
@@ -5311,7 +5311,7 @@ function FullPhotoImg({ photoId, placeholderSrc, ...imgProps }) {
     let blobUrl = null;
     const stop = new AbortController();
     setSrc(null);
-    loadPhotoFile(api, photoId, { signal: stop.signal, first: true })
+    loadViewable(api, "photo", photoId, { signal: stop.signal })
       .then((blob) => { if (stop.signal.aborted) return; blobUrl = URL.createObjectURL(blob); setSrc(blobUrl); })
       .catch(() => {});
     return () => { stop.abort(); if (blobUrl) URL.revokeObjectURL(blobUrl); };
@@ -6975,7 +6975,7 @@ function FlowLightbox({ photo, onClose, onDelete, canEdit, deleting }) {
     if (!photo) { setSrc(null); return undefined; }
     let cancelled = false; let blobUrl = null;
     const stop = new AbortController();
-    loadPhotoFile(api, photo.id, { signal: stop.signal, first: true })
+    loadViewable(api, "photo", photo.id, { signal: stop.signal })
       .then((blob) => { if (cancelled) return; blobUrl = URL.createObjectURL(blob); setSrc(blobUrl); })
       .catch(() => {});
     return () => { cancelled = true; stop.abort(); if (blobUrl) URL.revokeObjectURL(blobUrl); };

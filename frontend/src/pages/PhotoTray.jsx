@@ -6,7 +6,7 @@ import {
   Camera, Upload, Filter, Archive, Check, MapPin, Clock, FileImage, Trash2,
 } from "lucide-react";
 import api from "../lib/api";
-import { loadTrayFile } from "../lib/photoBlob";
+import { loadTrayFile, loadViewable } from "../lib/photoBlob";
 import { useProjects } from "../lib/projects";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "../components/ui/dialog";
 import { toast } from "../components/ui/sonner";
@@ -286,7 +286,7 @@ function DetailContent({ row, onTagClick, onArchive, onDelete }) {
   useEffect(() => {
     let cancelled = false; let blob = null;
     const stop = new AbortController();
-    loadTrayFile(api, row.id, { signal: stop.signal, first: true })
+    loadViewable(api, "tray", row.id, { signal: stop.signal })
       .then((data) => { if (cancelled) return; blob = URL.createObjectURL(data); setSrc(blob); })
       .catch(() => {});
     api.get(`/photo-tray/${row.id}/tags`).then((r) => setTags(r.data || [])).catch(() => setTags([]));

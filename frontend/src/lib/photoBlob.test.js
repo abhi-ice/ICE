@@ -134,3 +134,12 @@ test("tiles ask for the small copy; enlarged views and the tray detail ask for f
   expect(seen[2].url).toBe("/photo-tray/t1/file");
   expect(seen[2].opts.params).toEqual({ size: "thumb" });
 });
+
+test("enlarged view uses full size when the browser can show it, else the preview", async () => {
+  const { loadViewable } = require("./photoBlob");
+  const seen = [];
+  const fakeApi = { get: async (url, opts) => { seen.push(opts.params); return { data: opts.params ? "small" : "full" }; } };
+  expect(await loadViewable(fakeApi, "photo", "p1", { check: async () => true })).toBe("full");
+  expect(await loadViewable(fakeApi, "tray", "t1", { check: async (b) => b !== "full" })).toBe("small");
+  expect(seen).toEqual([undefined, undefined, { size: "thumb" }]);
+});
