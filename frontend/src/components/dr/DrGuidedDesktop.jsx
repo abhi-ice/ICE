@@ -177,10 +177,11 @@ function AuthThumb({ photoId }) {
   const [src, setSrc] = useState(null);
   useEffect(() => {
     let alive = true; let url = null;
-    loadPhotoFile(api, photoId)
+    const stop = new AbortController();
+    loadPhotoFile(api, photoId, { signal: stop.signal })
       .then((blob) => { if (!alive) return; url = URL.createObjectURL(blob); setSrc(url); })
       .catch(() => {});
-    return () => { alive = false; if (url) URL.revokeObjectURL(url); };
+    return () => { alive = false; stop.abort(); if (url) URL.revokeObjectURL(url); };
   }, [photoId]);
   return src ? <img src={src} alt="" /> : null;
 }

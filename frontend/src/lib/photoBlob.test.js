@@ -45,6 +45,7 @@ test("no more than 6 photos load at the same time", async () => {
     releases.push(() => { now -= 1; resolve("b"); });
   });
   const all = Array.from({ length: 40 }, () => loadPhotoBlob(one, NO_WAIT));
+  await new Promise((res) => setTimeout(res, 0));
   while (releases.length || now) {
     await Promise.resolve();
     const r = releases.shift();
@@ -55,4 +56,68 @@ test("no more than 6 photos load at the same time", async () => {
   expect(out).toHaveLength(40);
   expect(most).toBeLessThanOrEqual(6);
   expect(most).toBe(6);
+});
+
+// Holds every started fetch open until released, so tests can see the line.
+function gate() {
+  const open = [];
+  const started = [];
+  const make = (name) => () => new Promise((resolve) => { started.push(name); open.push(() => resolve(name)); });
+  const releaseAll = async () => { while (open.length) { open.shift()(); await new Promise((r) => setTimeout(r, 0)); } };
+  return { make, started, releaseAll };
+}
+const tick = () => new Promise((r) => setTimeout(r, 0));
+
+test("leaving a page drops its waiting photos so the next page is not stuck behind them", async () => {
+  const g = gate();
+  const leave = new AbortController();
+  const old = Array.from({ length: 20 }, (_, i) =>
+    loadPhotoBlob(g.make(`old${i}`), { ...NO_WAIT, signal: leave.signal }).catch((e) => e.name));
+  await tick();
+  expect(g.started).toHaveLength(6);
+  leave.abort();
+  const fresh = loadPhotoBlob(g.make("new"), NO_WAIT);
+  await g.releaseAll();
+  expect(await fresh).toBe("new");
+  const oldResults = await Promise.all(old);
+  expect(oldResults.filter((r) => r === "AbortError")).toHaveLength(14);
+  expect(g.started.filter((s) => s.startsWith("old"))).toHaveLength(6);
+});
+
+test("a cancelled photo is not retried", async () => {
+  const stop = new AbortController();
+  let calls = 0;
+  const p = loadPhotoBlob(async () => { calls += 1; stop.abort(); throw Object.assign(new Error("c"), { name: "CanceledError" }); },
+    { ...NO_WAIT, signal: stop.signal });
+  await expect(p).rejects.toThrow();
+  expect(calls).toBe(1);
+});
+
+test("a photo opened large jumps ahead of waiting thumbnails", async () => {
+  const g = gate();
+  Array.from({ length: 30 }, (_, i) => loadPhotoBlob(g.make(`t${i}`), NO_WAIT));
+  await tick();
+  const big = loadPhotoBlob(g.make("large"), { ...NO_WAIT, first: true });
+  await tick();
+  expect(g.started).not.toContain("large");
+  await g.releaseAll();
+  expect(await big).toBe("large");
+  expect(g.started.indexOf("large")).toBe(6);
+});
+
+test("no answer at all (time limit) counts as temporary", () => {
+  expect(isTemporaryFailure(Object.assign(new Error("timeout"), { code: "ECONNABORTED" }))).toBe(true);
+  expect(isTemporaryFailure(Object.assign(new Error("c"), { name: "CanceledError" }))).toBe(false);
+});
+
+test("every request is sent with a time limit and the cancel signal", async () => {
+  const { loadPhotoFile } = require("./photoBlob");
+  const seen = [];
+  const fakeApi = { get: async (url, opts) => { seen.push({ url, opts }); return { data: "blob" }; } };
+  const stop = new AbortController();
+  expect(await loadPhotoFile(fakeApi, "p1", { signal: stop.signal })).toBe("blob");
+  expect(seen[0].url).toBe("/photos/p1/file");
+  expect(seen[0].opts.responseType).toBe("blob");
+  expect(seen[0].opts.timeout).toBeGreaterThan(0);
+  expect(seen[0].opts.signal).toBe(stop.signal);
 });

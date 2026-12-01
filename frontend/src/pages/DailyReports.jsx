@@ -5261,10 +5261,11 @@ function AuthPhoto({ photo, locked, dailyReportId, reload, onPreview }) {
   useEffect(() => {
     let cancelled = false;
     let blobUrl = null;
-    loadPhotoFile(api, photo.id)
+    const stop = new AbortController();
+    loadPhotoFile(api, photo.id, { signal: stop.signal })
       .then((blob) => { if (cancelled) return; blobUrl = URL.createObjectURL(blob); setSrc(blobUrl); })
       .catch(() => { /* ignore — show placeholder */ });
-    return () => { cancelled = true; if (blobUrl) URL.revokeObjectURL(blobUrl); };
+    return () => { cancelled = true; stop.abort(); if (blobUrl) URL.revokeObjectURL(blobUrl); };
   }, [photo.id]);
   return (
     <div data-testid={`photo-${photo.id}`} data-event-row-id={photo.id} data-event-row-type="photo"
@@ -6764,10 +6765,11 @@ function FlowPhotoTile({ photo, pinned, onTogglePin, onEnlarge, onDelete, deleti
   const [src, setSrc] = useState(null);
   useEffect(() => {
     let cancelled = false; let blobUrl = null;
-    loadPhotoFile(api, photo.id)
+    const stop = new AbortController();
+    loadPhotoFile(api, photo.id, { signal: stop.signal })
       .then((blob) => { if (cancelled) return; blobUrl = URL.createObjectURL(blob); setSrc(blobUrl); })
       .catch(() => { /* placeholder */ });
-    return () => { cancelled = true; if (blobUrl) URL.revokeObjectURL(blobUrl); };
+    return () => { cancelled = true; stop.abort(); if (blobUrl) URL.revokeObjectURL(blobUrl); };
   }, [photo.id]);
   return (
     <div className={`dr-flow-thumb${pinned ? " pinned" : ""}`} data-testid={`dr-flow-thumb-${photo.id}`}>
@@ -6800,10 +6802,11 @@ function FlowLightbox({ photo, onClose, onDelete, canEdit, deleting }) {
   useEffect(() => {
     if (!photo) { setSrc(null); return undefined; }
     let cancelled = false; let blobUrl = null;
-    loadPhotoFile(api, photo.id)
+    const stop = new AbortController();
+    loadPhotoFile(api, photo.id, { signal: stop.signal, first: true })
       .then((blob) => { if (cancelled) return; blobUrl = URL.createObjectURL(blob); setSrc(blobUrl); })
       .catch(() => {});
-    return () => { cancelled = true; if (blobUrl) URL.revokeObjectURL(blobUrl); };
+    return () => { cancelled = true; stop.abort(); if (blobUrl) URL.revokeObjectURL(blobUrl); };
   }, [photo]);
   if (!photo) return null;
   return (
