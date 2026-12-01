@@ -25,6 +25,7 @@ from __future__ import annotations
 import asyncio
 import io
 import logging
+import threading
 from collections import OrderedDict
 
 from services import storage
@@ -41,6 +42,8 @@ _CACHE: "OrderedDict[str, bytes]" = OrderedDict()
 _CACHE_MAX_BYTES = 64 * 1024 * 1024
 _cache_bytes = 0
 _in_flight: dict[str, asyncio.Future] = {}
+# forget() runs in worker threads (file deletes); everything else on the loop.
+_cache_lock = threading.Lock()
 
 try:  # HEIC support, same as photo AI (registers itself with Pillow)
     from pillow_heif import register_heif_opener
@@ -49,10 +52,23 @@ except Exception:  # pragma: no cover - optional
     pass
 
 
+def thumb_suffix() -> str:
+    return f".thumb{THUMB_VERSION}-{THUMB_PX}.jpg"
+
+
+def forget(storage_path: str) -> None:
+    """Drop a photo's preview from the memory cache (it was deleted)."""
+    global _cache_bytes
+    with _cache_lock:
+        old = _CACHE.pop(thumb_key(storage_path), None)
+        if old is not None:
+            _cache_bytes -= len(old)
+
+
 def thumb_key(storage_path: str) -> str:
     """Key of the thumbnail for a stored original: same folder, derived
     name. e.g. app/photos/T1/abc.jpg -> app/photos/T1/abc.jpg.thumb1-480.jpg"""
-    return f"{storage_path}.thumb{THUMB_VERSION}-{THUMB_PX}.jpg"
+    return f"{storage_path}{thumb_suffix()}"
 
 
 def make_thumbnail(data: bytes) -> bytes | None:
@@ -85,14 +101,15 @@ def make_thumbnail(data: bytes) -> bytes | None:
 
 def _remember(key: str, data: bytes) -> None:
     global _cache_bytes
-    if key in _CACHE:
-        _CACHE.move_to_end(key)
-        return
-    _CACHE[key] = data
-    _cache_bytes += len(data)
-    while _cache_bytes > _CACHE_MAX_BYTES and len(_CACHE) > 1:
-        _k, old = _CACHE.popitem(last=False)
-        _cache_bytes -= len(old)
+    with _cache_lock:
+        if key in _CACHE:
+            _CACHE.move_to_end(key)
+            return
+        _CACHE[key] = data
+        _cache_bytes += len(data)
+        while _cache_bytes > _CACHE_MAX_BYTES and len(_CACHE) > 1:
+            _k, old = _CACHE.popitem(last=False)
+            _cache_bytes -= len(old)
 
 
 async def _build(storage_path: str, read_original) -> bytes | None:
@@ -121,9 +138,11 @@ async def aget_thumbnail(storage_path: str, read_original=None) -> bytes | None:
     itself cannot be read (the caller answers as it does for the original).
     The caller must already have checked the key belongs to the company."""
     key = thumb_key(storage_path)
-    hit = _CACHE.get(key)
+    with _cache_lock:
+        hit = _CACHE.get(key)
+        if hit is not None:
+            _CACHE.move_to_end(key)
     if hit is not None:
-        _CACHE.move_to_end(key)
         return hit
     # Many tiles can ask for the same photo at once: build it only once.
     pending = _in_flight.get(key)

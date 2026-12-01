@@ -166,3 +166,31 @@ def test_svg_or_unknown_type_never_served_as_image(store):
         return b"<svg/>", "image/svg+xml"
     resp = _run(photo_thumbs.image_response(KEY, size=None, read_original=svg, ident="t"))
     assert resp.media_type == "application/octet-stream"
+
+
+def test_deleting_the_original_also_deletes_its_preview(store, monkeypatch):
+    _run(photo_thumbs.aget_thumbnail(KEY))
+    tk = photo_thumbs.thumb_key(KEY)
+    assert tk in store.files and tk in photo_thumbs._CACHE
+    removed = []
+    monkeypatch.setattr(storage, "_remove_one", lambda p: removed.append(p) or "deleted")
+    assert storage.remove_object(KEY) == "deleted"
+    assert removed == [KEY, tk]
+    assert tk not in photo_thumbs._CACHE
+
+
+def test_preview_delete_failure_does_not_fail_the_delete(store, monkeypatch):
+    def rm(p):
+        if p.endswith(photo_thumbs.thumb_suffix()):
+            raise RuntimeError("busy")
+        return "deleted"
+    monkeypatch.setattr(storage, "_remove_one", rm)
+    assert storage.remove_object(KEY) == "deleted"
+
+
+def test_original_delete_failure_still_raises(store, monkeypatch):
+    def rm(p):
+        raise RuntimeError("down")
+    monkeypatch.setattr(storage, "_remove_one", rm)
+    with pytest.raises(RuntimeError):
+        storage.remove_object(KEY)

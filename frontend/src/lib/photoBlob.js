@@ -103,4 +103,26 @@ export function loadTrayFile(api, trayId, opts) {
   return loadStored(api, `/photo-tray/${trayId}/file`, opts);
 }
 
+// True when this browser can show the image (for example Chrome, Edge and
+// Firefox cannot show iPhone HEIC photos). Without a way to check, assume yes.
+export async function canShow(blob) {
+  if (typeof createImageBitmap !== "function") return true;
+  try {
+    const bmp = await createImageBitmap(blob);
+    if (bmp && typeof bmp.close === "function") bmp.close();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// The photo for an enlarged view: full size when this browser can show it,
+// otherwise the small preview copy (always a JPEG). kind is "photo" or "tray".
+export async function loadViewable(api, kind, id, { signal, first = true, check = canShow } = {}) {
+  const load = kind === "tray" ? loadTrayFile : loadPhotoFile;
+  const full = await load(api, id, { signal, first });
+  if (await check(full)) return full;
+  return load(api, id, { signal, first, thumb: true });
+}
+
 export function _resetForTests() { running = 0; waiting.length = 0; }

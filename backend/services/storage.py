@@ -338,16 +338,31 @@ def get_object(path: str) -> tuple[bytes, str]:
     raise _unconfigured_error()
 
 
-def remove_object(path: str) -> str:
-    """Hard-delete one stored object. Only for operator scripts (migration
-    006); the app itself soft-deletes through the file record. Returns
-    "deleted" or "already_gone"; raises on failure."""
+def _remove_one(path: str) -> str:
     backend = storage_backend()
     if backend == BACKEND_S3:
         return s3_remove_object(path)
     if backend == BACKEND_EMERGENT:
         return emergent_remove_object(path)
     raise _unconfigured_error()
+
+
+def remove_object(path: str) -> str:
+    """Hard-delete one stored object, and its small preview copy if one was
+    made (services/photo_thumbs.py keeps it beside the original). Used by
+    operator scripts (migration 006) and the Photo tray delete; the app
+    otherwise soft-deletes through the file record. Returns "deleted" or
+    "already_gone" for the original; raises if the original could not be
+    removed. A preview copy that cannot be removed is logged, not raised."""
+    result = _remove_one(path)
+    try:
+        from services import photo_thumbs
+        photo_thumbs.forget(path)
+        if not path.endswith(photo_thumbs.thumb_suffix()):
+            _remove_one(photo_thumbs.thumb_key(path))
+    except Exception as exc:
+        log.warning("preview_copy_remove_failed error=%s: %s", type(exc).__name__, str(exc)[:200])
+    return result
 
 
 # Day-1 audit findings 39/42/45 -- put_object / get_object are blocking
