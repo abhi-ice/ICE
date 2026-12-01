@@ -33,6 +33,7 @@ import uuid
 import asyncio
 import logging
 import threading
+import time
 import requests
 from datetime import datetime, timezone
 
@@ -258,9 +259,30 @@ def s3_put_object(path: str, data: bytes, content_type: str) -> dict:
     return {"path": path, "size": len(data), "etag": (resp or {}).get("ETag")}
 
 
+# Answers from the storage service that mean "busy, ask again", which the
+# storage library itself does not retry. Seen on live 12/01/2026: under a
+# burst of photo reads the service answers RequestCanceled to a few of them.
+_TRY_AGAIN_CODES = {"RequestCanceled", "SlowDown", "RequestTimeout",
+                    "InternalError", "ServiceUnavailable", "503", "500"}
+_READ_WAITS_S = (0.2, 0.6, 1.5)
+
+
+def _is_try_again(exc: Exception) -> bool:
+    resp = getattr(exc, "response", None) or {}
+    code = str((resp.get("Error") or {}).get("Code") or "")
+    return code in _TRY_AGAIN_CODES
+
+
 def s3_get_object(path: str) -> tuple[bytes, str]:
     client, bucket = _s3()
-    resp = client.get_object(Bucket=bucket, Key=path)
+    for attempt in range(len(_READ_WAITS_S) + 1):
+        try:
+            resp = client.get_object(Bucket=bucket, Key=path)
+            break
+        except Exception as exc:
+            if attempt >= len(_READ_WAITS_S) or not _is_try_again(exc):
+                raise
+            time.sleep(_READ_WAITS_S[attempt])
     body = resp["Body"]
     try:
         data = body.read()

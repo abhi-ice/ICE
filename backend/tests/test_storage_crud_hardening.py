@@ -506,3 +506,58 @@ def test_open_image_capped_pillow_bomb_error_is_image_too_large():
     # our check runs; it must still come out as ImageTooLarge.
     with pytest.raises(storage.ImageTooLarge):
         storage.open_image_capped(_png(14000, 14000, mode="1"))   # 196 MP
+
+
+class _Busy(Exception):
+    def __init__(self, code):
+        super().__init__(code)
+        self.response = {"Error": {"Code": code}}
+
+
+class _Body:
+    def read(self):
+        return b"img"
+
+    def close(self):
+        pass
+
+
+def _client_failing(codes):
+    calls = []
+
+    class C:
+        def get_object(self, **kw):
+            calls.append(kw)
+            if len(calls) <= len(codes):
+                raise _Busy(codes[len(calls) - 1])
+            return {"Body": _Body(), "ContentType": "image/jpeg"}
+    return C(), calls
+
+
+def test_storage_read_retries_when_service_cancels(monkeypatch):
+    # Live 12/01/2026: under a burst the storage service answers
+    # RequestCanceled to a few reads; the server now asks again.
+    client, calls = _client_failing(["RequestCanceled", "SlowDown"])
+    monkeypatch.setattr(storage, "_s3", lambda: (client, "b"))
+    monkeypatch.setattr(storage, "_READ_WAITS_S", (0, 0, 0))
+    assert storage.s3_get_object("k") == (b"img", "image/jpeg")
+    assert len(calls) == 3
+
+
+def test_storage_read_does_not_retry_missing_or_refused(monkeypatch):
+    for code in ("NoSuchKey", "AccessDenied"):
+        client, calls = _client_failing([code])
+        monkeypatch.setattr(storage, "_s3", lambda c=client: (c, "b"))
+        monkeypatch.setattr(storage, "_READ_WAITS_S", (0, 0, 0))
+        with pytest.raises(_Busy):
+            storage.s3_get_object("k")
+        assert len(calls) == 1
+
+
+def test_storage_read_gives_up_after_last_try(monkeypatch):
+    client, calls = _client_failing(["RequestCanceled"] * 10)
+    monkeypatch.setattr(storage, "_s3", lambda: (client, "b"))
+    monkeypatch.setattr(storage, "_READ_WAITS_S", (0, 0, 0))
+    with pytest.raises(_Busy):
+        storage.s3_get_object("k")
+    assert len(calls) == 4
