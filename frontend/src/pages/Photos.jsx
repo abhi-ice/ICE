@@ -190,13 +190,15 @@ function PhotoImage({ photoId }) {
   const [url, setUrl] = useState(null);
   useEffect(() => {
     let urlObj = null;
+    const stop = new AbortController();
     (async () => {
       try {
-        const blob = await loadPhotoFile(api, photoId);
+        const blob = await loadPhotoFile(api, photoId, { signal: stop.signal });
+        if (stop.signal.aborted) return;
         urlObj = URL.createObjectURL(blob); setUrl(urlObj);
       } catch {}
     })();
-    return () => { if (urlObj) URL.revokeObjectURL(urlObj); };
+    return () => { stop.abort(); if (urlObj) URL.revokeObjectURL(urlObj); };
   }, [photoId]);
   if (!url) return <div className="w-full h-full grid place-items-center text-slate-300"><FileImage className="h-8 w-8" /></div>;
   return <img src={url} alt="" className="w-full h-full object-cover" />;

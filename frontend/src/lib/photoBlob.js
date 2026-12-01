@@ -2,12 +2,18 @@
 //
 // A report or photo page can ask for 100+ photos at once. Sending them all
 // together overloads the server's storage connections and a few fail; before
-// this helper a failed photo simply stayed blank. Now at most a few load at a
-// time, and a photo that fails for a temporary reason (no answer, or a
-// server-side error) is tried again after a short wait.
+// this helper a failed photo simply stayed blank. Now:
+//   * at most a few load at a time;
+//   * a photo that fails for a temporary reason (no answer, a server-side
+//     error, or no reply within the time limit) is tried again shortly;
+//   * a photo the user opened large goes to the front of the line;
+//   * leaving the page (the caller's AbortSignal) drops its photos from the
+//     line and stops any download in progress, so the next page never waits
+//     behind photos nobody is looking at.
 
 const MAX_AT_ONCE = 6;
 const WAITS_MS = [800, 2000, 4500];
+const TIME_LIMIT_MS = 30000;
 
 let running = 0;
 const waiting = [];
@@ -16,42 +22,73 @@ function nextInLine() {
   while (running < MAX_AT_ONCE && waiting.length) {
     const job = waiting.shift();
     running += 1;
-    job().finally(() => { running -= 1; nextInLine(); });
+    let done = false;
+    const free = () => { if (!done) { done = true; running -= 1; nextInLine(); } };
+    Promise.resolve().then(job.run).finally(free);
   }
 }
 
-function inTurn(fn) {
+function abortError() {
+  const e = new Error("cancelled");
+  e.name = "AbortError";
+  return e;
+}
+
+function inTurn(fn, { signal, first } = {}) {
   return new Promise((resolve, reject) => {
-    waiting.push(() => fn().then(resolve, reject));
+    if (signal?.aborted) { reject(abortError()); return; }
+    const job = {
+      run: () => Promise.resolve()
+        .then(() => (signal?.aborted ? Promise.reject(abortError()) : fn()))
+        .then(resolve, reject),
+    };
+    if (signal) {
+      signal.addEventListener("abort", () => {
+        const at = waiting.indexOf(job);
+        if (at >= 0) { waiting.splice(at, 1); reject(abortError()); }
+      }, { once: true });
+    }
+    if (first) waiting.unshift(job); else waiting.push(job);
     nextInLine();
   });
 }
 
+export function isCancelled(err) {
+  return err?.name === "AbortError" || err?.name === "CanceledError" || err?.code === "ERR_CANCELED";
+}
+
 export function isTemporaryFailure(err) {
+  if (isCancelled(err)) return false;
   const status = err?.response?.status ?? err?.status;
-  if (status == null) return true;           // no answer at all (network)
+  if (status == null) return true;           // no answer at all (network, time limit)
   return status >= 500 || status === 429;
 }
 
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const sleep = (ms, signal) => new Promise((resolve, reject) => {
+  const t = setTimeout(resolve, ms);
+  signal?.addEventListener("abort", () => { clearTimeout(t); reject(abortError()); }, { once: true });
+});
 
 // fetchOnce() must return a Blob or throw. A refused or missing photo
-// (403/404) is not retried.
-export async function loadPhotoBlob(fetchOnce, { waits = WAITS_MS } = {}) {
+// (403/404) and a cancelled one are not retried.
+export async function loadPhotoBlob(fetchOnce, { waits = WAITS_MS, signal, first = false } = {}) {
   for (let attempt = 0; ; attempt += 1) {
     try {
-      return await inTurn(fetchOnce);
+      return await inTurn(fetchOnce, { signal, first });
     } catch (err) {
-      if (attempt >= waits.length || !isTemporaryFailure(err)) throw err;
-      await sleep(waits[attempt]);
+      if (attempt >= waits.length || !isTemporaryFailure(err) || signal?.aborted) throw err;
+      await sleep(waits[attempt], signal);
     }
   }
 }
 
 // The common case: GET /photos/{id}/file through the app's api client.
-export function loadPhotoFile(api, photoId) {
-  return loadPhotoBlob(() =>
-    api.get(`/photos/${photoId}/file`, { responseType: "blob" }).then((r) => r.data));
+// opts: { signal, first } — first=true for a photo opened large.
+export function loadPhotoFile(api, photoId, { signal, first = false } = {}) {
+  return loadPhotoBlob(
+    () => api.get(`/photos/${photoId}/file`, { responseType: "blob", timeout: TIME_LIMIT_MS, signal })
+      .then((r) => r.data),
+    { signal, first });
 }
 
 export function _resetForTests() { running = 0; waiting.length = 0; }
