@@ -193,7 +193,7 @@ function PhotoImage({ photoId }) {
     const stop = new AbortController();
     (async () => {
       try {
-        const blob = await loadPhotoFile(api, photoId, { signal: stop.signal });
+        const blob = await loadPhotoFile(api, photoId, { signal: stop.signal, thumb: true });
         if (stop.signal.aborted) return;
         urlObj = URL.createObjectURL(blob); setUrl(urlObj);
       } catch {}
