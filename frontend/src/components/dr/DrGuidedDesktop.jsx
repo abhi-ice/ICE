@@ -11,6 +11,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Sparkles, Loader2, Pencil, Copy as CopyIcon, RefreshCw, Trash2 } from "lucide-react";
 import api from "../../lib/api";
+import { loadPhotoFile } from "../../lib/photoBlob";
 import ActivityNoteField from "./ActivityNoteField";
 import ActivityPickerDialog from "./ActivityPickerDialog";
 import { previewDelayThenConfirm } from "../../lib/delayPreview";
@@ -174,8 +175,8 @@ function AuthThumb({ photoId }) {
   const [src, setSrc] = useState(null);
   useEffect(() => {
     let alive = true; let url = null;
-    api.get(`/photos/${photoId}/file`, { responseType: "blob" })
-      .then((r) => { if (!alive) return; url = URL.createObjectURL(r.data); setSrc(url); })
+    loadPhotoFile(api, photoId)
+      .then((blob) => { if (!alive) return; url = URL.createObjectURL(blob); setSrc(url); })
       .catch(() => {});
     return () => { alive = false; if (url) URL.revokeObjectURL(url); };
   }, [photoId]);

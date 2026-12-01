@@ -22,6 +22,7 @@ import { resolveOfflineId, getQueue, getQueueSize, drainOfflineQueue } from "../
 import { listPending as listPendingVoiceClips } from "../lib/drVoiceQueue";
 import { warmOfflineCache } from "../lib/drPrefetch";
 import { primeOfflineGet, readCachedGet } from "../lib/api";
+import { loadPhotoFile } from "../lib/photoBlob";
 // Round 5 (2026-07-06): STATIC imports — the old lazy require() left the
 // offline photo queue unreachable if the require ever failed, turning an
 // offline photo into "Photo upload failed" instead of a local save.
@@ -5310,8 +5311,8 @@ function AuthPhoto({ photo, locked, dailyReportId, reload, onPreview }) {
   useEffect(() => {
     let cancelled = false;
     let blobUrl = null;
-    api.get(`/photos/${photo.id}/file`, { responseType: "blob" })
-      .then((res) => { if (cancelled) return; blobUrl = URL.createObjectURL(res.data); setSrc(blobUrl); })
+    loadPhotoFile(api, photo.id)
+      .then((blob) => { if (cancelled) return; blobUrl = URL.createObjectURL(blob); setSrc(blobUrl); })
       .catch(() => { /* ignore — show placeholder */ });
     return () => { cancelled = true; if (blobUrl) URL.revokeObjectURL(blobUrl); };
   }, [photo.id]);
@@ -6917,8 +6918,8 @@ function FlowPhotoTile({ photo, pinned, onTogglePin, onEnlarge, onDelete, deleti
   const [src, setSrc] = useState(null);
   useEffect(() => {
     let cancelled = false; let blobUrl = null;
-    api.get(`/photos/${photo.id}/file`, { responseType: "blob" })
-      .then((res) => { if (cancelled) return; blobUrl = URL.createObjectURL(res.data); setSrc(blobUrl); })
+    loadPhotoFile(api, photo.id)
+      .then((blob) => { if (cancelled) return; blobUrl = URL.createObjectURL(blob); setSrc(blobUrl); })
       .catch(() => { /* placeholder */ });
     return () => { cancelled = true; if (blobUrl) URL.revokeObjectURL(blobUrl); };
   }, [photo.id]);
@@ -6953,8 +6954,8 @@ function FlowLightbox({ photo, onClose, onDelete, canEdit, deleting }) {
   useEffect(() => {
     if (!photo) { setSrc(null); return undefined; }
     let cancelled = false; let blobUrl = null;
-    api.get(`/photos/${photo.id}/file`, { responseType: "blob" })
-      .then((res) => { if (cancelled) return; blobUrl = URL.createObjectURL(res.data); setSrc(blobUrl); })
+    loadPhotoFile(api, photo.id)
+      .then((blob) => { if (cancelled) return; blobUrl = URL.createObjectURL(blob); setSrc(blobUrl); })
       .catch(() => {});
     return () => { cancelled = true; if (blobUrl) URL.revokeObjectURL(blobUrl); };
   }, [photo]);

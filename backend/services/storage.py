@@ -227,7 +227,13 @@ def _s3() -> tuple:
                     s3={"addressing_style": cfg["addressing_style"]},
                     connect_timeout=10,
                     read_timeout=180,
-                    retries={"max_attempts": 3, "mode": "standard"},
+                    retries={"max_attempts": 5, "mode": "standard"},
+                    # Reads run in worker threads, and a page can ask for
+                    # 100+ photos at once. With the default 10 connections
+                    # most of them were thrown away and reopened on every
+                    # burst ("Connection pool is full"), and some reads
+                    # failed. Keep enough open for the whole thread pool.
+                    max_pool_connections=64,
                 ),
             )
             _s3_client_config = sig

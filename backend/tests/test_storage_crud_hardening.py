@@ -235,6 +235,33 @@ def test_stream_photo_own_key_works(db, fake_storage):
     assert fake_storage["reads"] == [OWN_KEY]
 
 
+def test_stream_photo_storage_hiccup_is_503_and_logged(db, fake_storage, monkeypatch, caplog):
+    # A busy or slow storage read is temporary: the page is told to try
+    # again (503 + Retry-After) and the real reason is written to the log.
+    async def _boom(path):
+        raise TimeoutError("read timed out")
+    monkeypatch.setattr(iter3_router, "aget_object", _boom)
+    db.photos.docs.append({"id": "ph1", "tenant_id": TID, "storage_path": OWN_KEY})
+    with caplog.at_level("WARNING"), pytest.raises(HTTPException) as ei:
+        _run(iter3_router.stream_photo("ph1", ctx=CTX))
+    assert ei.value.status_code == 503
+    assert ei.value.headers.get("Retry-After") == "2"
+    assert "read timed out" not in str(ei.value.detail)
+    assert any("photo_id=ph1" in r.getMessage() and "TimeoutError" in r.getMessage()
+               for r in caplog.records)
+
+
+def test_storage_client_keeps_enough_connections(monkeypatch):
+    seen = {}
+    import boto3
+    monkeypatch.setattr(boto3, "client", lambda *a, **kw: seen.setdefault("cfg", kw["config"]) and object())
+    monkeypatch.setenv("S3_BUCKET", "b-test")
+    monkeypatch.setattr(storage, "_s3_client", None)
+    storage._s3()
+    assert seen["cfg"].max_pool_connections >= 32
+    monkeypatch.setattr(storage, "_s3_client", None)
+
+
 def test_stream_tray_refuses_another_company_key(db, fake_storage):
     db.photo_tray.docs.append({"id": "t1", "tenant_id": TID,
                                "storage_key": OTHER_KEY.replace("/photos/", "/tray/")})
