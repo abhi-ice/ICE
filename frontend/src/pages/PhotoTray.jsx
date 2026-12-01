@@ -6,6 +6,7 @@ import {
   Camera, Upload, Filter, Archive, Check, MapPin, Clock, FileImage, Trash2,
 } from "lucide-react";
 import api from "../lib/api";
+import { loadTrayFile } from "../lib/photoBlob";
 import { useProjects } from "../lib/projects";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "../components/ui/dialog";
 import { toast } from "../components/ui/sonner";
@@ -250,10 +251,11 @@ function TrayCard({ row, onClick }) {
   const [src, setSrc] = useState(null);
   useEffect(() => {
     let cancelled = false; let blob = null;
-    api.get(`/photo-tray/${row.id}/file`, { responseType: "blob" })
-      .then((r) => { if (cancelled) return; blob = URL.createObjectURL(r.data); setSrc(blob); })
+    const stop = new AbortController();
+    loadTrayFile(api, row.id, { signal: stop.signal, thumb: true })
+      .then((data) => { if (cancelled) return; blob = URL.createObjectURL(data); setSrc(blob); })
       .catch(() => {});
-    return () => { cancelled = true; if (blob) URL.revokeObjectURL(blob); };
+    return () => { cancelled = true; stop.abort(); if (blob) URL.revokeObjectURL(blob); };
   }, [row.id]);
   const status = STATUS_LABELS[row.status] || STATUS_LABELS.untagged;
   return (
@@ -283,11 +285,12 @@ function DetailContent({ row, onTagClick, onArchive, onDelete }) {
   const [tags, setTags] = useState([]);
   useEffect(() => {
     let cancelled = false; let blob = null;
-    api.get(`/photo-tray/${row.id}/file`, { responseType: "blob" })
-      .then((r) => { if (cancelled) return; blob = URL.createObjectURL(r.data); setSrc(blob); })
+    const stop = new AbortController();
+    loadTrayFile(api, row.id, { signal: stop.signal, first: true })
+      .then((data) => { if (cancelled) return; blob = URL.createObjectURL(data); setSrc(blob); })
       .catch(() => {});
     api.get(`/photo-tray/${row.id}/tags`).then((r) => setTags(r.data || [])).catch(() => setTags([]));
-    return () => { cancelled = true; if (blob) URL.revokeObjectURL(blob); };
+    return () => { cancelled = true; stop.abort(); if (blob) URL.revokeObjectURL(blob); };
   }, [row.id]);
 
   return (

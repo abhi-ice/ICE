@@ -121,3 +121,16 @@ test("every request is sent with a time limit and the cancel signal", async () =
   expect(seen[0].opts.timeout).toBeGreaterThan(0);
   expect(seen[0].opts.signal).toBe(stop.signal);
 });
+
+test("tiles ask for the small copy; enlarged views and the tray detail ask for full size", async () => {
+  const { loadPhotoFile, loadTrayFile } = require("./photoBlob");
+  const seen = [];
+  const fakeApi = { get: async (url, opts) => { seen.push({ url, opts }); return { data: "b" }; } };
+  await loadPhotoFile(fakeApi, "p1", { thumb: true });
+  await loadPhotoFile(fakeApi, "p1", { first: true });
+  await loadTrayFile(fakeApi, "t1", { thumb: true });
+  expect(seen[0].opts.params).toEqual({ size: "thumb" });
+  expect(seen[1].opts.params).toBeUndefined();
+  expect(seen[2].url).toBe("/photo-tray/t1/file");
+  expect(seen[2].opts.params).toEqual({ size: "thumb" });
+});

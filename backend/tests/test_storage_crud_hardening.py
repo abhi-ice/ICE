@@ -235,6 +235,23 @@ def test_stream_photo_own_key_works(db, fake_storage):
     assert fake_storage["reads"] == [OWN_KEY]
 
 
+def test_stream_photo_thumb_refuses_another_company_key(db, fake_storage):
+    db.photos.docs.append({"id": "ph1", "tenant_id": TID, "storage_path": OTHER_KEY})
+    with pytest.raises(HTTPException) as ei:
+        _run(iter3_router.stream_photo("ph1", size="thumb", ctx=CTX))
+    assert ei.value.status_code == 404
+    assert fake_storage["reads"] == [] and fake_storage["puts"] == []
+
+
+def test_stream_photo_thumb_of_non_image_sends_original(db, fake_storage):
+    from services import photo_thumbs
+    photo_thumbs._reset_for_tests()
+    db.photos.docs.append({"id": "ph1", "tenant_id": TID, "storage_path": OWN_KEY})
+    resp = _run(iter3_router.stream_photo("ph1", size="thumb", ctx=CTX))
+    assert resp.body == b"\xff\xd8bytes"
+    assert fake_storage["puts"] == []
+
+
 def test_stream_photo_storage_hiccup_is_503_and_logged(db, fake_storage, monkeypatch, caplog):
     # A busy or slow storage read is temporary: the page is told to try
     # again (503 + Retry-After) and the real reason is written to the log.

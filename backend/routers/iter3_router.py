@@ -19,8 +19,6 @@ search's project or spec (a read: 404).
 from fastapi import APIRouter, Depends, UploadFile, File, Form, HTTPException, Response, BackgroundTasks
 import io
 import asyncio
-import logging
-logger = logging.getLogger(__name__)
 from typing import Optional, List, Literal
 from database import get_db, tenant_filter
 from models import gen_id, utc_now, StrictModel, ReadModel, Photo, PhotoCreate
@@ -323,7 +321,9 @@ async def upload_photo(
 
 
 @router.get("/photos/{photo_id}/file")
-async def stream_photo(photo_id: str, ctx: dict = Depends(require_tenant)):
+async def stream_photo(photo_id: str, size: Optional[Literal["thumb"]] = None,
+                       ctx: dict = Depends(require_tenant)):
+    """The photo's bytes. size=thumb gives a small JPEG preview for tiles."""
     db = get_db()
     p = await db.photos.find_one(tenant_filter(ctx["tenant_id"], {"id": photo_id}), {"_id": 0})
     if not p or not p.get("storage_path"):
@@ -331,19 +331,9 @@ async def stream_photo(photo_id: str, ctx: dict = Depends(require_tenant)):
     # Only ever read a file stored under the caller's own company.
     if not key_belongs_to_tenant(p["storage_path"], ctx["tenant_id"]):
         raise HTTPException(404, "Photo not found")
-    try:
-        data, ct = await aget_object(p["storage_path"])
-    except Exception as e:
-        # Usually temporary (storage busy or slow). Record the real reason,
-        # and answer 503 so the page knows to try again shortly.
-        logger.warning("photo_file_storage_error photo_id=%s error=%s: %s",
-                       photo_id, type(e).__name__, str(e)[:300])
-        raise HTTPException(503, "Photo is temporarily unavailable, try again",
-                            headers={"Retry-After": "2"})
-    # The type came from the uploader; only ever send it back as an image.
-    if not (ct or "").lower().startswith("image/") or "svg" in (ct or "").lower():
-        ct = "application/octet-stream"
-    return Response(content=data, media_type=ct, headers={"X-Content-Type-Options": "nosniff"})
+    from services.photo_thumbs import image_response
+    return await image_response(p["storage_path"], size=size,
+                                read_original=aget_object, ident=f"photo_id={photo_id}")
 
 
 # ============================================================

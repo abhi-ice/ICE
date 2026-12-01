@@ -82,13 +82,25 @@ export async function loadPhotoBlob(fetchOnce, { waits = WAITS_MS, signal, first
   }
 }
 
-// The common case: GET /photos/{id}/file through the app's api client.
-// opts: { signal, first } — first=true for a photo opened large.
-export function loadPhotoFile(api, photoId, { signal, first = false } = {}) {
+function loadStored(api, url, { signal, first = false, thumb = false } = {}) {
   return loadPhotoBlob(
-    () => api.get(`/photos/${photoId}/file`, { responseType: "blob", timeout: TIME_LIMIT_MS, signal })
-      .then((r) => r.data),
+    () => api.get(url, {
+      responseType: "blob", timeout: TIME_LIMIT_MS, signal,
+      ...(thumb ? { params: { size: "thumb" } } : {}),
+    }).then((r) => r.data),
     { signal, first });
+}
+
+// GET /photos/{id}/file through the app's api client.
+// opts: { signal, first, thumb } — first=true for a photo opened large;
+// thumb=true for a small tile (a ~480px JPEG instead of the full photo).
+export function loadPhotoFile(api, photoId, opts) {
+  return loadStored(api, `/photos/${photoId}/file`, opts);
+}
+
+// Same for a photo still in the Photo tray.
+export function loadTrayFile(api, trayId, opts) {
+  return loadStored(api, `/photo-tray/${trayId}/file`, opts);
 }
 
 export function _resetForTests() { running = 0; waiting.length = 0; }

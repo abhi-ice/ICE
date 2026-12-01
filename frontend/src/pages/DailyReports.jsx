@@ -5200,7 +5200,8 @@ function PhotosPanel({ rows, dailyReportId, projectId, locked, reload }) {
         <div className="fixed inset-0 z-[70] flex items-center justify-center p-6"
           style={{ background: "rgba(0,0,0,.8)" }}
           onClick={() => setPreviewSrc(null)}>
-          <img src={previewSrc} alt="" data-testid="photo-preview-img"
+          <FullPhotoImg photoId={previewSrc.id} placeholderSrc={previewSrc.thumbSrc}
+            data-testid="photo-preview-img"
             className="max-w-full max-h-full rounded-lg object-contain"
             style={{ boxShadow: "0 8px 40px rgba(0,0,0,.6)" }} />
           <button type="button" onClick={() => setPreviewSrc(null)}
@@ -5252,6 +5253,23 @@ function PhotosPanel({ rows, dailyReportId, projectId, locked, reload }) {
   );
 }
 
+// The full-size photo for an enlarged view. Shows the tile's small copy
+// (already loaded) until the full photo arrives, and loads ahead of tiles.
+function FullPhotoImg({ photoId, placeholderSrc, ...imgProps }) {
+  const [src, setSrc] = useState(null);
+  useEffect(() => {
+    let blobUrl = null;
+    const stop = new AbortController();
+    setSrc(null);
+    loadPhotoFile(api, photoId, { signal: stop.signal, first: true })
+      .then((blob) => { if (stop.signal.aborted) return; blobUrl = URL.createObjectURL(blob); setSrc(blobUrl); })
+      .catch(() => {});
+    return () => { stop.abort(); if (blobUrl) URL.revokeObjectURL(blobUrl); };
+  }, [photoId]);
+  const shown = src || placeholderSrc;
+  return shown ? <img src={shown} alt="" {...imgProps} /> : null;
+}
+
 function AuthPhoto({ photo, locked, dailyReportId, reload, onPreview }) {
   const [src, setSrc] = useState(null);
   // Addition 4 follow-up -- locked-DR edit modal toggle for the photo
@@ -5262,7 +5280,7 @@ function AuthPhoto({ photo, locked, dailyReportId, reload, onPreview }) {
     let cancelled = false;
     let blobUrl = null;
     const stop = new AbortController();
-    loadPhotoFile(api, photo.id, { signal: stop.signal })
+    loadPhotoFile(api, photo.id, { signal: stop.signal, thumb: true })
       .then((blob) => { if (cancelled) return; blobUrl = URL.createObjectURL(blob); setSrc(blobUrl); })
       .catch(() => { /* ignore — show placeholder */ });
     return () => { cancelled = true; stop.abort(); if (blobUrl) URL.revokeObjectURL(blobUrl); };
@@ -5270,7 +5288,7 @@ function AuthPhoto({ photo, locked, dailyReportId, reload, onPreview }) {
   return (
     <div data-testid={`photo-${photo.id}`} data-event-row-id={photo.id} data-event-row-type="photo"
       className="relative block aspect-square bg-slate-100 rounded overflow-hidden border border-slate-200 group">
-      {src ? <img src={src} alt={photo.caption || ""} onClick={() => onPreview && onPreview(src)}
+      {src ? <img src={src} alt={photo.caption || ""} onClick={() => onPreview && onPreview({ id: photo.id, thumbSrc: src })}
         className="w-full h-full object-cover cursor-zoom-in" /> :
         <div className="w-full h-full grid place-items-center text-xs text-slate-400">…</div>}
       <div className="absolute top-1 left-1 flex items-center gap-1">
@@ -6766,7 +6784,7 @@ function FlowPhotoTile({ photo, pinned, onTogglePin, onEnlarge, onDelete, deleti
   useEffect(() => {
     let cancelled = false; let blobUrl = null;
     const stop = new AbortController();
-    loadPhotoFile(api, photo.id, { signal: stop.signal })
+    loadPhotoFile(api, photo.id, { signal: stop.signal, thumb: true })
       .then((blob) => { if (cancelled) return; blobUrl = URL.createObjectURL(blob); setSrc(blobUrl); })
       .catch(() => { /* placeholder */ });
     return () => { cancelled = true; stop.abort(); if (blobUrl) URL.revokeObjectURL(blobUrl); };

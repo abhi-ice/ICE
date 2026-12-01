@@ -32,7 +32,7 @@ import hashlib
 import io
 import uuid
 from datetime import datetime, timedelta, timezone
-from typing import Optional
+from typing import Literal, Optional
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, UploadFile, File, Form, Query, Response
 
@@ -346,7 +346,8 @@ async def get_tray_entry(tray_id: str, ctx: dict = Depends(require_tenant)):
 
 
 @router.get("/photo-tray/{tray_id}/file")
-async def stream_tray_image(tray_id: str, ctx: dict = Depends(require_tenant)):
+async def stream_tray_image(tray_id: str, size: Optional[Literal["thumb"]] = None,
+                            ctx: dict = Depends(require_tenant)):
     """Stream image bytes for thumbnail/preview in the tray UI."""
     db = get_db()
     doc = await db.photo_tray.find_one(
@@ -357,14 +358,9 @@ async def stream_tray_image(tray_id: str, ctx: dict = Depends(require_tenant)):
     # Only ever read a file stored under the caller's own company.
     if not key_belongs_to_tenant(doc.get("storage_key"), ctx["tenant_id"]):
         raise HTTPException(404, "Tray entry not found")
-    try:
-        data, ct = await aget_object(doc["storage_key"])
-    except Exception as e:
-        raise HTTPException(500, f"storage: {e}")
-    # The type came from the uploader; only ever send it back as an image.
-    if not (ct or "").lower().startswith("image/") or "svg" in (ct or "").lower():
-        ct = "application/octet-stream"
-    return Response(content=data, media_type=ct, headers={"X-Content-Type-Options": "nosniff"})
+    from services.photo_thumbs import image_response
+    return await image_response(doc["storage_key"], size=size,
+                                read_original=aget_object, ident=f"tray_id={tray_id}")
 
 
 # ============================================================
