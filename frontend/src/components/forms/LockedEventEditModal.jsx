@@ -290,14 +290,11 @@ export default function LockedEventEditModal({
                 }
               </p>
               <p className="mt-1">
-                The same 24-hour self-edit window also governs <em>adding new
-                events</em> to this locked DR (Bucket D Addition 5,
-                2026-05-12). If you need to add a forgotten delay / RFI /
-                QC / safety event / delivery / coordination event / photo /
-                activity row, use the "+ event" button on the relevant
-                panel rather than editing an existing row. After the 24-
-                hour window closes, an approved edit_request opens BOTH
-                edit AND add for the same 1-hour window.
+                As the report's author you can change it at any time, even
+                after it is approved; it stays approved and this change is
+                kept in its history. To add something that was missed
+                (a delay, RFI, quality or safety item, delivery, photo or
+                activity row), use the add button on that section.
               </p>
             </div>
             {fields.map((f) => (

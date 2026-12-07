@@ -66,11 +66,18 @@ def test_viewer_still_cannot_resolve(client, delay):
     assert _row(delay)["status"] == "open"
 
 
-def test_other_changes_still_need_the_edit_window(client, delay):
+def test_other_changes_by_the_report_author_allowed_with_reason(client, delay):
+    # 2026-12-07: the author may change their own old locked report.
     r = client.patch("/api/delays/dl1", headers=O._h("super1"), json={
         "description": "changed text", "edit_reason": "fixing the wording here"})
+    assert r.status_code == 200, r.text[:300]
+    assert _row(delay)["description"] == "changed text"
+
+
+def test_other_changes_by_someone_else_still_refused(client, delay):
+    r = client.patch("/api/delays/dl1", headers=O._h("super2"), json={
+        "description": "changed text", "edit_reason": "fixing the wording here"})
     assert r.status_code == 403, r.text[:300]
-    assert r.json()["detail"]["error"] == "edit_request_required"
     assert _row(delay)["description"] == "Blaster not working"
 
 

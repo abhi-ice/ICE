@@ -313,7 +313,7 @@ def test_locked_row_delete_by_owner_within_window(client, db):
     r = client.delete("/api/daily-report-activities/rowL", params={"reason": REASON},
                       headers=_h("super1"))
     assert r.status_code == 200, r.text[:300]
-    r = client.delete("/api/daily-report-activities/rowL2", params={"edit_reason": REASON},
+    r = client.delete("/api/daily-report-activities/rowL2", params={"reason": REASON},
                       headers=_h("super1"))
     assert r.status_code == 200, r.text[:300]
     assert not ({"rowL", "rowL2"} & _ids(db.daily_report_activities))
@@ -337,13 +337,40 @@ def test_locked_row_delete_by_admin_or_pm(client, db, uid):
     assert "rowO" not in _ids(db.daily_report_activities)
 
 
-def test_locked_row_delete_after_window_needs_edit_request(client, db):
+# 2026-12-07: the report's author may change their own submitted or
+# approved report at any time (reason required, change logged), with no
+# 24-hour limit and no edit request. Other superintendents still can't.
+@pytest.mark.parametrize("status", ["submitted", "approved"])
+def test_author_edits_old_locked_report_without_edit_request(client, db, status):
     rep = next(d for d in db.daily_reports.docs if d["id"] == "drL")
     rep["submitted_at"] = "2026-01-01T00:00:00+00:00"
+    rep["status"] = status
     r = client.delete("/api/daily-report-activities/rowL", params={"reason": REASON},
                       headers=_h("super1"))
-    assert r.status_code == 403
-    assert r.json()["detail"]["error"] == "edit_request_required"
+    assert r.status_code == 200, r.text[:300]
+    assert "rowL" not in _ids(db.daily_report_activities)
+    assert rep["status"] == status  # an approved report stays approved
+    ops = [a["op"] for a in db.audit_log.docs]
+    assert "ACTIVITY_GRID_DELETED_POST_SUBMIT" in ops
+
+
+def test_author_still_needs_a_reason_on_old_approved_report(client, db):
+    rep = next(d for d in db.daily_reports.docs if d["id"] == "drL")
+    rep["submitted_at"] = "2026-01-01T00:00:00+00:00"
+    rep["status"] = "approved"
+    r = client.delete("/api/daily-report-activities/rowL", headers=_h("super1"))
+    assert r.status_code in (400, 422), r.text[:300]
+    assert "rowL" in _ids(db.daily_report_activities)
+
+
+@pytest.mark.parametrize("uid", ["super2", "foreman1"])
+def test_old_approved_report_of_someone_else_still_refused(client, db, uid):
+    rep = next(d for d in db.daily_reports.docs if d["id"] == "drL")
+    rep["submitted_at"] = "2026-01-01T00:00:00+00:00"
+    rep["status"] = "approved"
+    r = client.delete("/api/daily-report-activities/rowL", params={"reason": REASON},
+                      headers=_h(uid))
+    assert r.status_code == 403, r.text[:300]
     assert "rowL" in _ids(db.daily_report_activities)
 
 

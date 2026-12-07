@@ -33,10 +33,10 @@ Spec rules (see CLAUDE.md / Addition 4.1 + Addition 5):
 
 - Admin / PM: always allowed (any DR, any event, no approval flow,
   no reason required).
-- Within 24h of original DR submit, on YOUR OWN DR: allowed (reason
-  required, min EDIT_REASON_MIN_LEN chars).
-- After 24h, on YOUR OWN DR: needs an approved + non-expired
-  edit_request for that user + DR (1-hour edit window from approve).
+- On YOUR OWN DR (you wrote or submitted it), submitted or approved:
+  allowed at any time, reason required (min EDIT_REASON_MIN_LEN chars);
+  the report keeps its status. (Until 2026-12-07 this was limited to 24h
+  after submit, then needed an approved edit_request.)
 - Editing/adding on ANYONE ELSE'S DR (not original submitter):
   forbidden unless Admin/PM.
 
@@ -63,8 +63,6 @@ EditDecision = Literal["allowed", "needs_request", "forbidden"]
 # Privileged roles that bypass the request workflow entirely.
 PRIVILEGED_ROLES = {"admin", "pm"}
 
-# Self-edit window after the DR's submitted_at timestamp.
-SELF_EDIT_WINDOW_HOURS = 24
 # Edit-window granted by an approved request.
 APPROVED_EDIT_WINDOW_HOURS = 1
 
@@ -385,39 +383,22 @@ async def check_edit_permission(
     if daily_report.get("status") not in ("submitted", "approved"):
         return "allowed"
 
-    submitted_by = daily_report.get("submitted_by")
-    submitted_at = _parse_iso(daily_report.get("submitted_at"))
-    is_owner = bool(user_id) and submitted_by == user_id
+    authors = {daily_report.get("submitted_by")} | report_author_ids(daily_report)
+    is_owner = bool(user_id) and user_id in authors
 
     if not is_owner:
         # Editing someone else's DR is admin/PM-only per spec; no
         # request workflow for non-owners.
         return "forbidden"
 
-    now = datetime.now(timezone.utc)
-    if submitted_at is not None:
-        if now - submitted_at <= timedelta(hours=SELF_EDIT_WINDOW_HOURS):
-            return "allowed"
-
-    # Past 24h: look for an approved + non-expired request for this
-    # user + DR. event_type/event_id matching is permissive -- an
-    # approved request on a DR opens the window for any event on that
-    # DR (so the super doesn't have to file a request per event).
-    db = get_db()
-    request = await db.edit_requests.find_one(
-        tenant_filter(tenant_id, {
-            "daily_report_id": daily_report.get("id"),
-            "requested_by": user_id,
-            "status": "approved",
-        }),
-        sort=[("reviewed_at", -1)],
-    )
-    if request:
-        expires_at = _parse_iso(request.get("edit_window_expires_at"))
-        if expires_at and now <= expires_at:
-            return "allowed"
-
-    return "needs_request"
+    # The report's author (2026-12-07): a superintendent may change their
+    # own submitted or approved report at any time. A reason is still
+    # required and every change is kept in the record's edit history and
+    # the audit log (callers stamp it); an approved report stays approved.
+    # Before this the author had 24 hours after submitting, then needed an
+    # admin or project manager to approve an edit request for a 1-hour
+    # window. Edit requests still work, they are just no longer needed.
+    return "allowed"
 
 
 async def stamp_edit_metadata(
@@ -528,6 +509,7 @@ async def get_locked_dr_for_event(
     return await db.daily_reports.find_one(
         tenant_filter(tenant_id, {"id": daily_report_id}),
         {"_id": 0, "id": 1, "status": 1, "submitted_by": 1,
+         "prepared_by": 1, "created_by": 1,
          "submitted_at": 1, "report_date": 1, "project_id": 1},
     )
 
