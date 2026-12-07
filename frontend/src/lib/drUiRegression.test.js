@@ -36,6 +36,13 @@ describe("who may approve or change a submitted report", () => {
     expect(canChangeLockedReport({ status: "approved", submitted_by: "sam" }, jo)).toBe(false);
     expect(canChangeLockedReport({ status: "draft", prepared_by: "sam" }, jo)).toBe(true);
   });
+  test("the author may change their own approved report, however old (12/07/2026)", () => {
+    const old = { status: "approved", submitted_by: "sam", submitted_at: "2026-01-01T00:00:00Z" };
+    expect(canChangeLockedReport(old, sam)).toBe(true);
+    expect(reportPermissions(old, sam).viewOnly).toBe(false);
+    expect(canChangeLockedReport({ status: "approved", prepared_by: "sam" }, sam)).toBe(true);
+    expect(canChangeLockedReport(old, jo)).toBe(false);
+  });
   test("read-only roles keep the role message", () => {
     expect(reportPermissions(submitted, viewer).bannerText).toMatch(/your role/);
   });

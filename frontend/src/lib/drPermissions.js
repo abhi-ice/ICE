@@ -13,7 +13,7 @@
 // the person who started it (prepared_by, or created_by on older reports),
 // an admin or a project manager. A draft with no author recorded is open to
 // every field writer. A submitted or approved report follows the locked-
-// report rules (edit reason, 24-hour window) and is deleted only by an admin
+// report rules (edit reason) and is deleted only by an admin
 // or project manager.
 //
 // The role is read from the copy of the user saved on this device. lib/api.js
@@ -76,13 +76,15 @@ export function canChangeDraft(report, user = currentUser()) {
 
 /** May the user change this report once it is submitted or approved?
  *  Mirrors backend check_edit_permission: an admin or project manager
- *  always; anyone else only on a report they submitted themselves (the
- *  24-hour window and edit requests are still checked by the server).
- *  Always true for a draft (canChangeDraft decides those). */
+ *  always; anyone else only on a report they wrote or submitted
+ *  themselves, at any time (since 12/07/2026 there is no 24-hour limit;
+ *  a reason is still required). Always true for a draft (canChangeDraft
+ *  decides those). */
 export function canChangeLockedReport(report, user = currentUser()) {
   if (!report || !LOCKED_STATUSES.has(report.status)) return true;
   if (PRIVILEGED_ROLES.has(roleOf(user))) return true;
-  return !!user?.id && !!report.submitted_by && report.submitted_by === user.id;
+  if (!user?.id) return false;
+  return report.submitted_by === user.id || reportAuthorIds(report).includes(user.id);
 }
 
 /** May the user approve submitted reports? Admin or project manager only,
