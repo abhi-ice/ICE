@@ -864,6 +864,7 @@ async def chat_with_proposal(
     import json
     import re
     from services.anthropic_compat import LlmChat, UserMessage
+    from services.ai_models import claude_model
     from services.llm_keys import llm_api_key
 
     SYS = (
@@ -890,7 +891,7 @@ async def chat_with_proposal(
         api_key=api_key,
         session_id=f"sched-chat-{proposal_id}-{int(__import__('time').time())}",
         system_message=SYS,
-    ).with_model("anthropic", "claude-sonnet-4-5-20250929")
+    ).with_model("anthropic", claude_model())
 
     user_text = (
         f"User message: {payload.message}\n\n"

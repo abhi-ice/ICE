@@ -22,9 +22,11 @@ from database import get_db
 from models import gen_id, utc_now
 from services.storage import put_object, aput_object, make_path, record_file
 from services.llm_keys import llm_api_key
+from services.ai_models import claude_model
 
 WHISPER_MODEL = "whisper-1"
-CLAUDE_MODEL = "claude-sonnet-4-5-20250929"
+# The model at start-up, kept for old imports. Calls ask claude_model() each time.
+CLAUDE_MODEL = claude_model()
 
 
 def _llm_key() -> str:
@@ -196,7 +198,7 @@ async def extract_fields(transcript: str, kind: str) -> dict:
         api_key=_llm_key(),
         session_id=f"voice-extract-{gen_id()}",
         system_message=sys,
-    ).with_model("anthropic", CLAUDE_MODEL)
+    ).with_model("anthropic", claude_model()).with_effort("low")  # simple extraction
     try:
         resp = await chat.send_message(UserMessage(text=f"Transcript:\n{transcript}"))
     except Exception as e:

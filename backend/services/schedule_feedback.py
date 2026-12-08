@@ -681,8 +681,9 @@ async def _ask_ai(system: str, text: str) -> Optional[dict]:
         return None
     try:
         from services.anthropic_compat import LlmChat, UserMessage
+        from services.ai_models import claude_model
         chat = LlmChat(api_key=key, session_id=f"sched-fb-{gen_id()}",
-                       system_message=system).with_model("anthropic", "claude-sonnet-4-5-20250929")
+                       system_message=system).with_model("anthropic", claude_model())
         raw = str(await chat.send_message(UserMessage(text=text))).strip()
         m = re.search(r"[\[{][\s\S]*[\]}]", raw)
         return json.loads(m.group(0)) if m else None

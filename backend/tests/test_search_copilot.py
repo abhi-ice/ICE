@@ -154,7 +154,10 @@ def test_switch_off_tools_and_prompt_unchanged(search_off):
     assert ct._tool_registry(False) is ct.TOOL_REGISTRY
     assert "search_everything" not in ct.TOOL_REGISTRY
     assert "search_everything" not in ct.WRITE_TOOLS
-    assert ct.MODEL_NAME == "claude-sonnet-4-5-20250929"
+    # 12/08/2026: the retired claude-sonnet-4-5-20250929 was replaced by the
+    # one central model name (services/ai_models.py).
+    from services.ai_models import claude_model
+    assert ct.MODEL_NAME == claude_model()
 
 
 def test_switch_off_turn_is_as_before(search_off, turn, db):  # noqa: F811

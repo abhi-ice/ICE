@@ -4,7 +4,7 @@ Every AI feature imports from here:
 
     from services.anthropic_compat import LlmChat, UserMessage, ImageContent
     chat = LlmChat(api_key=..., session_id=..., system_message=...) \
-              .with_model("anthropic", "claude-sonnet-4-5-20250929")
+              .with_model("anthropic", claude_model())
     reply: str = await chat.send_message(UserMessage(text=..., file_contents=[ImageContent(...)]))
 
 The class names and call shape match the old `emergentintegrations.llm.chat`
@@ -40,13 +40,33 @@ from typing import Any, List, Optional
 
 import anthropic
 
+from services.ai_models import (
+    SERVER_FALLBACK_BETA, accepts_effort, accepts_sampling_settings, claude_model,
+    server_fallback_supported, thinking_off_setting,
+)
 from services.llm_keys import anthropic_api_key, emergent_llm_key
 
 log = logging.getLogger(__name__)
 
-# Default reply length cap. Our call sites return JSON of 1-4 KB, so 8192
-# tokens is generous. Claude Sonnet allows more if a caller ever needs it.
-_DEFAULT_MAX_TOKENS = 8192
+# Default reply length cap. The 5.5 models think before they answer and
+# the thinking counts against this cap, so it must leave room for thinking
+# plus the reply (our replies are JSON of 1-4 KB, the client form export
+# can be larger). 16000 stays well under the SDK's 10-minute limit for a
+# request that is not streamed.
+_DEFAULT_MAX_TOKENS = 16000
+
+# A reply cut off by the length cap is treated as an error when the cap is
+# at least this size: the caller wanted a full answer (usually JSON), and a
+# half-written one would only fail later with a confusing message. Callers
+# that set a tiny cap on purpose (a one-word check) still get the partial
+# text back.
+_CUT_OFF_IS_ERROR_FROM = 1024
+
+
+class AIRefusalError(RuntimeError):
+    """The model declined to answer (stop_reason "refusal"). A RuntimeError
+    so every caller's existing error handling treats it as a failed AI call
+    instead of crashing."""
 
 
 def _get_api_key() -> str:
@@ -169,7 +189,7 @@ class LlmChat:
         self._session_id = session_id or ""
         self._system_message = system_message or ""
         self._provider: str = "anthropic"
-        self._model: str = "claude-sonnet-4-5-20250929"
+        self._model: str = claude_model()
         self._max_tokens: int = _DEFAULT_MAX_TOKENS
         self._temperature: Optional[float] = None
         self._effort: Optional[str] = None
@@ -178,6 +198,13 @@ class LlmChat:
         self._history: list = []
         # Emergent client, created on first use of the fallback path.
         self._emergent_chat: Any = None
+        # Facts about the last reply, for cost tracking and logs. usage
+        # is Anthropic's usage object (output_tokens includes thinking);
+        # model is the model that answered (a server-side fallback can
+        # answer with a different one). None until a direct call is made.
+        self.last_usage: Any = None
+        self.last_model: Optional[str] = None
+        self.last_stop_reason: Optional[str] = None
 
     # ---- settings ---------------------------------------------------
     def with_model(self, provider: str, model_name: str) -> "LlmChat":
@@ -215,6 +242,8 @@ class LlmChat:
         return self
 
     def with_temperature(self, temperature: float) -> "LlmChat":
+        """Kept for older callers. Only sent to older models that accept it;
+        the 5.5 models reject any temperature setting with a 400 error."""
         if isinstance(temperature, (int, float)):
             self._temperature = float(temperature)
         return self
@@ -278,13 +307,27 @@ class LlmChat:
         }
         if self._system_message:
             kwargs["system"] = self._system_message
-        if self._temperature is not None:
+        if self._temperature is not None and accepts_sampling_settings(self._model):
             kwargs["temperature"] = self._temperature
+        # The installed SDK (0.39) does not know output_config or the newer
+        # thinking values, so they go in extra_body.
         extra: dict = {}
-        if self._effort:
-            extra["output_config"] = {"effort": self._effort}
+        effort = self._effort
         if self._no_thinking:
-            extra["thinking"] = {"type": "disabled"}
+            off = thinking_off_setting(self._model)
+            if off is not None:
+                extra["thinking"] = off
+            elif not effort:
+                # Thinking cannot be turned off on this model; keep it short.
+                effort = "low"
+        if effort and accepts_effort(self._model):
+            extra["output_config"] = {"effort": effort}
+        # Server-side fallback: when the model declines in certain safety
+        # categories, Anthropic retries the request on another model
+        # itself instead of returning a refusal.
+        if server_fallback_supported(self._model):
+            extra["fallbacks"] = "default"
+            kwargs["extra_headers"] = {"anthropic-beta": SERVER_FALLBACK_BETA}
         if extra:
             kwargs["extra_body"] = extra
 
@@ -347,6 +390,44 @@ class LlmChat:
                 f"Anthropic response text extraction failed: {exc}"
             ) from exc
 
+        stop_reason = getattr(resp, "stop_reason", None)
+        self.last_usage = getattr(resp, "usage", None)
+        resp_model = getattr(resp, "model", None)
+        self.last_model = resp_model if isinstance(resp_model, str) and resp_model else self._model
+        self.last_stop_reason = stop_reason
+        if self.last_model != self._model:
+            log.info("anthropic_compat: request for %s was answered by %s (server-side fallback, session=%s)",
+                     self._model, self.last_model, self._session_id)
+        if stop_reason == "refusal":
+            details = getattr(resp, "stop_details", None)
+            category = None
+            if isinstance(details, dict):
+                category = details.get("category")
+            elif details is not None:
+                category = getattr(details, "category", None)
+            log.warning("anthropic_compat: model %s declined the request (category=%s, session=%s)",
+                        self._model, category, self._session_id)
+            raise AIRefusalError(
+                "Anthropic refusal: the AI declined this request"
+                + (f" (category: {category})" if category else "")
+                + ". Nothing was changed; try rewording or do this step by hand."
+            )
+        if stop_reason == "max_tokens":
+            log.warning("anthropic_compat: reply from %s cut off at the %d-token limit "
+                        "(%d characters of text; session=%s)",
+                        self._model, self._max_tokens, len(reply), self._session_id)
+            if not reply:
+                raise RuntimeError(
+                    f"Anthropic reply cut off: the answer limit ({self._max_tokens} tokens) "
+                    "was used up before any text was written."
+                )
+            if self._max_tokens >= _CUT_OFF_IS_ERROR_FROM:
+                raise RuntimeError(
+                    f"Anthropic reply cut off: the answer limit ({self._max_tokens} tokens) "
+                    "was reached before the answer was finished. Try again with less "
+                    "material at once."
+                )
+
         # Remember this turn so a follow-up message on the same object
         # has the context. An empty reply is not stored, because the API
         # does not accept an empty assistant message.
@@ -387,6 +468,6 @@ class ModelResponse(dict):
 
 __all__ = [
     "LlmChat", "UserMessage", "ImageContent",
-    "ChatError", "FileContent", "FileContentWithMimeType",
+    "AIRefusalError", "ChatError", "FileContent", "FileContentWithMimeType",
     "ModelResponse",
 ]

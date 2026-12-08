@@ -471,7 +471,7 @@ async def auto_detect_rooms(payload: AutoDetectRoomsRequest, ctx: dict = Depends
         api_key=api_key,
         session_id=f"rooms-{payload.drawing_revision_id}-{payload.floor_id}",
         system_message=sys,
-    ).with_model("anthropic", "claude-sonnet-4-5-20250929")
+    )  # model: services.ai_models.claude_model(), the LlmChat default
     try:
         msg = UserMessage(
             text="Identify every room on this floor plan. Return JSON only.",

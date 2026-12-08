@@ -31,9 +31,11 @@ log = logging.getLogger(__name__)
 # Claude client built on the official anthropic package. It uses
 # ANTHROPIC_API_KEY (or EMERGENT_LLM_KEY as a fallback, see llm_keys.py).
 from services.anthropic_compat import LlmChat, UserMessage  # noqa: E402
+from services.ai_models import claude_model  # noqa: E402
 from services.llm_keys import llm_api_key  # noqa: E402
 
-CLAUDE_MODEL = "claude-sonnet-4-5-20250929"
+# The model at start-up, kept for old imports. Calls ask claude_model() each time.
+CLAUDE_MODEL = claude_model()
 MAX_TRANSCRIPT_CHARS = 30_000  # ~5 min of typical speech -- generous cap
 
 
@@ -376,7 +378,7 @@ async def extract_dr_fields(
         api_key=llm_api_key() or "",
         session_id=f"dr-extract-{uuid.uuid4().hex[:8]}",
         system_message=_SYSTEM,
-    ).with_model("anthropic", CLAUDE_MODEL)
+    ).with_model("anthropic", claude_model()).with_effort("low")  # simple extraction
 
     try:
         raw = await chat.send_message(UserMessage(text=user_msg))

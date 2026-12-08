@@ -10,9 +10,11 @@ import re
 from typing import Optional
 from services.anthropic_compat import LlmChat, UserMessage
 from services.llm_keys import llm_api_key
+from services.ai_models import claude_model
 
 MODEL_PROVIDER = "anthropic"
-MODEL_NAME = "claude-sonnet-4-5-20250929"
+# The model at start-up, kept for old imports. Calls ask claude_model() each time.
+MODEL_NAME = claude_model()
 
 SYSTEM = (
     "You review changes to a federal-construction project schedule (NIST/GSA/USACE/USMS). "
@@ -72,7 +74,7 @@ async def review_schedule_diff(diff: dict, project_name: str = "") -> dict:
         api_key=api_key,
         session_id=f"sched-review-{int(__import__('time').time())}",
         system_message=SYSTEM,
-    ).with_model(MODEL_PROVIDER, MODEL_NAME)
+    ).with_model(MODEL_PROVIDER, claude_model()).with_effort("medium")
     user_text = "Schedule diff for review:\n" + json.dumps(payload, default=str)
     try:
         raw = await chat.send_message(UserMessage(text=user_text))
@@ -109,7 +111,7 @@ async def review_schedule_diff(diff: dict, project_name: str = "") -> dict:
         "flags": flags,
         "recommendation": rec,
         "justification_required": bool(out.get("justification_required", risk == "high")),
-        "model": MODEL_NAME,
+        "model": claude_model(),
     }
 
 

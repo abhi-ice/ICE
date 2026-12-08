@@ -13,7 +13,7 @@ Agents implemented:
   - work_item_assistant: analyze a field event and propose linked entities
   - voice_annotation: extract structured fields from a transcript
 
-Model: claude-sonnet-4-5-20250929 (per master prompt requirement).
+Model: services.ai_models.claude_model() (one place for every AI feature).
 """
 import os
 import json
@@ -21,12 +21,14 @@ import re
 from datetime import datetime, timezone
 from typing import Optional
 from services.anthropic_compat import LlmChat, UserMessage
+from services.ai_models import claude_model
 from services.llm_keys import llm_api_key
 from database import get_db, tenant_filter
 from models import gen_id, utc_now
 
 MODEL_PROVIDER = "anthropic"
-MODEL_NAME = "claude-sonnet-4-5-20250929"
+# The model at start-up, kept for old imports. Calls ask claude_model() each time.
+MODEL_NAME = claude_model()
 
 
 def _key() -> str:
@@ -39,7 +41,7 @@ def _new_chat(session_id: str, system_message: str) -> LlmChat:
         api_key=_key(),
         session_id=session_id,
         system_message=system_message,
-    ).with_model(MODEL_PROVIDER, MODEL_NAME)
+    ).with_model(MODEL_PROVIDER, claude_model())
 
 
 async def _track_usage(tenant_id: str, request_id: str, latency_ms: int, ok: bool):
@@ -49,7 +51,7 @@ async def _track_usage(tenant_id: str, request_id: str, latency_ms: int, ok: boo
         "tenant_id": tenant_id,
         "request_id": request_id,
         "service": MODEL_PROVIDER,
-        "model": MODEL_NAME,
+        "model": claude_model(),
         "latency_ms": latency_ms,
         "ok": ok,
         "created_at": utc_now().isoformat(),
@@ -210,7 +212,7 @@ async def copilot_answer(*, tenant_id: str, project_id: Optional[str], session_i
     # Extract citations
     citations = _extract_spec_citations(resp)
 
-    return {"response": resp, "citations": citations, "usage": {"latency_ms": latency_ms, "model": MODEL_NAME}}
+    return {"response": resp, "citations": citations, "usage": {"latency_ms": latency_ms, "model": claude_model()}}
 
 
 def _extract_spec_citations(text: str) -> list[dict]:

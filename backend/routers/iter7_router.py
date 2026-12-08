@@ -773,6 +773,7 @@ async def suggest_polygon(payload: PolygonSuggestRequest, ctx: dict = Depends(re
     Master prompt §22 — polygon_suggester agent.
     """
     from services.anthropic_compat import LlmChat, UserMessage, ImageContent
+    from services.ai_models import claude_model
     from services.llm_keys import llm_api_key
     import base64
     from PIL import Image
@@ -838,7 +839,7 @@ async def suggest_polygon(payload: PolygonSuggestRequest, ctx: dict = Depends(re
             "Example: [[100,100],[400,100],[400,300],[100,300],[100,100]]"
         ),
     )
-    chat.with_model("anthropic", "claude-sonnet-4-5-20250929")
+    chat.with_model("anthropic", claude_model())
     try:
         msg = UserMessage(
             text="Identify the room boundary polygon in this plan crop.",

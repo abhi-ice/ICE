@@ -9,7 +9,7 @@ Replaces the prior keyword-scanning heuristic engine. The new pipeline:
   2. Build a compact, structured snapshot of the Daily Report payload
      (project header, date, weather, signer, activities, crew
      presence, delays, notes).
-  3. Send both to Anthropic's claude-sonnet-4-5-20250929 via the same
+  3. Send both to Claude (services.ai_models.claude_model()) via the same
      services.anthropic_compat LlmChat used by every other AI feature
      in this codebase (services/ai_agents.py). The model returns a
      JSON object shaped:
@@ -39,6 +39,7 @@ from io import BytesIO
 from typing import Any, Optional
 
 from services.anthropic_compat import LlmChat, UserMessage
+from services.ai_models import claude_model
 from services.llm_keys import llm_api_key
 from database import get_db
 from models import gen_id, utc_now
@@ -46,7 +47,8 @@ from services.no_work_day import no_work_heading
 
 
 MODEL_PROVIDER = "anthropic"
-MODEL_NAME = "claude-sonnet-4-5-20250929"
+# The model at start-up, kept for old imports. Calls ask claude_model() each time.
+MODEL_NAME = claude_model()
 
 
 class DrTemplateExportError(RuntimeError):
@@ -62,12 +64,16 @@ def _key() -> str:
 
 def _new_chat(session_id: str, system_message: str) -> LlmChat:
     """Same _new_chat shape as services/ai_agents.py so the export
-    uses the same Claude client and key order."""
+    uses the same Claude client and key order.
+
+    Medium effort: mapping a client's form needs care, but the default
+    (high) is slow. A long form produces long JSON, and the model's
+    thinking counts against the same cap, hence 16000 tokens."""
     return LlmChat(
         api_key=_key(),
         session_id=session_id,
         system_message=system_message,
-    ).with_model(MODEL_PROVIDER, MODEL_NAME)
+    ).with_model(MODEL_PROVIDER, claude_model()).with_effort("medium").with_max_tokens(16000)
 
 
 async def _track_usage(tenant_id: str, request_id: str, latency_ms: int, ok: bool,
@@ -81,7 +87,7 @@ async def _track_usage(tenant_id: str, request_id: str, latency_ms: int, ok: boo
             "tenant_id": tenant_id,
             "request_id": request_id,
             "service": MODEL_PROVIDER,
-            "model": MODEL_NAME,
+            "model": claude_model(),
             "feature": feature,
             "latency_ms": latency_ms,
             "ok": ok,
