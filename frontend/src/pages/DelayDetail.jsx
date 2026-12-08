@@ -10,6 +10,7 @@ import { Link, useParams } from "react-router-dom";
 import { ChevronLeft, Sparkles, FileDown, Pencil, RefreshCw, Lightbulb, ChevronDown, ChevronUp, CheckCircle2, RotateCcw } from "lucide-react";
 import api from "../lib/api";
 import { confirmAction } from "../lib/confirmAction";
+import { lockedSaveErrorText } from "../lib/drPermissions";
 import BackButton from "../components/BackButton";
 import { Button } from "../components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "../components/ui/dialog";
@@ -287,6 +288,26 @@ export default function DelayDetail() {
   );
 }
 
+// A delay filed on a submitted or approved daily report changes only with a
+// reason (12/08/2026). When the server asks for one (422), ask for it and
+// send the request again; any refusal is shown in plain words.
+async function withReportReason(send, what) {
+  try {
+    return await send(null);
+  } catch (e) {
+    if (e?.response?.status !== 422) throw e;
+    const reason = await confirmAction({
+      title: "Reason for the change",
+      message: "This delay is on a daily report that was already submitted or approved. Type why you are changing it (10 to 500 characters).",
+      confirmText: "Save change",
+      danger: false,
+      requireReason: { label: "Reason", min: 10, max: 500, placeholder: "Why is this being changed?" },
+    });
+    if (!reason) return null;
+    return await send(String(reason).slice(0, 500));
+  }
+}
+
 // Bucket C2 Phase 1 + 2 — AI mitigation scenarios block. Manages its own
 // fetch/regenerate cycle so the parent doesn't need to wire scenario
 // state through props. Phase 2 wires Choose / Change choice; Phase 3
@@ -338,15 +359,17 @@ function ScenariosSection({ delayId, delayStatus }) {
     if (!chooseTarget) return;
     setBusy(true);
     try {
-      await api.post(`/mitigations/${chooseTarget.id}/choose`, {
+      const done = await withReportReason((reason) => api.post(`/mitigations/${chooseTarget.id}/choose`, {
         decision_rationale: rationale || null,
-      });
+        ...(reason ? { edit_reason: reason } : {}),
+      }));
+      if (!done) return;
       toast.success(`Scenario ${chooseTarget.scenario_label} chosen — schedule reflowed`);
       setChooseTarget(null);
       setRationale("");
       await refresh();
     } catch (e) {
-      toast.error(e.response?.data?.detail || "Choose failed");
+      toast.error(lockedSaveErrorText(e, "The scenario choice"));
     } finally { setBusy(false); }
   };
 
@@ -361,11 +384,14 @@ function ScenariosSection({ delayId, delayStatus }) {
     if (!ok) return;
     setBusy(true);
     try {
-      await api.post(`/mitigations/${m.id}/unchoose`);
+      const done = await withReportReason((reason) => api.post(
+        `/mitigations/${m.id}/unchoose`, reason ? { edit_reason: reason } : undefined,
+      ));
+      if (!done) return;
       toast.success("Choice reverted — schedule restored");
       await refresh();
     } catch (e) {
-      toast.error(e.response?.data?.detail || "Unchoose failed");
+      toast.error(lockedSaveErrorText(e, "Reverting the scenario"));
     } finally { setBusy(false); }
   };
 

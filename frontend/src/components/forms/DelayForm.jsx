@@ -23,6 +23,7 @@ import { isMasterTaskComplete } from "../../lib/taskCompletion";
 import JigsawField from "./JigsawField";
 import FieldLabel from "./FieldLabel";
 import { getUser } from "../../lib/auth";
+import { EDIT_REQUEST_NEEDED_TEXT } from "../../lib/drPermissions";
 import { sectionLabel } from "../../lib/sectionLabel";
 // Bucket D Corrective (2026-05-08) -- DrActivityPicker import removed.
 // The duplicate "Affected activities (optional)" picker that briefly
@@ -360,18 +361,14 @@ export default function DelayForm({ projectId, reportDate, dailyReportId, initia
       }
       onSaved?.(res.data);
     } catch (e) {
-      // Bucket D Addition 5 -- 24h self-edit window closed handling.
+      // Bucket D Addition 5 -- an "edit request needed" answer (no longer sent).
       const status = e.response?.status;
       const detail = e.response?.data?.detail;
       if (
         status === 403 && detail && typeof detail === "object"
         && detail.error === "edit_request_required"
       ) {
-        toast.error(
-          "Self-edit window (24h) has closed. File an edit request from "
-          + "the edit pencil on any existing row -- approval opens a "
-          + "1-hour window for adds too.",
-        );
+        toast.error(EDIT_REQUEST_NEEDED_TEXT);
       } else {
         toast.error(detail || e.message || "Save failed");
       }

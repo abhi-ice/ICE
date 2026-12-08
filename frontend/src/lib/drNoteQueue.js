@@ -94,7 +94,7 @@ async function _idbPut(rec) {
   });
 }
 
-export async function queuePendingNote({ dailyReportId, blob, mimeType, durationSec }) {
+export async function queuePendingNote({ dailyReportId, blob, mimeType, durationSec, addReason }) {
   if (!blob || !(blob instanceof Blob)) throw new Error("blob required");
   const size = blob.size || 0;
   // Store raw BYTES (ArrayBuffer) — iOS Safari can refuse to clone Blobs; the
@@ -110,6 +110,9 @@ export async function queuePendingNote({ dailyReportId, blob, mimeType, duration
     _size: size,
     mimeType,
     durationSec: durationSec || null,
+    // Reason typed for a note added to a submitted or approved report
+    // (12/08/2026); sent with the upload, the server requires it there.
+    addReason: addReason || null,
     createdAt: new Date().toISOString(),
     owner: queueOwnerStamp(), // null when no user is known — never refuses
   };
@@ -219,8 +222,10 @@ export async function setNoteHeld(id, held, errMsg = null) {
 }
 
 /** POST one note to /voice/annotate. `api` is the authenticated axios client
- *  (injected so this module never imports lib/api). Throws on failure. */
-export async function postNote(api, dailyReportId, body, mimeType, durationSec) {
+ *  (injected so this module never imports lib/api). `addReason` is the
+ *  reason for adding to a submitted or approved report (sent only when
+ *  given). Throws on failure. */
+export async function postNote(api, dailyReportId, body, mimeType, durationSec, addReason) {
   const fd = new FormData();
   const ext = ((mimeType || "audio/webm").split("/")[1] || "webm").split(";")[0];
   const blob = body instanceof Blob
@@ -231,6 +236,7 @@ export async function postNote(api, dailyReportId, body, mimeType, durationSec) 
   fd.append("linked_entity_type", "daily_report");
   fd.append("linked_entity_id", dailyReportId);
   if (durationSec != null) fd.append("duration_sec", String(durationSec));
+  if (addReason) fd.append("add_reason", String(addReason));
   await api.post("/voice/annotate", fd, {
     headers: { "Content-Type": "multipart/form-data" }, timeout: 120000,
   });
@@ -257,7 +263,7 @@ async function _drainAll(api) {
     if (n.held) continue; // held: no automatic retries
     try {
       await postNote(api, resolveOfflineId(n.dailyReportId),
-        n.bytes || n.blob, n.mimeType, n.durationSec);
+        n.bytes || n.blob, n.mimeType, n.durationSec, n.addReason);
       await removePendingNote(n.id);
       synced += 1;
     } catch (e) {

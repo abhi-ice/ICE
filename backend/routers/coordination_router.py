@@ -71,15 +71,19 @@ async def create_coordination_event(
         "deleted_at": None,
         "deleted_by_user_id": None,
     })
-    # Addition 5 -- locked-DR add policy (skipped on supplement path).
+    # Addition 5 -- locked-DR add policy.
     # Coordination uses linked_daily_report_id (different field name).
-    is_locked_add = False
-    if not doc.get("is_supplement") and doc.get("linked_daily_report_id"):
-        from services.edit_permissions import enforce_locked_dr_add_policy
-        _dr, is_locked_add = await enforce_locked_dr_add_policy(
-            ctx=ctx, daily_report_id=doc["linked_daily_report_id"],
-            add_reason=add_reason, event_type="coordination",
-        )
+    # 12/08/2026: the submitted / approved report rule runs on every report
+    # the record is filed on, supplements included (is_supplement used to
+    # skip it, so anyone could add to someone else's approved report).
+    from services.edit_permissions import enforce_locked_report_rules
+    _locked_add = await enforce_locked_report_rules(
+        ctx, doc, action="add",
+        reason=add_reason or doc.get("supplement_reason"), event_type="coordination",
+    )
+    is_locked_add = _locked_add.locked
+    if is_locked_add and not add_reason:
+        add_reason = _locked_add.reason
     # Bucket D Phase 4 -- supplement metadata + audit.
     from services.dr_activity_linkage import (
         stamp_supplement_metadata, validate_supplement_parent_locked,
@@ -257,11 +261,15 @@ async def update_coordination_event(
     # agreement with outcome_notes) initiated from /coordination and
     # skip the edit_reason 422. updated_at is stamped after this call
     # so it isn't in the policy's view of changed_fields.
-    _parent_dr, is_locked_edit, effective_edit_reason = await enforce_locked_dr_edit_policy(
-        ctx=ctx, daily_report_id=before.get("linked_daily_report_id"),
-        edit_reason=edit_reason, event_type="coordination", event_id=event_id,
-        updates=updates, before=before,
+    # Every report the record is (or is being) filed on -- daily_report_id,
+    # a supplement's parent report, linked_daily_report_id -- runs the same
+    # locked-report rule (services.edit_permissions.enforce_locked_report_rules).
+    from services.edit_permissions import enforce_locked_report_rules
+    _locked = await enforce_locked_report_rules(
+        ctx, before, updates, action="edit", reason=edit_reason,
+        event_type="coordination", event_id=event_id, updates=updates, before=before,
     )
+    is_locked_edit, effective_edit_reason = _locked.locked, _locked.reason
     # Bucket D Corrective -- re-validate linked_task_ids on PATCH
     # against master schedule. Linkage is OPTIONAL for coordination per
     # spec, so required=False; anything provided must resolve to a
@@ -305,7 +313,9 @@ async def update_coordination_event(
 
 
 @router.delete("/coordination-events/{event_id}")
-async def delete_coordination_event(event_id: str, ctx: dict = Depends(require_tenant)):
+async def delete_coordination_event(event_id: str, ctx: dict = Depends(require_tenant),
+                                    reason: Optional[str] = None,
+                                    edit_reason: Optional[str] = None):
     """Soft-delete: stamps deleted_at + deleted_by; list filter hides
     these by default. Restore would be a future endpoint if ever needed."""
     db = get_db()
@@ -320,6 +330,15 @@ async def delete_coordination_event(event_id: str, ctx: dict = Depends(require_t
         return {"ok": True, "already_deleted": True}
     if not _can_edit(ctx, before):
         raise HTTPException(403, "Only the person who logged this, an admin or a project manager can delete it.")
+    # On a submitted or approved report (12/08/2026): the report's author,
+    # an admin or a project manager, with a reason (query `reason`).
+    from services.edit_permissions import enforce_locked_report_rules, record_locked_change
+    locked_change = await enforce_locked_report_rules(
+        ctx, before, action="delete", reason=edit_reason or reason,
+        event_type="coordination", event_id=event_id,
+    )
+    await record_locked_change(ctx, locked_change, collection="coordination_events",
+                               record_id=event_id, action="delete", before=before)
     now_iso = utc_now().isoformat()
     await db.coordination_events.update_one(
         tenant_filter(ctx["tenant_id"], {"id": event_id}),

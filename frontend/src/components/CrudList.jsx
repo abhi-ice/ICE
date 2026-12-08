@@ -9,6 +9,8 @@ import { Button } from "./ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from "./ui/dialog";
 import { toast } from "./ui/sonner";
 import { confirmAction } from "../lib/confirmAction";
+import { confirmRecordDelete, recordReportId } from "../lib/lockedRecordDelete";
+import { canChangeLockedReport, LOCKED_CHANGE_REFUSED_TEXT } from "../lib/drPermissions";
 import { singularTitle, inSentence } from "../lib/listLabels";
 import { firstMissingRequired } from "../lib/requiredFields";
 import { visibleFormFields } from "../lib/recordCloseOut";
@@ -97,19 +99,23 @@ export default function CrudList({
   // on startEdit so the textarea + gate render conditionally.
   const [editReason, setEditReason] = useState("");
   const [editLockedDr, setEditLockedDr] = useState(false);
+  // 12/08/2026: someone else's submitted / approved report -- only a
+  // close-out (status-only change) may be saved; anything else is shown as
+  // read-only with a plain note instead of failing on save.
+  const [editLockedRefused, setEditLockedRefused] = useState(false);
   const reasonMin = (editReasonConfig && editReasonConfig.minChars) || EDIT_REASON_MIN_DEFAULT;
 
   const startCreate = () => {
     const def = {};
     visibleFormFields(formFields, null).forEach((f) => { def[f.key] = f.default ?? (f.type === "checkbox" ? false : ""); });
     setForm(def); setEditing(null); setOpen(true);
-    setEditReason(""); setEditLockedDr(false);
+    setEditReason(""); setEditLockedDr(false); setEditLockedRefused(false);
   };
   const startEdit = (row) => {
     const def = {};
     formFields.forEach((f) => { def[f.key] = row[f.key] ?? (f.type === "checkbox" ? false : ""); });
     setForm(def); setEditing(row); setOpen(true);
-    setEditReason(""); setEditLockedDr(false);
+    setEditReason(""); setEditLockedDr(false); setEditLockedRefused(false);
     // Lazy-fetch parent DR lock state if configured.
     if (editReasonConfig && editReasonConfig.parentDrIdKey) {
       const drId = row[editReasonConfig.parentDrIdKey];
@@ -117,7 +123,10 @@ export default function CrudList({
         api.get(`/daily-reports/${drId}`)
           .then(({ data }) => {
             const st = data?.status;
-            if (st === "submitted" || st === "approved") setEditLockedDr(true);
+            if (st === "submitted" || st === "approved") {
+              setEditLockedDr(true);
+              setEditLockedRefused(!canChangeLockedReport(data));
+            }
           })
           .catch(() => {});  // defensive: treat as unlocked on fetch failure
       }
@@ -167,6 +176,8 @@ export default function CrudList({
     return false;
   })();
   const needsEditReasonCrud = !!editing && editLockedDr && isFieldEditCrud;
+  // Someone else's locked report: a field change can never be saved.
+  const refusedFieldEdit = !!editing && editLockedRefused && isFieldEditCrud;
   const editReasonValidCrud = (editReason || "").trim().length >= reasonMin;
   // Bucket D Fix E -- double-click guards: one for save, one for
   // per-row delete (Set tracks in-flight delete row ids).
@@ -186,9 +197,13 @@ export default function CrudList({
     }
     // Bug #54 -- client-side gate before payload assembly. Backend
     // would 422 anyway but the textarea + counter give clearer UX.
+    if (refusedFieldEdit) {
+      toast.error(LOCKED_CHANGE_REFUSED_TEXT);
+      return;
+    }
     if (needsEditReasonCrud && !editReasonValidCrud) {
       toast.error(
-        `Edit reason required (min ${reasonMin} chars) for field changes on a locked daily report.`,
+        `Give a reason (at least ${reasonMin} characters): this report was already submitted.`,
       );
       return;
     }
@@ -259,18 +274,26 @@ export default function CrudList({
     // change-orders, etc.) — each gets the generic "Delete X?" wording
     // driven by the page title prop.
     const one = inSentence(singularName);
-    const ok = await confirmAction({
+    const opts = {
       title: `Delete ${one}?`,
       message: row.name || row.description || row.label
         ? `"${row.name || row.description || row.label}" will be removed.`
         : undefined,
       confirmText: `Delete ${one}`,
-      icon: "trash",
-    });
-    if (!ok) return;
+    };
+    // A record filed on a daily report: on a submitted or approved report
+    // the reason is asked for here (lib/lockedRecordDelete, 12/08/2026).
+    let cfg = {};
+    if (recordReportId(row)) {
+      cfg = await confirmRecordDelete(row, opts);
+      if (!cfg) return;
+    } else {
+      const ok = await confirmAction({ ...opts, icon: "trash" });
+      if (!ok) return;
+    }
     setDeletingIds((prev) => new Set(prev).add(row.id));
     try {
-      await api.delete(deleteEndpoint(row));
+      await api.delete(deleteEndpoint(row), cfg);
       toast.success("Deleted");
       refresh();
     } catch (e) {
@@ -374,29 +397,36 @@ export default function CrudList({
                 events have no status-only path) shows the textarea on
                 ANY edit; for others the label hints when it's optional
                 (status-only) vs required (field edit). */}
-            {editing && editLockedDr && editReasonConfig && (
+            {editing && editLockedRefused && (
+              <div data-testid={`${testidPrefix}-locked-refused`}
+                className="rounded border border-amber-200 bg-amber-50 p-2 text-xs text-amber-900">
+                {LOCKED_CHANGE_REFUSED_TEXT} You can still close it out (change only its status).
+              </div>
+            )}
+            {editing && editLockedDr && !editLockedRefused && editReasonConfig && (
               <div className="pt-2 border-t border-slate-100">
                 <label className="field-label" htmlFor={`${testidPrefix}-edit-reason`}>
-                  Edit reason{isFieldEditCrud ? " *" : " (optional for status-only)"}
+                  Reason for the change{isFieldEditCrud ? " *" : " (not needed when you only close it out)"}
                 </label>
                 <textarea
                   id={`${testidPrefix}-edit-reason`}
                   data-testid={`${testidPrefix}-edit-reason`}
                   rows={2}
+                  maxLength={500}
                   value={editReason}
                   onChange={(e) => setEditReason(e.target.value)}
-                  placeholder={`Why this edit is needed (min ${reasonMin} chars)`}
+                  placeholder={`Why is this changing after the report was submitted? (at least ${reasonMin} characters)`}
                   className="mt-1 w-full p-2 rounded border border-slate-200 text-sm" />
                 <div className="text-xs text-slate-500 text-right">
-                  {(editReason || "").trim().length} / {reasonMin} min
-                  {isFieldEditCrud ? " — required for field changes" : " — optional for status-only"}
+                  {(editReason || "").trim().length} / {reasonMin} characters at least
+                  {isFieldEditCrud ? " — needed for this change" : ""}
                 </div>
               </div>
             )}
             <Button data-testid={`${testidPrefix}-save`} onClick={submit}
-              disabled={saving || (needsEditReasonCrud && !editReasonValidCrud)}
+              disabled={saving || refusedFieldEdit || (needsEditReasonCrud && !editReasonValidCrud)}
               title={needsEditReasonCrud && !editReasonValidCrud
-                ? `Edit reason required (min ${reasonMin} chars) for field changes on a locked DR.`
+                ? `Give a reason (at least ${reasonMin} characters): this report was already submitted.`
                 : undefined}
               className="bg-blue-600 hover:bg-blue-700 w-full disabled:opacity-50 max-md:min-h-[44px]">{saving ? "Saving…" : (editing ? "Save changes" : "Create")}</Button>
           </div>

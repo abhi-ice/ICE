@@ -480,16 +480,18 @@ async def create_delay(payload: DelayCreate, ctx: dict = Depends(require_tenant)
         "reported_by": ctx["user"]["id"], "reported_at": utc_now().isoformat(),
         "created_at": utc_now().isoformat(),
     })
-    # Addition 5 -- on direct-to-locked-DR add (NOT supplement path),
-    # check the tiered add policy. Supplements still go through the
-    # supplement_parent path below.
-    is_locked_add = False
-    if not doc.get("is_supplement") and doc.get("daily_report_id"):
-        from services.edit_permissions import enforce_locked_dr_add_policy
-        _dr, is_locked_add = await enforce_locked_dr_add_policy(
-            ctx=ctx, daily_report_id=doc["daily_report_id"],
-            add_reason=add_reason, event_type="delay",
-        )
+    # Addition 5 -- locked-DR add policy.
+    # 12/08/2026: the submitted / approved report rule runs on every report
+    # the record is filed on, supplements included (is_supplement used to
+    # skip it, so anyone could add to someone else's approved report).
+    from services.edit_permissions import enforce_locked_report_rules
+    _locked_add = await enforce_locked_report_rules(
+        ctx, doc, action="add",
+        reason=add_reason or doc.get("supplement_reason"), event_type="delay",
+    )
+    is_locked_add = _locked_add.locked
+    if is_locked_add and not add_reason:
+        add_reason = _locked_add.reason
     # Bucket D Phase 4 -- supplement metadata + audit (no-op for normal
     # creates; raises 422 + writes SUPPLEMENT_FILED for supplements).
     from services.dr_activity_linkage import (
@@ -621,11 +623,15 @@ async def update_delay(delay_id: str, payload: DelayUpdate, ctx: dict = Depends(
     # the status-only-transition exemption and synthesize the effective
     # edit_reason from resolved_note when the user resolves a linked delay
     # from the standalone /delays page (no edit_reason capture there).
-    _parent_dr, is_locked_edit, effective_edit_reason = await enforce_locked_dr_edit_policy(
-        ctx=ctx, daily_report_id=before.get("daily_report_id"),
-        edit_reason=edit_reason, event_type="delay", event_id=delay_id,
-        updates=updates, before=before,
+    # Every report the record is (or is being) filed on -- daily_report_id,
+    # a supplement's parent report, linked_daily_report_id -- runs the same
+    # locked-report rule (services.edit_permissions.enforce_locked_report_rules).
+    from services.edit_permissions import enforce_locked_report_rules
+    _locked = await enforce_locked_report_rules(
+        ctx, before, updates, action="edit", reason=edit_reason,
+        event_type="delay", event_id=delay_id, updates=updates, before=before,
     )
+    is_locked_edit, effective_edit_reason = _locked.locked, _locked.reason
 
     # Bucket D Corrective -- the dr-activity re-validation that used to
     # live here is gone (field dropped). linked_task_ids re-validation
@@ -986,7 +992,9 @@ async def _stamp_resolution_release(db, tenant_id: str, delay_id: str, delay: di
 
 
 @router.delete("/delays/{delay_id}")
-async def delete_delay(delay_id: str, ctx: dict = Depends(require_tenant)):
+async def delete_delay(delay_id: str, ctx: dict = Depends(require_tenant),
+                       reason: Optional[str] = None,
+                       edit_reason: Optional[str] = None):
     db = get_db()
     before = await db.delays.find_one(tenant_filter(ctx["tenant_id"], {"id": delay_id}), {"_id": 0})
     if not before:
@@ -996,7 +1004,16 @@ async def delete_delay(delay_id: str, ctx: dict = Depends(require_tenant)):
     # Only whoever logged it (or the report author), an admin or a project
     # manager may delete a delay; the read-only roles never (403).
     await ensure_can_delete_field_record(ctx, before)
+    # On a submitted or approved report (12/08/2026): the report's author,
+    # an admin or a project manager, with a reason (query `reason`).
+    from services.edit_permissions import enforce_locked_report_rules, record_locked_change
+    locked_change = await enforce_locked_report_rules(
+        ctx, before, action="delete", reason=edit_reason or reason,
+        event_type="delay", event_id=delay_id,
+    )
     await db.delays.delete_one(tenant_filter(ctx["tenant_id"], {"id": delay_id}))
+    await record_locked_change(ctx, locked_change, collection="delays",
+                               record_id=delay_id, action="delete", before=before)
 
     # CPM Part E (2026-05-15) -- auto-recompute fires immediately
     # after the delete so the project's float / projected_finish
@@ -1038,6 +1055,11 @@ async def generate_delay_ai_report(delay_id: str, ctx: dict = Depends(require_te
     # The report is saved on the delay: the read-only roles may not (2026-11-30).
     from auth import ensure_field_record_writer
     ensure_field_record_writer(ctx)
+    # On a delay filed on a daily report, the report's rules decide who may
+    # replace the narrative (12/08/2026); no reason is asked, since it is
+    # worked out from the delay, but the change is in the audit log.
+    from services.edit_permissions import ensure_may_refresh_derived_data
+    await ensure_may_refresh_derived_data(ctx, delay)
     # No AI key: plain 422 "ai_unavailable" and the earlier report is kept
     # (a failed call inside generate_delay_report raises the same answer).
     ensure_ai_available(DELAY_REPORT_UNAVAILABLE_MESSAGE)
@@ -1050,6 +1072,14 @@ async def generate_delay_ai_report(delay_id: str, ctx: dict = Depends(require_te
         {"$set": {"ai_report": report, "ai_report_generated_at": utc_now().isoformat()}},
     )
     after = await db.delays.find_one(tenant_filter(ctx["tenant_id"], {"id": delay_id}), {"_id": 0})
+    await write_audit(
+        tenant_id=ctx["tenant_id"], table_name="delays", op="DELAY_AI_REPORT_GENERATED",
+        record_id=delay_id,
+        before={"ai_report_generated_at": delay.get("ai_report_generated_at")},
+        after={"ai_report_generated_at": (after or {}).get("ai_report_generated_at"),
+               "daily_report_id": (after or {}).get("daily_report_id")},
+        actor_id=ctx["user"]["id"], request_id=ctx.get("request_id"),
+    )
     return Delay(**_enrich_delay_for_read(after))
 
 
@@ -1237,14 +1267,18 @@ async def create_safety(payload: SafetyEventCreate, ctx: dict = Depends(require_
         "reported_by": ctx["user"]["id"], "reported_at": utc_now().isoformat(),
         "created_at": utc_now().isoformat(),
     })
-    # Addition 5 -- locked-DR add policy (skipped on supplement path).
-    is_locked_add = False
-    if not doc.get("is_supplement") and doc.get("daily_report_id"):
-        from services.edit_permissions import enforce_locked_dr_add_policy
-        _dr, is_locked_add = await enforce_locked_dr_add_policy(
-            ctx=ctx, daily_report_id=doc["daily_report_id"],
-            add_reason=add_reason, event_type="safety",
-        )
+    # Addition 5 -- locked-DR add policy.
+    # 12/08/2026: the submitted / approved report rule runs on every report
+    # the record is filed on, supplements included (is_supplement used to
+    # skip it, so anyone could add to someone else's approved report).
+    from services.edit_permissions import enforce_locked_report_rules
+    _locked_add = await enforce_locked_report_rules(
+        ctx, doc, action="add",
+        reason=add_reason or doc.get("supplement_reason"), event_type="safety",
+    )
+    is_locked_add = _locked_add.locked
+    if is_locked_add and not add_reason:
+        add_reason = _locked_add.reason
     # Bucket D Phase 4 -- supplement metadata + audit.
     from services.dr_activity_linkage import (
         stamp_supplement_metadata, validate_supplement_parent_locked,
@@ -1345,11 +1379,15 @@ async def update_safety_event(
     # Passing updates + before so the policy can run the projection-
     # equal diff. (Pre-Bug #55, safety was intentionally not in
     # STATUS_TRANSITION_CONFIGS because the close flow didn't exist.)
-    _parent_dr, is_locked_edit, effective_edit_reason = await enforce_locked_dr_edit_policy(
-        ctx=ctx, daily_report_id=before.get("daily_report_id"),
-        edit_reason=edit_reason, event_type="safety", event_id=event_id,
-        updates=updates, before=before,
+    # Every report the record is (or is being) filed on -- daily_report_id,
+    # a supplement's parent report, linked_daily_report_id -- runs the same
+    # locked-report rule (services.edit_permissions.enforce_locked_report_rules).
+    from services.edit_permissions import enforce_locked_report_rules
+    _locked = await enforce_locked_report_rules(
+        ctx, before, updates, action="edit", reason=edit_reason,
+        event_type="safety", event_id=event_id, updates=updates, before=before,
     )
+    is_locked_edit, effective_edit_reason = _locked.locked, _locked.reason
     if "linked_task_ids" in updates:
         # Bucket D Corrective -- master-schedule re-validation on PATCH.
         from services.dr_activity_linkage import validate_linked_task_ids
@@ -1420,14 +1458,18 @@ async def create_qc(payload: QcIssueCreate, ctx: dict = Depends(require_tenant))
         "resolved_at": None, "resolution_notes": None,
         "created_at": utc_now().isoformat(),
     })
-    # Addition 5 -- locked-DR add policy (skipped on supplement path).
-    is_locked_add = False
-    if not doc.get("is_supplement") and doc.get("daily_report_id"):
-        from services.edit_permissions import enforce_locked_dr_add_policy
-        _dr, is_locked_add = await enforce_locked_dr_add_policy(
-            ctx=ctx, daily_report_id=doc["daily_report_id"],
-            add_reason=add_reason, event_type="qc",
-        )
+    # Addition 5 -- locked-DR add policy.
+    # 12/08/2026: the submitted / approved report rule runs on every report
+    # the record is filed on, supplements included (is_supplement used to
+    # skip it, so anyone could add to someone else's approved report).
+    from services.edit_permissions import enforce_locked_report_rules
+    _locked_add = await enforce_locked_report_rules(
+        ctx, doc, action="add",
+        reason=add_reason or doc.get("supplement_reason"), event_type="qc",
+    )
+    is_locked_add = _locked_add.locked
+    if is_locked_add and not add_reason:
+        add_reason = _locked_add.reason
     # Bucket D Phase 5 -- if severity=rework_required, super-entered
     # rework_duration_days is required. Stamp the estimate metadata.
     # QC rework days (2026-05-17) -- the field is WORKING DAYS now.
@@ -1594,11 +1636,15 @@ async def update_qc_issue(
     # detect status-only transitions (open -> resolved with
     # resolution_notes) initiated from /qc-issues and skip the
     # edit_reason 422 in that case.
-    _parent_dr, is_locked_edit, effective_edit_reason = await enforce_locked_dr_edit_policy(
-        ctx=ctx, daily_report_id=before.get("daily_report_id"),
-        edit_reason=edit_reason, event_type="qc", event_id=qc_id,
-        updates=updates, before=before,
+    # Every report the record is (or is being) filed on -- daily_report_id,
+    # a supplement's parent report, linked_daily_report_id -- runs the same
+    # locked-report rule (services.edit_permissions.enforce_locked_report_rules).
+    from services.edit_permissions import enforce_locked_report_rules
+    _locked = await enforce_locked_report_rules(
+        ctx, before, updates, action="edit", reason=edit_reason,
+        event_type="qc", event_id=qc_id, updates=updates, before=before,
     )
+    is_locked_edit, effective_edit_reason = _locked.locked, _locked.reason
     if "linked_task_ids" in updates:
         # Bucket D Corrective -- master-schedule re-validation on PATCH.
         from services.dr_activity_linkage import validate_linked_task_ids
@@ -1716,8 +1762,18 @@ async def create_photo(payload: PhotoCreate, ctx: dict = Depends(require_tenant)
     from services.storage import key_belongs_to_tenant
     if not key_belongs_to_tenant(payload.storage_path, ctx["tenant_id"]):
         raise HTTPException(status_code=404, detail="File not found")
+    # Same daily report rules as the other photo routes (12/08/2026): a
+    # draft only from its author, an admin or a project manager; a submitted
+    # or approved report from its author, an admin or a project manager,
+    # with a reason.
+    from services.edit_permissions import enforce_locked_report_rules, record_locked_change
+    await ensure_can_change_linked_report(ctx, payload)
+    locked_change = await enforce_locked_report_rules(
+        ctx, payload, action="add", reason=payload.add_reason, event_type="photo",
+    )
     from datetime import timezone as _tz
     doc = payload.model_dump(mode="json")
+    doc.pop("add_reason", None)
     now = utc_now()
     sha256 = await _hash_storage_object(payload.storage_path)
 
@@ -1769,6 +1825,8 @@ async def create_photo(payload: PhotoCreate, ctx: dict = Depends(require_tenant)
         before=None, after=doc,
         actor_id=ctx["user"]["id"], request_id=ctx["request_id"],
     )
+    await record_locked_change(ctx, locked_change, collection="photos",
+                               record_id=doc["id"], action="add", after=doc)
     return Photo(**doc)
 
 
@@ -1796,10 +1854,15 @@ async def update_photo(photo_id: str, payload: PhotoUpdate, ctx: dict = Depends(
     # Bug #49 (2026-05-13): photos are intentionally NOT in
     # STATUS_TRANSITION_CONFIGS -- caption/class/pin edits aren't
     # status closures. effective_edit_reason == edit_reason always.
-    _parent_dr, is_locked_edit, effective_edit_reason = await enforce_locked_dr_edit_policy(
-        ctx=ctx, daily_report_id=before.get("daily_report_id"),
-        edit_reason=edit_reason, event_type="photo", event_id=photo_id,
+    # Every report the record is (or is being) filed on -- daily_report_id,
+    # a supplement's parent report, linked_daily_report_id -- runs the same
+    # locked-report rule (services.edit_permissions.enforce_locked_report_rules).
+    from services.edit_permissions import enforce_locked_report_rules
+    _locked = await enforce_locked_report_rules(
+        ctx, before, updates, action="edit", reason=edit_reason,
+        event_type="photo", event_id=photo_id, updates=updates, before=before,
     )
+    is_locked_edit, effective_edit_reason = _locked.locked, _locked.reason
     # Recompute evidentiary_flag if class changed.
     if "photo_class" in updates:
         updates["evidentiary_flag"] = _compute_evidentiary(
@@ -1844,7 +1907,18 @@ async def pin_photo(photo_id: str, payload: PhotoPinPayload, ctx: dict = Depends
     if not before:
         raise HTTPException(404, "Photo not found")
     raw = payload.model_dump(mode="json", exclude_unset=True)
+    edit_reason = raw.pop("edit_reason", None)
     updates = {k: v for k, v in raw.items() if v is not None}
+    # Same daily report rules as editing the photo (12/08/2026): a draft
+    # only by its author, an admin or a project manager; a submitted or
+    # approved report by its author, an admin or a project manager, with a
+    # reason.
+    from services.edit_permissions import enforce_locked_report_rules, record_locked_change
+    await ensure_can_change_linked_report(ctx, before)
+    locked_change = await enforce_locked_report_rules(
+        ctx, before, action="edit", reason=edit_reason, event_type="photo",
+        event_id=photo_id,
+    )
     # The drawing the photo is pinned to must be on a project the caller
     # is assigned to (the photo itself is checked from the URL).
     await _check_linked_records(ctx, [("drawing", updates.get("pin_drawing_id"))])
@@ -1868,6 +1942,13 @@ async def pin_photo(photo_id: str, payload: PhotoPinPayload, ctx: dict = Depends
         after={k: updates.get(k, before.get(k)) for k in ("pin_x", "pin_y", "pin_drawing_id", "drawing_pin_id", "evidentiary_flag")},
         actor_id=ctx["user"]["id"], request_id=ctx["request_id"],
     )
+    if locked_change:
+        await record_locked_change(ctx, locked_change, collection="photos",
+                                   record_id=photo_id, action="edit",
+                                   before=before, after=after)
+        after = await db.photos.find_one(
+            tenant_filter(ctx["tenant_id"], {"id": photo_id}), {"_id": 0},
+        )
     return Photo(**after)
 
 

@@ -1,0 +1,229 @@
+// Submitted and approved reports, 12/08/2026 regression fixes: the author
+// (or an admin / project manager) changes them with a reason, others see
+// them read-only, refusals read as plain text, and an approved report that
+// was changed afterwards says so.
+import fs from "fs";
+import path from "path";
+import {
+  changedAfterApprovalText, lockedSaveErrorText, lockedDeleteMode, localDateText,
+  LOCKED_CHANGE_REFUSED_TEXT, EDIT_REQUEST_NEEDED_TEXT, reportPermissions,
+} from "./drPermissions";
+import { isFlowReasonValid, lockedReasonTitle, lockedReasonMissingText, FLOW_REASON_MAX } from "../components/dr/drFlowShared";
+import { confirmRecordDelete, recordReportId } from "./lockedRecordDelete";
+import api from "./api";
+import { confirmAction } from "./confirmAction";
+import { toast } from "../components/ui/sonner";
+
+jest.mock("./api", () => ({ __esModule: true, default: { get: jest.fn(), delete: jest.fn() } }));
+jest.mock("./confirmAction", () => ({ confirmAction: jest.fn() }));
+jest.mock("../components/ui/sonner", () => ({ toast: { error: jest.fn(), success: jest.fn(), info: jest.fn() } }));
+
+const sam = { id: "sam", role: "super" };
+const jo = { id: "jo", role: "super" };
+const pm = { id: "pat", role: "pm" };
+const viewer = { id: "vic", role: "viewer" };
+const approved = { id: "r1", status: "approved", prepared_by: "sam", submitted_by: "sam" };
+
+const SRC = path.join(__dirname, "..");
+const read = (rel) => fs.readFileSync(path.join(SRC, rel), "utf8");
+
+beforeEach(() => { jest.clearAllMocks(); });
+
+describe("changed after approval note", () => {
+  const summary = {
+    count: 3, last_changed_at: "2026-12-08T13:30:55.000000+00:00",
+    last_changed_by_name: "Sam Lee", last_reason: "crew count was wrong",
+  };
+  test("plain text with count, MM/DD/YYYY date, who and why", () => {
+    expect(changedAfterApprovalText(summary, approved, pm)).toBe(
+      "Changed after approval: 3 changes since it was approved, last on 12/08/2026 by Sam Lee."
+      + " Reason: crew count was wrong");
+    expect(changedAfterApprovalText({ ...summary, count: 1 }, approved, sam)).toContain("1 change since");
+  });
+  test("shown to an admin, a project manager or the author only", () => {
+    expect(changedAfterApprovalText(summary, approved, { id: "a", role: "admin" })).toBeTruthy();
+    expect(changedAfterApprovalText(summary, approved, jo)).toBeNull();
+    expect(changedAfterApprovalText(summary, approved, viewer)).toBeNull();
+  });
+  test("nothing when unchanged or not approved", () => {
+    expect(changedAfterApprovalText(null, approved, pm)).toBeNull();
+    expect(changedAfterApprovalText({ count: 0 }, approved, pm)).toBeNull();
+    expect(changedAfterApprovalText(summary, { ...approved, status: "submitted" }, pm)).toBeNull();
+  });
+});
+
+describe("reason box", () => {
+  test("10 to 500 characters", () => {
+    expect(isFlowReasonValid("too short")).toBe(false);
+    expect(isFlowReasonValid("a real reason")).toBe(true);
+    expect(isFlowReasonValid("x".repeat(FLOW_REASON_MAX))).toBe(true);
+    expect(isFlowReasonValid("x".repeat(FLOW_REASON_MAX + 1))).toBe(false);
+    expect(FLOW_REASON_MAX).toBe(500);
+  });
+  test("heading names the report's real status", () => {
+    expect(lockedReasonTitle("approved")).toMatch(/approved report/);
+    expect(lockedReasonTitle("submitted")).toMatch(/submitted report/);
+  });
+  test("the box stops at 500 characters", () => {
+    const src = read("components/dr/drFlowShared.jsx");
+    expect(src).toMatch(/maxLength=\{FLOW_REASON_MAX\}/);
+    expect(read("components/ConfirmActionDialog.jsx")).toMatch(/maxLength=/);
+    expect(read("components/forms/LockedEventEditModal.jsx")).toMatch(/locked-edit-reason" maxLength=\{500\}/);
+  });
+});
+
+describe("refusals read as plain text", () => {
+  test("403 shows the server's plain sentence, never a developer error", () => {
+    const e = { response: { status: 403, data: { detail: LOCKED_CHANGE_REFUSED_TEXT } } };
+    expect(lockedSaveErrorText(e, "The crew")).toBe(LOCKED_CHANGE_REFUSED_TEXT);
+    const html = { response: { status: 403, data: { detail: "<html>oops</html>" } } };
+    expect(lockedSaveErrorText(html)).toMatch(/^Only the person who wrote this report/);
+  });
+  test("422 names what was not saved", () => {
+    const e = { response: { status: 422, data: { detail: "Please give a reason (at least 10 characters)." } } };
+    expect(lockedSaveErrorText(e, "The crew")).toBe(
+      "The crew wasn't saved: Please give a reason (at least 10 characters).");
+    expect(lockedSaveErrorText({}, "The crew")).toMatch(/try again/);
+  });
+});
+
+describe("someone else's approved report is read-only", () => {
+  test("another superintendent and the viewer get view only; author and manager do not", () => {
+    expect(reportPermissions(approved, jo).viewOnly).toBe(true);
+    expect(reportPermissions(approved, viewer).viewOnly).toBe(true);
+    expect(reportPermissions(approved, sam).viewOnly).toBe(false);
+    expect(reportPermissions(approved, pm).viewOnly).toBe(false);
+  });
+  test("removing a record: plain on a draft, reason when allowed, refused otherwise", () => {
+    expect(lockedDeleteMode(null, jo)).toBe("plain");
+    expect(lockedDeleteMode({ status: "draft", prepared_by: "sam" }, sam)).toBe("plain");
+    expect(lockedDeleteMode(approved, sam)).toBe("reason");
+    expect(lockedDeleteMode(approved, pm)).toBe("reason");
+    expect(lockedDeleteMode(approved, jo)).toBe("refuse");
+  });
+  test("the list pages hide field changes on someone else's report", () => {
+    const src = read("components/CrudList.jsx");
+    expect(src).toMatch(/canChangeLockedReport\(data\)/);
+    expect(src).toMatch(/refusedFieldEdit/);
+    expect(read("pages/ProjectScopedList.jsx")).toMatch(/"deliveries": \{\s*allowedFields: new Set\(\["status", "received_by"\]\)/);
+  });
+});
+
+describe("removing a record on a locked report asks for the reason", () => {
+  test("record's report id", () => {
+    expect(recordReportId({ daily_report_id: "r1" })).toBe("r1");
+    expect(recordReportId({ linked_daily_report_id: "r2" })).toBe("r2");
+    expect(recordReportId({})).toBeNull();
+  });
+  test("author on an approved report: the reason goes with the delete", async () => {
+    // The signed-in user is read from this device's saved copy.
+    jest.spyOn(require("./auth"), "getUser").mockReturnValue(sam);
+    api.get.mockResolvedValue({ data: approved });
+    confirmAction.mockResolvedValue("logged twice by mistake");
+    const cfg = await confirmRecordDelete({ id: "d1", daily_report_id: "r1" }, { title: "Delete?" });
+    expect(cfg).toEqual({ params: { reason: "logged twice by mistake" } });
+    expect(confirmAction.mock.calls[0][0].requireReason).toMatchObject({ min: 10, max: 500 });
+  });
+  test("someone else: a plain refusal, no dialog", async () => {
+    jest.spyOn(require("./auth"), "getUser").mockReturnValue(jo);
+    api.get.mockResolvedValue({ data: approved });
+    const cfg = await confirmRecordDelete({ id: "d1", daily_report_id: "r1" }, { title: "Delete?" });
+    expect(cfg).toBeNull();
+    expect(confirmAction).not.toHaveBeenCalled();
+    expect(toast.error).toHaveBeenCalledWith(LOCKED_CHANGE_REFUSED_TEXT);
+  });
+  test("a draft: the usual confirm, no reason", async () => {
+    jest.spyOn(require("./auth"), "getUser").mockReturnValue(sam);
+    api.get.mockResolvedValue({ data: { status: "draft", prepared_by: "sam" } });
+    confirmAction.mockResolvedValue(true);
+    expect(await confirmRecordDelete({ daily_report_id: "r1" }, {})).toEqual({});
+  });
+});
+
+describe("desktop and phone report screens send the reason", () => {
+  const desk = read("components/dr/DrGuidedDesktop.jsx");
+  const phone = read("pages/DailyReports.jsx");
+  test("photo caption on a locked report carries the reason and errors are shown", () => {
+    expect(desk).toMatch(/api\.patch\(`\/photos\/\$\{tag\.data\.id\}`, \{ caption: cap, \.\.\.editReasonPatch \}\)/);
+    expect(desk).not.toMatch(/\{ caption: cap \}\)\.catch\(\(\) => \{\}\)/);
+  });
+  test("weather fill-in, crew change and crew / photo removal carry the reason", () => {
+    expect(desk).toMatch(/weather-autofill`, locked \? editReasonPatch : null/);
+    expect(desk).toMatch(/daily-presence\/\$\{c\.id\}`, \{ \.\.\.body, \.\.\.editReasonPatch \}/);
+    expect(desk).toMatch(/daily-presence\/\$\{c\.id\}`,\s*locked \? \{ params: \{ reason/);
+    expect(desk).toMatch(/photo-tags\/\$\{photoId\}`,\s*locked \? \{ params: \{ reason/);
+    expect(phone).toMatch(/if \(editReason\) body\.edit_reason = editReason\.trim\(\);/);
+    expect(phone).toMatch(/\.\.\.\(addReason \? \{ add_reason: addReason\.trim\(\) \} : \{\}\)/);
+    expect(phone).toMatch(/weather-autofill`, locked \? reasonBody : null/);
+  });
+  test("crews on a locked report are no longer 'can't be changed here'", () => {
+    expect(desk).not.toMatch(/crew names can't be changed here/);
+    expect(phone).not.toMatch(/crew names can't be changed here/);
+  });
+  test("the changed-after-approval note is on both screens", () => {
+    expect(desk).toMatch(/drgx-changed-after-approval/);
+    expect(phone).toMatch(/dr-flow-changed-after-approval/);
+    expect(phone).toMatch(/changedAfterApproval=\{bundle\.changed_after_approval\}/);
+  });
+});
+
+describe("no leftover 24-hour window wording", () => {
+  const files = [
+    "pages/EditRequestsQueue.jsx", "components/forms/LockedEventEditModal.jsx",
+    "components/forms/DelayForm.jsx", "components/forms/CoordinationEventForm.jsx",
+    "components/photos/TagWizard.jsx", "pages/DailyReports.jsx",
+    "components/dr/DrGuidedDesktop.jsx",
+  ];
+  test.each(files)("%s", (f) => {
+    const src = read(f);
+    expect(src).not.toMatch(/24-hour|Self-edit window|1-hour edit window|1-hour window/);
+    expect(src).not.toMatch(/Ask your project manager/);
+  });
+  test("the edit-request message is plain", () => {
+    expect(EDIT_REQUEST_NEEDED_TEXT).not.toMatch(/PM|DR\b|24/);
+  });
+});
+
+describe("review fixes (12/08/2026)", () => {
+  const realTz = process.env.TZ;
+  afterEach(() => { process.env.TZ = realTz; });
+  test("change date is the viewer's own day, not the UTC day", () => {
+    process.env.TZ = "America/New_York";
+    // 8:30 PM Eastern on 12/08/2026 is stored as 01:30 UTC on 12/09.
+    expect(localDateText("2026-12-09T01:30:00.000000+00:00")).toBe("12/08/2026");
+    expect(localDateText("2026-12-09T15:30:00Z")).toBe("12/09/2026");
+    expect(localDateText("2026-12-08")).toBe("12/08/2026");
+    const s = { count: 1, last_changed_at: "2026-12-09T01:30:00+00:00" };
+    expect(changedAfterApprovalText(s, approved, pm)).toContain("last on 12/08/2026");
+  });
+  test("a field check refusal never says 'try again in a moment'", () => {
+    const e = { response: { status: 422, data: { detail: [{ msg: "String should have at most 500 characters" }] } } };
+    const t = lockedSaveErrorText(e, "The crew change");
+    expect(t).not.toMatch(/try again/);
+    expect(t).toMatch(/10 to 500 characters/);
+    const obj = { response: { status: 403, data: { detail: { message: "Ask an admin." } } } };
+    expect(lockedSaveErrorText(obj)).toMatch(/^Only the person/);
+    expect(lockedSaveErrorText({ response: { status: 500 } })).toMatch(/try again/);
+  });
+  test("the missing-reason prompt names the report's real status", () => {
+    expect(lockedReasonMissingText("approved")).toMatch(/already approved/);
+    expect(lockedReasonMissingText("submitted")).toMatch(/already submitted/);
+    const desk = read("components/dr/DrGuidedDesktop.jsx");
+    expect(desk).not.toMatch(/This report is submitted — enter the edit reason/);
+    expect(desk).toMatch(/lockedReasonMissingText\(report\?\.status\)/);
+  });
+  test("photo reviews on a locked report carry the reason and show refusals", () => {
+    const desk = read("components/dr/DrGuidedDesktop.jsx");
+    expect(desk).toMatch(/daily_report_id: id, \.\.\.addReasonPatch \}/);
+    expect(desk).toMatch(/photo-reviews\/\$\{rev\.id\}`, reviewDeleteOpts/);
+    const phone = read("pages/DailyReports.jsx");
+    expect(phone).toMatch(/\.\.\.reviewReasonBody \}/);
+    expect(phone).not.toMatch(/catch \{ \/\* drop locally regardless \*\/ \}/);
+  });
+  test("choosing a mitigation scenario asks for the reason when the server needs one", () => {
+    const src = read("pages/DelayDetail.jsx");
+    expect(src).toMatch(/withReportReason/);
+    expect(src).toMatch(/edit_reason: reason/);
+    expect(src).toMatch(/lockedSaveErrorText\(e, "The scenario choice"\)/);
+  });
+});

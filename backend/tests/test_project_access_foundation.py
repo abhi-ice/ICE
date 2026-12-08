@@ -56,6 +56,9 @@ def _get(doc, key):
 
 
 def _match_value(actual, cond):
+    if isinstance(cond, re.Pattern):
+        # A compiled pattern matches like Mongo's regex match.
+        return isinstance(actual, str) and bool(cond.search(actual))
     if isinstance(cond, dict) and any(str(k).startswith("$") for k in cond):
         for op, v in cond.items():
             if op == "$in" and actual not in v:
@@ -96,7 +99,18 @@ def _project(doc, proj):
     inc = {k for k, v in proj.items() if v and k != "_id"}
     exc = {k for k, v in proj.items() if not v}
     if inc:
-        return {k: v for k, v in d.items() if k in inc}
+        out = {k: v for k, v in d.items() if k in inc}
+        # Dotted inclusion ("after_data.edit_reason"), as Mongo does.
+        for key in inc:
+            if "." not in key:
+                continue
+            head, rest = key.split(".", 1)
+            sub = d.get(head)
+            if isinstance(sub, dict):
+                part = _project(sub, {rest: 1})
+                if part:
+                    out.setdefault(head, {}).update(part)
+        return out
     return {k: v for k, v in d.items() if k not in exc}
 
 

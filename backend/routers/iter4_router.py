@@ -39,6 +39,9 @@ router = APIRouter(tags=["iter4"])
 class VoiceLinkUpdate(StrictModel):
     linked_entity_type: Optional[str] = None
     linked_entity_id: Optional[str] = None
+    # Reason for moving a note onto or off a submitted or approved daily
+    # report (12/08/2026): 10 to 500 characters, required there.
+    edit_reason: Optional[str] = None
 
 
 @router.patch("/voice-annotations/{annotation_id}")
@@ -47,13 +50,39 @@ async def patch_voice_annotation(
 ):
     db = get_db()
     updates = {k: v for k, v in payload.model_dump(mode="json").items() if v is not None}
+    edit_reason = updates.pop("edit_reason", None)
     if not updates:
         raise HTTPException(400, "No fields")
+    before = await db.voice_annotations.find_one(
+        tenant_filter(ctx["tenant_id"], {"id": annotation_id}), {"_id": 0},
+    )
+    if not before:
+        raise HTTPException(404, "Voice annotation not found")
     # The note itself is checked from the URL; the record it is being
     # linked to must also be on a project the caller is assigned to.
     if updates.get("linked_entity_type") and updates.get("linked_entity_id"):
         await check_record_access(ctx, updates["linked_entity_type"], updates["linked_entity_id"],
                                   write=True, route="/api/voice-annotations/{annotation_id}")
+    # Moving a note onto or off a daily report changes that report
+    # (12/08/2026): a read-only role is refused, a draft is changed only by
+    # its author, an admin or a project manager, and a submitted or approved
+    # report only by its author, an admin or a project manager, with a
+    # reason. Both the report it leaves and the one it joins are checked.
+    from routers.voice_router import report_link_of
+    after_state = {**before, **updates}
+    old_link = report_link_of(before.get("linked_entity_type"), before.get("linked_entity_id"))
+    new_link = report_link_of(after_state.get("linked_entity_type"),
+                              after_state.get("linked_entity_id"))
+    locked_change = None
+    if old_link != new_link and (old_link or new_link):
+        from services.edit_permissions import (
+            enforce_locked_report_rules, ensure_can_change_linked_report,
+        )
+        links = [x for x in (old_link, new_link) if x]
+        await ensure_can_change_linked_report(ctx, *links)
+        locked_change = await enforce_locked_report_rules(
+            ctx, *links, action="edit", reason=edit_reason,
+            event_type="voice_note", event_id=annotation_id)
     res = await db.voice_annotations.update_one(
         tenant_filter(ctx["tenant_id"], {"id": annotation_id}),
         {"$set": updates},
@@ -63,6 +92,14 @@ async def patch_voice_annotation(
     row = await db.voice_annotations.find_one(
         tenant_filter(ctx["tenant_id"], {"id": annotation_id}), {"_id": 0},
     )
+    if locked_change:
+        from services.edit_permissions import record_locked_change
+        # The report(s) involved are named in the audit entry, so the
+        # "Changed after approval" note still finds a note moved off one.
+        await record_locked_change(
+            ctx, locked_change, collection="voice_annotations", record_id=annotation_id,
+            action="edit", before=before,
+            after={**(row or {}), "daily_report_ids": locked_change.report_ids})
     return row
 
 

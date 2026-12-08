@@ -22,17 +22,17 @@ Three outcomes for both flows:
 
   "allowed"        -- the user can patch/insert right now. Caller
                        proceeds with the write.
-  "needs_request"  -- the user is the original submitter but the
-                       24-hour self-edit window has closed and there's
-                       no approved + non-expired edit_request. Caller
-                       returns 403 with a "request edit access" hint.
+  "needs_request"  -- no longer returned since 12/07/2026 (the author
+                       may change their own report at any time); kept
+                       so the edit-request screens still work.
   "forbidden"      -- the user is not privileged AND not the original
                        submitter. Caller returns 403.
 
 Spec rules (see CLAUDE.md / Addition 4.1 + Addition 5):
 
-- Admin / PM: always allowed (any DR, any event, no approval flow,
-  no reason required).
+- Admin / PM: always allowed (any DR, any event, no approval flow).
+  A reason is required for changes and removals; adds by an admin or
+  project manager may leave it out.
 - On YOUR OWN DR (you wrote or submitted it), submitted or approved:
   allowed at any time, reason required (min EDIT_REASON_MIN_LEN chars);
   the report keeps its status. (Until 2026-12-07 this was limited to 24h
@@ -65,6 +65,32 @@ PRIVILEGED_ROLES = {"admin", "pm"}
 
 # Edit-window granted by an approved request.
 APPROVED_EDIT_WINDOW_HOURS = 1
+
+# Plain messages for the submitted / approved report rules (12/08/2026).
+REASON_REQUIRED_EDIT = (
+    "Please give a reason (at least 10 characters) for changing a report "
+    "that was already submitted."
+)
+REASON_REQUIRED_ADD = (
+    "Please give a reason (at least 10 characters) for adding to a report "
+    "that was already submitted."
+)
+REASON_REQUIRED_DELETE = (
+    "Please give a reason (at least 10 characters) for removing something "
+    "from a report that was already submitted."
+)
+LOCKED_CHANGE_FORBIDDEN = (
+    "Only the person who wrote this report, an admin or a project manager "
+    "can change it after it was submitted."
+)
+# No longer sent (the author may change their own report at any time since
+# 12/07/2026); kept for the edit-request screens.
+EDIT_REASON_MAX_LEN = 500
+REASON_TOO_LONG = "The reason is too long (at most 500 characters)."
+NEEDS_REQUEST_MESSAGE = (
+    "You can't change this report right now. Ask an admin or project "
+    "manager to approve an edit request."
+)
 
 
 # Bug #49 (2026-05-13) -- status-only transition configuration. Per
@@ -401,6 +427,16 @@ async def check_edit_permission(
     return "allowed"
 
 
+def _record_filter(tenant_id: str, record_id: str) -> dict:
+    """Filter for one record by id within the company. Older activity rows
+    (daily_report_activities) carry no tenant_id of their own -- they are
+    reached through their report, which the caller already checked -- so a
+    row without tenant_id also matches."""
+    return {"id": record_id,
+            "$or": [{"tenant_id": str(tenant_id)}, {"tenant_id": {"$exists": False}},
+                    {"tenant_id": None}]}
+
+
 async def stamp_edit_metadata(
     *, db, collection: str, record_id: str, tenant_id: str,
     actor_id: str, edit_reason: str, before: dict, after: dict,
@@ -418,30 +454,32 @@ async def stamp_edit_metadata(
 
     Called from each event PATCH endpoint AFTER the underlying field
     write so 'after' reflects the post-merge state.
+
+    The audit entry carries THIS request's reason (12/08/2026 fix): the
+    'after' snapshot is taken before the stamp, so on its own it still
+    held the previous edit's last_edit_reason. The stamped fields and an
+    explicit edit_reason are laid over it, so every post-submit entry
+    holds exactly the reason given with that request.
     """
     from audit import write_audit
     from datetime import datetime, timezone
 
     now = datetime.now(timezone.utc).isoformat()
-    new_count = int((before.get("edit_count") or 0)) + 1
-    await db[collection].update_one(
-        tenant_filter(tenant_id, {"id": record_id}),
-        {"$set": {
-            "last_edited_at": now,
-            "last_edited_by": actor_id,
-            "last_edit_reason": edit_reason,
-            "edit_count": new_count,
-            "post_submit_edited": True,
-        }},
-    )
+    new_count = int(((before or {}).get("edit_count") or 0)) + 1
+    stamp = {
+        "last_edited_at": now,
+        "last_edited_by": actor_id,
+        "last_edit_reason": edit_reason,
+        "edit_count": new_count,
+        "post_submit_edited": True,
+    }
+    await db[collection].update_one(_record_filter(tenant_id, record_id), {"$set": stamp})
     await write_audit(
         tenant_id=tenant_id, table_name=collection,
         op=audit_op,
-        record_id=record_id, before=before, after=after,
+        record_id=record_id, before=before,
+        after={**(after or {}), **stamp, "edit_reason": edit_reason},
         actor_id=actor_id, request_id=request_id,
-        # The audit_log row also captures the reason in the after
-        # payload's metadata block; the diff is reconstructable from
-        # before/after but legal prefers the reason inline.
     )
 
 
@@ -464,7 +502,7 @@ async def stamp_add_metadata(
 
     now = datetime.now(timezone.utc).isoformat()
     await db[collection].update_one(
-        tenant_filter(tenant_id, {"id": record_id}),
+        _record_filter(tenant_id, record_id),
         {"$set": {
             "post_submit_added": True,
             "add_reason": add_reason,
@@ -519,6 +557,7 @@ async def enforce_locked_dr_edit_policy(
     event_type: str, event_id: str,
     updates: Optional[dict] = None,
     before: Optional[dict] = None,
+    action: str = "edit",
 ) -> tuple[Optional[dict], bool, Optional[str]]:
     """Combined helper used by every event PATCH endpoint.
 
@@ -608,42 +647,51 @@ async def enforce_locked_dr_edit_policy(
                 daily_report_id, event_type, event_id, diag,
             )
 
+    # Closing out an open item (resolving a delay, answering an RFI,
+    # receiving a delivery, closing a QC item or safety event) is a NEW fact
+    # that happens on a later day, not a rewrite of the earlier report the
+    # item was logged on. It does not depend on who wrote that old report:
+    # a superintendent resolves a carried-over delay from today's report.
+    # Any role that may write daily reports may do it; the change is still
+    # stamped in the record's edit history by the caller. Only the closing
+    # direction qualifies (see is_close_out): reopening, other statuses
+    # ("deleted", "voided") and any extra field keep the normal rules.
+    close_out = status_only and is_close_out(event_type, updates or {}, before or {})
+
+    # Who may change it is checked before the reason, so someone who may
+    # not change the report at all is told so (403) rather than asked for a
+    # reason they could never use.
+    if not close_out:
+        decision = await check_edit_permission(
+            tenant_id=ctx["tenant_id"], user=ctx["user"],
+            daily_report=dr, event_type=event_type, event_id=event_id,
+        )
+        if decision == "forbidden":
+            raise NotReportAuthorError(LOCKED_CHANGE_FORBIDDEN)
+        if decision == "needs_request":
+            raise HTTPException(
+                status_code=403,
+                detail={
+                    "error": "edit_request_required",
+                    "message": NEEDS_REQUEST_MESSAGE,
+                    "daily_report_id": daily_report_id,
+                    "event_type": event_type,
+                    "event_id": event_id,
+                },
+            )
+
     # Reason resolution:
     #   - If the user supplied a sufficient edit_reason, always use it
     #     (more specific than any synthesis).
     #   - Else if the patch is status-only (Bug #49), skip the 422 and
     #     synthesize the reason from the note field.
     #   - Else 422.
-    cleaned_reason = (edit_reason or "").strip()
-    if len(cleaned_reason) >= EDIT_REASON_MIN_LEN:
-        effective_reason: Optional[str] = edit_reason
-    elif status_only:
-        effective_reason = derive_status_transition_reason(
-            event_type, updates or {}, before or {},
-        )
-        log.info(
-            "bug49_status_only_exemption: dr_id=%s event_type=%s "
-            "event_id=%s -> reason synthesized from note",
-            daily_report_id, event_type, event_id,
-        )
-    else:
-        raise HTTPException(
-            422,
-            f"edit_reason required (min {EDIT_REASON_MIN_LEN} chars) "
-            f"when editing events on a locked daily report.",
-        )
-
-    # Closing out an open item (resolving a delay, answering an RFI,
-    # receiving a delivery, closing a QC item or safety event) is a NEW fact
-    # that happens on a later day, not a rewrite of the earlier report the
-    # item was logged on. It must not depend on that old report's 24-hour
-    # edit window or on who wrote it: a superintendent resolves a
-    # carried-over delay from today's report. Any role that may write daily
-    # reports may do it; the change is still stamped in the record's edit
-    # history by the caller. Only the closing direction qualifies (see
-    # is_close_out): reopening, other statuses ("deleted", "voided") and any
-    # extra field keep the old rules.
-    if status_only and is_close_out(event_type, updates or {}, before or {}):
+    effective_reason = check_reason_text(
+        edit_reason, action=action,
+        fallback=(derive_status_transition_reason(event_type, updates or {}, before or {})
+                  if status_only else None),
+    )
+    if close_out:
         from auth import ensure_daily_report_writer
         ensure_daily_report_writer(ctx)
         log.info(
@@ -652,34 +700,27 @@ async def enforce_locked_dr_edit_policy(
             daily_report_id, event_type, event_id,
             (ctx.get("user") or {}).get("id"),
         )
-        return dr, True, effective_reason
-
-    decision = await check_edit_permission(
-        tenant_id=ctx["tenant_id"], user=ctx["user"],
-        daily_report=dr, event_type=event_type, event_id=event_id,
-    )
-    if decision == "forbidden":
-        raise HTTPException(
-            403,
-            "Editing events on another user's locked daily report "
-            "requires Admin or PM role.",
-        )
-    if decision == "needs_request":
-        raise HTTPException(
-            status_code=403,
-            detail={
-                "error": "edit_request_required",
-                "message": (
-                    "Self-edit window (24h after submit) has closed. "
-                    "File an edit request via POST /edit-requests so an "
-                    "Admin or PM can approve a new 1-hour edit window."
-                ),
-                "daily_report_id": daily_report_id,
-                "event_type": event_type,
-                "event_id": event_id,
-            },
-        )
     return dr, True, effective_reason
+
+
+def check_reason_text(reason: Optional[str], *, action: str = "edit",
+                      fallback: Optional[str] = None) -> str:
+    """The reason given for a change to a submitted or approved report:
+    at least EDIT_REASON_MIN_LEN characters once trimmed and at most
+    EDIT_REASON_MAX_LEN. Returns the reason as given; when it is missing or
+    too short and `fallback` is set (a status-only close-out), the fallback.
+    Raises 422 with a plain message otherwise."""
+    from models import EDIT_REASON_MIN_LEN
+    cleaned = (reason or "").strip() if isinstance(reason, str) else ""
+    if len(cleaned) > EDIT_REASON_MAX_LEN:
+        raise HTTPException(422, REASON_TOO_LONG)
+    if len(cleaned) >= EDIT_REASON_MIN_LEN:
+        return cleaned
+    if fallback:
+        return fallback
+    raise HTTPException(422, {
+        "add": REASON_REQUIRED_ADD, "delete": REASON_REQUIRED_DELETE,
+    }.get(action, REASON_REQUIRED_EDIT))
 
 
 async def enforce_locked_dr_add_policy(
@@ -693,8 +734,8 @@ async def enforce_locked_dr_add_policy(
     means the caller should call stamp_add_metadata after insert.
 
     Raises HTTPException(422) if the parent DR is locked AND the
-    payload didn't include an add_reason (or it's too short) AND the
-    caller isn't admin/PM.
+    payload didn't include an add_reason (or it's too short), for every
+    role, admin and project manager included (12/08/2026).
     Raises HTTPException(403) if the user lacks add permission
     (forbidden) or needs to file an edit_request first.
 
@@ -726,34 +767,21 @@ async def enforce_locked_dr_add_policy(
         )
         return dr, False
 
-    # Admin / PM bypass the reason requirement (already privileged at
-    # tenant level + the role is captured in the audit actor_id, so
-    # legal can still trace).
+    # Admin / PM may add to anyone's submitted or approved report, but
+    # like everyone else they give a reason (12/08/2026: the same rule as
+    # their edits and removals, so every "changed after approval" entry
+    # says why).
     if role in PRIVILEGED_ROLES:
+        check_reason_text(add_reason, action="add")
         log.info(
-            "locked_dr_add_policy: privileged_bypass dr_id=%s event_type=%s "
-            "actor=%s role=%s reason_len=%d -> ALLOWED (admin/PM bypass; "
-            "reason captured if frontend supplied it)",
+            "locked_dr_add_policy: privileged dr_id=%s event_type=%s "
+            "actor=%s role=%s reason_len=%d -> ALLOWED (admin/PM, reason given)",
             daily_report_id, event_type, actor_id, role, reason_len,
         )
         return dr, True
 
-    # Non-privileged: require reason + permission tier.
-    cleaned_reason = (add_reason or "").strip()
-    if len(cleaned_reason) < EDIT_REASON_MIN_LEN:
-        log.warning(
-            "locked_dr_add_policy: reason_too_short dr_id=%s event_type=%s "
-            "actor=%s role=%s reason_len=%d min=%d -> 422",
-            daily_report_id, event_type, actor_id, role,
-            reason_len, EDIT_REASON_MIN_LEN,
-        )
-        raise HTTPException(
-            422,
-            f"add_reason required (min {EDIT_REASON_MIN_LEN} chars) "
-            f"when adding events to a locked daily report. "
-            f"Got {reason_len} chars.",
-        )
-
+    # Non-privileged: permission first (someone else's report is a 403,
+    # not a request for a reason), then the reason.
     # event_id="<new>" -- the row doesn't exist yet; check_edit_permission
     # only looks at it for the audit metadata, not the lookup.
     decision = await check_edit_permission(
@@ -766,11 +794,7 @@ async def enforce_locked_dr_add_policy(
             "actor=%s role=%s -> 403 (not submitter, not admin/PM)",
             daily_report_id, event_type, actor_id, role,
         )
-        raise HTTPException(
-            403,
-            "Adding events to another user's locked daily report "
-            "requires Admin or PM role.",
-        )
+        raise NotReportAuthorError(LOCKED_CHANGE_FORBIDDEN)
     if decision == "needs_request":
         log.warning(
             "locked_dr_add_policy: needs_request dr_id=%s event_type=%s "
@@ -781,16 +805,20 @@ async def enforce_locked_dr_add_policy(
             status_code=403,
             detail={
                 "error": "edit_request_required",
-                "message": (
-                    "Self-edit window (24h after submit) has closed. "
-                    "File an edit request via POST /edit-requests so an "
-                    "Admin or PM can approve a new 1-hour edit/add window."
-                ),
+                "message": NEEDS_REQUEST_MESSAGE,
                 "daily_report_id": daily_report_id,
                 "event_type": event_type,
                 "operation": "add",
             },
         )
+    if reason_len < EDIT_REASON_MIN_LEN:
+        log.warning(
+            "locked_dr_add_policy: reason_too_short dr_id=%s event_type=%s "
+            "actor=%s role=%s reason_len=%d min=%d -> 422",
+            daily_report_id, event_type, actor_id, role,
+            reason_len, EDIT_REASON_MIN_LEN,
+        )
+    check_reason_text(add_reason, action="add")
     log.info(
         "locked_dr_add_policy: allowed dr_id=%s event_type=%s actor=%s "
         "role=%s reason_len=%d -> POST-SUBMIT-ADD",
@@ -943,8 +971,9 @@ async def ensure_can_change_linked_report(ctx: dict, *records) -> None:
       2. while that report is still a draft, only its author, an admin or a
          project manager may add, change or remove the record
          (ensure_can_change_draft, code "not_report_author").
-    A submitted or approved report is left to the locked-report rules each
-    route already applies. Each record may be a dict or a pydantic model;
+    A submitted or approved report is left to the locked-report rules
+    (enforce_locked_dr_edit_policy / enforce_locked_dr_add_policy, or
+    enforce_locked_report_rules on the side routes). Each record may be a dict or a pydantic model;
     None is skipped."""
     from auth import ensure_daily_report_writer_if_linked, report_link_ids
     ensure_daily_report_writer_if_linked(ctx, *records)
@@ -966,6 +995,27 @@ async def ensure_can_change_linked_report(ctx: dict, *records) -> None:
             from services.project_access import check_project_access
             await check_project_access(ctx, dr.get("project_id"), write=True)
             ensure_can_change_draft(ctx, dr)
+
+
+async def ensure_may_refresh_derived_data(ctx: dict, *records) -> None:
+    """For data the app works out from a record rather than what was
+    logged (for example the AI narrative stored on a delay): the daily
+    report rules decide who may refresh it, without asking for a reason
+    (12/08/2026). A read-only role is refused, a draft is changed only by
+    its author, an admin or a project manager, and on a submitted or
+    approved report only its author, an admin or a project manager may
+    refresh it (anyone else gets 403)."""
+    from auth import report_link_ids
+    await ensure_can_change_linked_report(ctx, *records)
+    for rid in report_link_ids(*records):
+        dr = await get_locked_dr_for_event(tenant_id=ctx["tenant_id"], daily_report_id=rid)
+        if not dr or dr.get("status") not in _LOCKED_STATUSES:
+            continue
+        decision = await check_edit_permission(
+            tenant_id=ctx["tenant_id"], user=ctx["user"], daily_report=dr,
+            event_type="derived", event_id="<derived>")
+        if decision != "allowed":
+            raise NotReportAuthorError(LOCKED_CHANGE_FORBIDDEN)
 
 
 async def ensure_can_write_field_record(ctx: dict, *records) -> None:
@@ -1025,3 +1075,106 @@ async def ensure_can_delete_field_record(ctx: dict, record: Optional[dict]) -> N
                                   dr.get("submitted_by")}:
                 return
     raise HTTPException(403, FIELD_RECORD_DELETE_FORBIDDEN)
+
+
+# ---------------------------------------------------------------------------
+# Submitted and approved reports, on every route (12/08/2026)
+# ---------------------------------------------------------------------------
+# Every route that adds, changes or removes something filed on a daily report
+# runs the same rule once the report is submitted or approved, not only the
+# dedicated routes: the report's author, an admin or a project manager may
+# do it with a reason (10 to 500 characters); anyone else gets a 403. The
+# report keeps its status. Closing out an open item (resolving a delay,
+# answering an RFI ...) stays open to any field writer, as designed. The
+# side routes (the generic /crud edit and delete, photo removal and pins,
+# the older photo upload and attendance routes, supplements) call
+# enforce_locked_report_rules before the write and record_locked_change
+# after it.
+
+class LockedChange:
+    """What enforce_locked_report_rules decided: `locked` is True when at
+    least one report the records are filed on is submitted or approved
+    (the caller must then call record_locked_change after the write);
+    `reason` is the reason to record."""
+
+    __slots__ = ("locked", "reason", "report_ids")
+
+    def __init__(self, locked: bool = False, reason: Optional[str] = None,
+                 report_ids: Optional[list] = None):
+        self.locked = locked
+        self.reason = reason
+        self.report_ids = report_ids or []
+
+    def __bool__(self) -> bool:
+        return self.locked
+
+
+async def enforce_locked_report_rules(
+    ctx: dict, *records, action: str, reason: Optional[str],
+    event_type: str, event_id: str = "<new>",
+    updates: Optional[dict] = None, before: Optional[dict] = None,
+) -> LockedChange:
+    """Apply the submitted / approved report rule to every daily report the
+    records (stored row and/or request body; dicts or pydantic models) are
+    filed on. action is "add", "edit" or "delete". For "edit", pass the
+    changed fields (`updates`) and the stored row (`before`) so a close-out
+    is recognised. Raises 403 (not the author, an admin or a project
+    manager) or 422 (reason missing, too short or too long)."""
+    from auth import report_link_ids
+    out = LockedChange()
+    for rid in report_link_ids(*records):
+        if action == "add":
+            _dr, locked = await enforce_locked_dr_add_policy(
+                ctx=ctx, daily_report_id=rid, add_reason=reason, event_type=event_type,
+            )
+            eff = ((reason or "").strip() or None) if locked else None
+        else:
+            _dr, locked, eff = await enforce_locked_dr_edit_policy(
+                ctx=ctx, daily_report_id=rid, edit_reason=reason,
+                event_type=event_type, event_id=event_id,
+                updates=updates if action == "edit" else None,
+                before=before if action == "edit" else None,
+                action=action,
+            )
+        if locked:
+            out.locked = True
+            out.report_ids.append(rid)
+            if eff and not out.reason:
+                out.reason = eff
+    return out
+
+
+async def record_locked_change(
+    ctx: dict, change: LockedChange, *, collection: str, record_id: str,
+    action: str, before: Optional[dict] = None, after: Optional[dict] = None,
+) -> None:
+    """After the write: stamp the record's edit history and write the audit
+    entry with the reason given with this request. No-op when no submitted
+    or approved report was involved."""
+    if not change or not change.locked:
+        return
+    from audit import write_audit
+    db = get_db()
+    actor_id = ((ctx or {}).get("user") or {}).get("id")
+    request_id = (ctx or {}).get("request_id")
+    if action == "add":
+        await stamp_add_metadata(
+            db=db, collection=collection, record_id=record_id,
+            tenant_id=ctx["tenant_id"], actor_id=actor_id,
+            add_reason=change.reason, after=after or {}, request_id=request_id,
+        )
+    elif action == "delete":
+        await write_audit(
+            tenant_id=ctx["tenant_id"], table_name=collection,
+            op="EVENT_DELETED_POST_SUBMIT", record_id=record_id,
+            before=before, after={"reason": change.reason, "edit_reason": change.reason,
+                                  "daily_report_ids": change.report_ids},
+            actor_id=actor_id, request_id=request_id,
+        )
+    else:
+        await stamp_edit_metadata(
+            db=db, collection=collection, record_id=record_id,
+            tenant_id=ctx["tenant_id"], actor_id=actor_id,
+            edit_reason=change.reason, before=before or {}, after=after or {},
+            request_id=request_id,
+        )

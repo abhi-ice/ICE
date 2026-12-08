@@ -562,6 +562,9 @@ class AttendanceEntry(StrictModel):
     hours_on_site: float = 8.0
     role: Optional[str] = None
     notes: Optional[str] = None
+    # Required (10-500 characters) when the report is already submitted or
+    # approved and the caller is not an admin or project manager.
+    add_reason: Optional[str] = Field(default=None, max_length=500)
 
 
 @router.post("/daily-report-attendance", dependencies=[Depends(require_daily_report_writer)])
@@ -576,11 +579,25 @@ async def add_attendance(payload: AttendanceEntry, ctx: dict = Depends(require_t
     # The report's project must be one the caller is assigned to (403 on
     # this save, so a phone keeps it queued).
     await check_project_access(ctx, dr.get("project_id"), write=True)
-    # A draft is changed only by its author, an admin or a project manager.
+    # A draft is changed only by its author, an admin or a project manager;
+    # a submitted or approved report by its author, an admin or a project
+    # manager with a reason (12/08/2026).
     ensure_can_change_draft(ctx, dr)
+    from services.edit_permissions import (
+        enforce_locked_report_rules, record_locked_change, LockedChange, _LOCKED_STATUSES,
+    )
+    locked_change = LockedChange()
+    if dr.get("status") in _LOCKED_STATUSES:
+        locked_change = await enforce_locked_report_rules(
+            ctx, payload, action="add", reason=payload.add_reason, event_type="attendance",
+        )
     doc = payload.model_dump(mode="json")
+    doc.pop("add_reason", None)
     doc.update({"id": gen_id(), "tenant_id": ctx["tenant_id"], "created_at": utc_now().isoformat()})
     await db.daily_report_attendance.insert_one(doc.copy())
+    await record_locked_change(ctx, locked_change, collection="daily_report_attendance",
+                               record_id=doc["id"], action="add", after=doc)
+    doc.pop("_id", None)
     return doc
 
 
@@ -594,21 +611,36 @@ async def list_attendance(daily_report_id: str, ctx: dict = Depends(require_tena
 
 
 @router.delete("/daily-report-attendance/{entry_id}", dependencies=[Depends(require_daily_report_writer)])
-async def remove_attendance(entry_id: str, ctx: dict = Depends(require_tenant)):
+async def remove_attendance(entry_id: str, ctx: dict = Depends(require_tenant),
+                            reason: Optional[str] = None,
+                            edit_reason: Optional[str] = None):
     db = get_db()
     entry = await db.daily_report_attendance.find_one(
-        tenant_filter(ctx["tenant_id"], {"id": entry_id}), {"_id": 0, "daily_report_id": 1},
+        tenant_filter(ctx["tenant_id"], {"id": entry_id}), {"_id": 0},
     )
+    locked_change = None
     if entry and entry.get("daily_report_id"):
         dr = await db.daily_reports.find_one(
             tenant_filter(ctx["tenant_id"], {"id": entry["daily_report_id"]}),
             {"_id": 0, "status": 1, "prepared_by": 1, "created_by": 1},
         )
-        # A draft is changed only by its author, an admin or a project manager.
+        # A draft is changed only by its author, an admin or a project
+        # manager; a submitted or approved report by its author, an admin
+        # or a project manager with a reason (12/08/2026).
         ensure_can_change_draft(ctx, dr)
+        from services.edit_permissions import enforce_locked_report_rules, _LOCKED_STATUSES
+        if (dr or {}).get("status") in _LOCKED_STATUSES:
+            locked_change = await enforce_locked_report_rules(
+                ctx, entry, action="delete", reason=edit_reason or reason,
+                event_type="attendance", event_id=entry_id,
+            )
     res = await db.daily_report_attendance.delete_one(tenant_filter(ctx["tenant_id"], {"id": entry_id}))
     if not res.deleted_count:
         raise HTTPException(404)
+    if locked_change:
+        from services.edit_permissions import record_locked_change
+        await record_locked_change(ctx, locked_change, collection="daily_report_attendance",
+                                   record_id=entry_id, action="delete", before=entry)
     return {"ok": True}
 
 
@@ -1101,14 +1133,18 @@ async def create_delivery(payload: DeliveryCreate, ctx: dict = Depends(require_t
         "received_by": None, "photos": [],
         "created_at": utc_now().isoformat(),
     })
-    # Addition 5 -- locked-DR add policy (skipped on supplement path).
-    is_locked_add = False
-    if not doc.get("is_supplement") and doc.get("daily_report_id"):
-        from services.edit_permissions import enforce_locked_dr_add_policy
-        _dr, is_locked_add = await enforce_locked_dr_add_policy(
-            ctx=ctx, daily_report_id=doc["daily_report_id"],
-            add_reason=add_reason, event_type="delivery",
-        )
+    # Addition 5 -- locked-DR add policy.
+    # 12/08/2026: the submitted / approved report rule runs on every report
+    # the record is filed on, supplements included (is_supplement used to
+    # skip it, so anyone could add to someone else's approved report).
+    from services.edit_permissions import enforce_locked_report_rules
+    _locked_add = await enforce_locked_report_rules(
+        ctx, doc, action="add",
+        reason=add_reason or doc.get("supplement_reason"), event_type="delivery",
+    )
+    is_locked_add = _locked_add.locked
+    if is_locked_add and not add_reason:
+        add_reason = _locked_add.reason
     # Bucket D Phase 4 + Task 3 fix C -- supplement metadata + lock check + audit.
     from services.dr_activity_linkage import (
         stamp_supplement_metadata, validate_supplement_parent_locked,
@@ -1202,11 +1238,15 @@ async def update_delivery(
     # detect delivery status-only transitions (scheduled -> received
     # with received_by) initiated from /deliveries and skip the
     # edit_reason 422.
-    _parent_dr, is_locked_edit, effective_edit_reason = await enforce_locked_dr_edit_policy(
-        ctx=ctx, daily_report_id=before.get("daily_report_id"),
-        edit_reason=edit_reason, event_type="delivery", event_id=delivery_id,
-        updates=updates, before=before,
+    # Every report the record is (or is being) filed on -- daily_report_id,
+    # a supplement's parent report, linked_daily_report_id -- runs the same
+    # locked-report rule (services.edit_permissions.enforce_locked_report_rules).
+    from services.edit_permissions import enforce_locked_report_rules
+    _locked = await enforce_locked_report_rules(
+        ctx, before, updates, action="edit", reason=edit_reason,
+        event_type="delivery", event_id=delivery_id, updates=updates, before=before,
     )
+    is_locked_edit, effective_edit_reason = _locked.locked, _locked.reason
     if "linked_task_ids" in updates:
         # Bucket D Corrective -- master-schedule re-validation on PATCH.
         from services.dr_activity_linkage import validate_linked_task_ids

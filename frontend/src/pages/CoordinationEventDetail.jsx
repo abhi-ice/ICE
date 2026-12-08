@@ -12,7 +12,7 @@ import { useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { ChevronLeft, Pencil, Trash2, Lock } from "lucide-react";
 import api from "../lib/api";
-import { confirmAction } from "../lib/confirmAction";
+import { confirmRecordDelete } from "../lib/lockedRecordDelete";
 import BackButton from "../components/BackButton";
 import { Button } from "../components/ui/button";
 // CPM Part G (2026-05-15) -- last_edited_at displayed MM/DD/YYYY.
@@ -70,15 +70,16 @@ export default function CoordinationEventDetail() {
 
   const remove = async () => {
     // pt.37: themed modal (was window.confirm).
-    const ok = await confirmAction({
+    // On a submitted or approved report it also asks for the reason
+    // (lib/lockedRecordDelete, 12/08/2026).
+    const cfg = await confirmRecordDelete(ev || {}, {
       title: "Delete coordination event?",
       message: "This is a soft-delete — the audit trail keeps the record.",
       confirmText: "Delete event",
-      icon: "trash",
     });
-    if (!ok) return;
+    if (!cfg) return;
     try {
-      await api.delete(`/coordination-events/${id}`);
+      await api.delete(`/coordination-events/${id}`, cfg);
       toast.success("Coordination event deleted");
       nav("/coordination");
     } catch (e) {

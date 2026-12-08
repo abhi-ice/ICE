@@ -34,6 +34,7 @@ import { Button } from "../ui/button";
 import JigsawField from "./JigsawField";
 import FieldLabel from "./FieldLabel";
 import { getUser } from "../../lib/auth";
+import { EDIT_REQUEST_NEEDED_TEXT } from "../../lib/drPermissions";
 // CPM Part J-6 (2026-05-15) -- per-task RFI impact input. Rendered
 // via FieldEditor when a field carries type: "per_task_impacts".
 import PerTaskImpactsInput from "./PerTaskImpactsInput";
@@ -231,7 +232,7 @@ export default function LockedEventEditModal({
         && detail.error === "edit_request_required"
       ) {
         setMode("request");
-        toast.info("Self-edit window has closed. File an edit request to ask Admin/PM for a new window.");
+        toast.info(EDIT_REQUEST_NEEDED_TEXT);
         return;
       }
       toast.error(detail?.message || detail || e.message || "Edit failed");
@@ -253,7 +254,7 @@ export default function LockedEventEditModal({
         event_id: eventId,
         reason: requestReason.trim(),
       });
-      toast.success("Edit request filed. Admin or PM will review.");
+      toast.success("Edit request sent. An admin or project manager will look at it.");
       onSaved?.();
       close();
     } catch (e) {
@@ -310,7 +311,7 @@ export default function LockedEventEditModal({
               <FieldLabel className="field-label" required={reasonRequired} optional={!reasonRequired}>
                 Edit reason
               </FieldLabel>
-              <textarea data-testid="locked-edit-reason"
+              <textarea data-testid="locked-edit-reason" maxLength={500}
                 value={reason} onChange={(e) => setReason(e.target.value)}
                 placeholder={reasonRequired
                   ? `Why this edit is needed (min ${REASON_MIN} characters).`
@@ -349,13 +350,13 @@ export default function LockedEventEditModal({
         ) : (
           <div className="space-y-3 text-sm">
             <div className="bg-amber-50 border border-amber-200 rounded p-2 text-xs text-amber-900">
-              The 24-hour self-edit window has closed for this daily
-              report. File an edit request -- an Admin or PM will review
-              and (if approved) open a 1-hour edit window for you.
+              This change can't be made right now. Send an edit request:
+              an admin or project manager will look at it and, if they
+              approve it, you can make the change.
             </div>
             <div>
               <FieldLabel className="field-label" required>Why do you need to edit?</FieldLabel>
-              <textarea data-testid="locked-edit-request-reason"
+              <textarea data-testid="locked-edit-request-reason" maxLength={500}
                 value={requestReason} onChange={(e) => setRequestReason(e.target.value)}
                 placeholder={`Describe what you need to fix (min ${REASON_MIN} characters).`}
                 className="w-full p-2 rounded border border-slate-200 text-sm h-24" />

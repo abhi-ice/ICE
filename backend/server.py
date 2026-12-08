@@ -116,6 +116,9 @@ async def _ensure_indexes():
     await ensure_history_indexes(db, _safe_create_index)
     await _safe_create_index(db.audit_log, [("tenant_id", 1), ("created_at", -1)])
     await _safe_create_index(db.audit_log, [("tenant_id", 1), ("table_name", 1), ("record_id", 1), ("created_at", -1)])
+    # "Changed after approval" note (services/post_approval_changes): reads
+    # only the post-submit change entries made since a report's approval.
+    await _safe_create_index(db.audit_log, [("tenant_id", 1), ("op", 1), ("created_at", -1)])
     await _safe_create_index(db.approvals, [("tenant_id", 1), ("status", 1)])
     await _safe_create_index(db.locations, [("tenant_id", 1), ("project_id", 1), ("floor_id", 1)])
     await _safe_create_index(db.crews, [("tenant_id", 1), ("crew_code", 1)], unique=True)

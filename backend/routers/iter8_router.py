@@ -151,6 +151,32 @@ async def _ensure_daily_report_rules(ctx: dict, entity: str, *records) -> None:
     await ensure_can_change_linked_report(ctx, *records)
 
 
+# Event type names used by the submitted / approved report rule
+# (services/edit_permissions.STATUS_TRANSITION_CONFIGS) for close-outs.
+_LOCKED_RULE_EVENT_TYPE = {
+    "delays": "delay", "safety-events": "safety", "qc-issues": "qc",
+    "rfis": "rfi", "deliveries": "delivery", "photos": "photo",
+    "work-items": "work_item", "change-orders": "change_order",
+}
+
+
+async def _locked_report_rules(ctx: dict, entity: str, *records, action: str,
+                               reason, record_id: str, updates=None, before=None):
+    """Submitted / approved report rule for the generic edit and delete
+    (12/08/2026): a record filed on such a report is changed or removed only
+    by the report's author, an admin or a project manager, with a reason;
+    closing out an open item stays open to any field writer. Same helper as
+    every other route (services/edit_permissions.enforce_locked_report_rules)."""
+    from services.edit_permissions import enforce_locked_report_rules, LockedChange
+    if entity not in _FIELD_RECORD_ENTITIES:
+        return LockedChange()
+    return await enforce_locked_report_rules(
+        ctx, *records, action=action, reason=reason,
+        event_type=_LOCKED_RULE_EVENT_TYPE.get(entity, entity), event_id=record_id,
+        updates=updates, before=before,
+    )
+
+
 # Who may change each kind of record through the generic edit and delete
 # (2026-11-30 regression fixes; same rules as the dedicated routes):
 #   * field records: the roles that may write daily reports; a delete also
@@ -196,6 +222,9 @@ async def crud_patch(entity: str, id: str, payload: dict,
     before = await coll.find_one(
         tenant_filter(ctx["tenant_id"], {"id": id}), {"_id": 0},
     )
+    # The reason for a change to a submitted or approved report is
+    # metadata, not a record field.
+    edit_reason = payload.pop("edit_reason", None) if isinstance(payload, dict) else None
     # Refuse field names the database would misread; drop server-owned
     # fields (ids, company, file keys, lock state, hashes).
     payload = _clean_crud_payload(payload)
@@ -205,6 +234,10 @@ async def crud_patch(entity: str, id: str, payload: dict,
     ensure_crud_entity_writer(ctx, entity)
     await _ensure_daily_report_rules(ctx, entity, before, payload)
     await _ensure_role_may_change(ctx, entity, before, delete=False)
+    locked_change = await _locked_report_rules(
+        ctx, entity, before, payload, action="edit", reason=edit_reason, record_id=id,
+        updates={k: v for k, v in payload.items()}, before=before or {},
+    )
     if entity == "deliveries" and "status" in payload:
         from services.delivery_status import DELIVERY_STATUSES
         if payload["status"] not in DELIVERY_STATUSES:
@@ -245,6 +278,11 @@ async def crud_patch(entity: str, id: str, payload: dict,
     if not res.matched_count:
         raise HTTPException(404, f"{entity} {id} not found")
     doc = await coll.find_one(tenant_filter(ctx["tenant_id"], {"id": id}), {"_id": 0})
+    if locked_change:
+        from services.edit_permissions import record_locked_change
+        await record_locked_change(ctx, locked_change, collection=cfg["collection"],
+                                   record_id=id, action="edit", before=before, after=doc)
+        doc = await coll.find_one(tenant_filter(ctx["tenant_id"], {"id": id}), {"_id": 0})
     # Bucket H Phase 4 -- crew supply recompute on default_headcount /
     # trade / status change. Background so the PATCH response stays
     # snappy; recompute touches 90 capacity rows per crew.
@@ -359,7 +397,9 @@ async def _cascade_gating_entity_on_delete(db, tenant_id: str, entity: str,
 
 @router.delete("/crud/{entity}/{id}")
 async def crud_delete(entity: str, id: str, bg: BackgroundTasks,
-                       ctx: dict = Depends(require_tenant)):
+                       ctx: dict = Depends(require_tenant),
+                       reason: Optional[str] = None,
+                       edit_reason: Optional[str] = None):
     cfg = _cfg(entity)
     db = get_db()
     coll = db[cfg["collection"]]
@@ -372,13 +412,24 @@ async def crud_delete(entity: str, id: str, bg: BackgroundTasks,
     ensure_crud_entity_writer(ctx, entity)
     await _ensure_daily_report_rules(ctx, entity, before)
     await _ensure_role_may_change(ctx, entity, before, delete=True)
+    # On a submitted or approved report: the author, an admin or a project
+    # manager, with a reason (query `reason` or `edit_reason`).
+    locked_change = await _locked_report_rules(
+        ctx, entity, before, action="delete", reason=edit_reason or reason, record_id=id,
+    )
+    from services.edit_permissions import record_locked_change
     if cfg.get("soft_delete"):
-        await coll.update_one(
+        res = await coll.update_one(
             tenant_filter(ctx["tenant_id"], {"id": id}),
             {"$set": {"status": "deleted",
                       "deleted_at": utc_now().isoformat(),
                       "deleted_by": ctx["user"]["id"]}},
         )
+        # The "removed after submit" entry is written only once the delete
+        # has actually happened (12/08/2026).
+        if locked_change and res.matched_count:
+            await record_locked_change(ctx, locked_change, collection=cfg["collection"],
+                                       record_id=id, action="delete", before=before)
         after = await coll.find_one(tenant_filter(ctx["tenant_id"], {"id": id}), {"_id": 0})
         await write_audit(
             tenant_id=ctx["tenant_id"], table_name=table_name, op="UPDATE",
@@ -422,12 +473,15 @@ async def crud_delete(entity: str, id: str, bg: BackgroundTasks,
                 pass
         return {"ok": True, "soft_deleted": True}
     else:
-        await coll.delete_one(tenant_filter(ctx["tenant_id"], {"id": id}))
+        res = await coll.delete_one(tenant_filter(ctx["tenant_id"], {"id": id}))
         await write_audit(
             tenant_id=ctx["tenant_id"], table_name=table_name, op="DELETE",
             record_id=id, before=before, after=None,
             actor_id=ctx["user"]["id"], request_id=ctx["request_id"],
         )
+        if locked_change and res.deleted_count:
+            await record_locked_change(ctx, locked_change, collection=cfg["collection"],
+                                       record_id=id, action="delete", before=before)
         # Same cascade for hard-delete entities (none in current config
         # are mapped to gating but kept for forward compat).
         try:

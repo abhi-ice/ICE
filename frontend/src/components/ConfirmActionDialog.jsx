@@ -98,6 +98,7 @@ export default function ConfirmActionDialog() {
               autoFocus
               data-testid="confirm-action-reason-input"
               rows={3}
+              maxLength={requireReason.max || 500}
               value={typed}
               onChange={(e) => setTyped(e.target.value)}
               className="w-full px-2.5 py-2 rounded border border-input bg-background text-sm focus:outline-none focus:ring-2 focus:ring-ring"

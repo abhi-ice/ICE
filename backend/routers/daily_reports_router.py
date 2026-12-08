@@ -49,10 +49,8 @@ _LOCKED_DR_STATUSES = ("submitted", "approved")
 def _dr_locked_detail(status: Optional[str]) -> str:
     """Plain-English 409 message for a locked report."""
     if status == "approved":
-        return ("This daily report was already approved, so it is locked and can't be changed. "
-                "Ask your project manager if something needs fixing.")
-    return ("This daily report was already submitted, so it is locked and can't be changed here. "
-            "Ask your project manager if something needs fixing.")
+        return "This daily report was already approved, so this can't be changed any more."
+    return "This daily report was already submitted, so this can't be changed any more."
 
 
 _SUBMIT_APPROVED_DETAIL = "This report was already approved and can't be submitted again."
@@ -902,13 +900,14 @@ async def remove_grid_row(row_id: str, ctx: dict = Depends(require_tenant),
     _parent_dr, is_locked_delete, effective_reason = await enforce_locked_dr_edit_policy(
         ctx=ctx, daily_report_id=row["daily_report_id"],
         edit_reason=edit_reason or reason, event_type="activity", event_id=row_id,
+        action="delete",
     )
     await db.daily_report_activities.delete_one({"id": row_id})
     if is_locked_delete:
         await write_audit(
             tenant_id=ctx["tenant_id"], table_name="daily_report_activities",
             op="ACTIVITY_GRID_DELETED_POST_SUBMIT", record_id=row_id,
-            before=row, after={"reason": effective_reason},
+            before=row, after={"reason": effective_reason, "edit_reason": effective_reason},
             actor_id=ctx["user"]["id"], request_id=ctx["request_id"],
         )
     # Take back what this row put on the schedule task: its hours and
@@ -2206,10 +2205,23 @@ async def patch_daily_report(daily_report_id: str, payload: DailyReportUpdate, c
     before = await db.daily_reports.find_one(tenant_filter(ctx["tenant_id"], {"id": daily_report_id}), {"_id": 0})
     if not before:
         raise HTTPException(404, "Daily report not found")
-    if before.get("status") in _LOCKED_DR_STATUSES:
-        raise HTTPException(409, _dr_locked_detail(before.get("status")))
-    ensure_can_change_draft(ctx, before)
     raw = payload.model_dump(mode="json")
+    # The reason is metadata, not a report field.
+    edit_reason = raw.pop("edit_reason", None)
+    # A submitted or approved report (12/08/2026): weather, notes and the
+    # other report fields follow the same rule as activity edits -- the
+    # author, an admin or a project manager with a reason; the report keeps
+    # its status (and approved_by / approved_at); the change and its reason
+    # go to the edit history and the audit log.
+    locked_change = None
+    if before.get("status") in _LOCKED_DR_STATUSES:
+        from services.edit_permissions import enforce_locked_report_rules
+        locked_change = await enforce_locked_report_rules(
+            ctx, {"daily_report_id": daily_report_id}, action="edit",
+            reason=edit_reason, event_type="report", event_id=daily_report_id,
+        )
+    else:
+        ensure_can_change_draft(ctx, before)
     updates = {k: v for k, v in raw.items() if v is not None}
     # Day-1 round 2 (2026-10-25) -- the phone weather sheet clears a field
     # by sending it as null. Dropping nulls meant the old value stayed
@@ -2242,12 +2254,29 @@ async def patch_daily_report(daily_report_id: str, payload: DailyReportUpdate, c
         tenant_filter(ctx["tenant_id"], {"id": daily_report_id}), {"$set": updates},
     )
     after = await db.daily_reports.find_one(tenant_filter(ctx["tenant_id"], {"id": daily_report_id}), {"_id": 0})
-    await write_audit(
-        tenant_id=ctx["tenant_id"], table_name="daily_reports", op="UPDATE",
-        record_id=daily_report_id, before=before, after=after,
-        actor_id=ctx["user"]["id"], request_id=ctx["request_id"],
-    )
+    if locked_change:
+        await _record_report_change(ctx, locked_change, daily_report_id, before, after)
+        after = await db.daily_reports.find_one(tenant_filter(ctx["tenant_id"], {"id": daily_report_id}), {"_id": 0})
+    else:
+        await write_audit(
+            tenant_id=ctx["tenant_id"], table_name="daily_reports", op="UPDATE",
+            record_id=daily_report_id, before=before, after=after,
+            actor_id=ctx["user"]["id"], request_id=ctx["request_id"],
+        )
     return DailyReport(**after)
+
+
+async def _record_report_change(ctx: dict, change, daily_report_id: str,
+                                before: dict, after: dict) -> None:
+    """Edit history + audit entry (REPORT_EDITED_POST_SUBMIT, with the
+    reason) for a change to a submitted or approved report's own fields."""
+    from services.edit_permissions import stamp_edit_metadata
+    await stamp_edit_metadata(
+        db=get_db(), collection="daily_reports", record_id=daily_report_id,
+        tenant_id=ctx["tenant_id"], actor_id=ctx["user"]["id"],
+        edit_reason=change.reason, before=before, after=after,
+        request_id=ctx["request_id"], audit_op="REPORT_EDITED_POST_SUBMIT",
+    )
 
 
 class DailyReportAuthorChange(StrictModel):
@@ -2532,8 +2561,16 @@ def _fetch_weather(lat: float, lng: float, target_date: str) -> Optional[dict]:
     return result
 
 
+class WeatherAutofillRequest(StrictModel):
+    """Optional body of the weather fill-in: the reason, needed only on a
+    submitted or approved report."""
+    edit_reason: Optional[str] = Field(default=None, max_length=500)
+
+
 @router.post("/daily-reports/{daily_report_id}/weather-autofill", response_model=DailyReport, dependencies=[Depends(require_daily_report_writer)])
-async def weather_autofill(daily_report_id: str, ctx: dict = Depends(require_tenant)):
+async def weather_autofill(daily_report_id: str, ctx: dict = Depends(require_tenant),
+                          edit_reason: Optional[str] = None,
+                          payload: Optional[WeatherAutofillRequest] = None):
     """Geocode the project's city/state, fetch Open-Meteo forecast for the
     report_date, save into the DR doc. Idempotent — re-runs overwrite.
 
@@ -2568,9 +2605,19 @@ async def weather_autofill(daily_report_id: str, ctx: dict = Depends(require_ten
     dr = await db.daily_reports.find_one(tenant_filter(ctx["tenant_id"], {"id": daily_report_id}), {"_id": 0})
     if not dr:
         raise HTTPException(404, "Daily report not found")
+    # A submitted or approved report (12/08/2026): same rule as typing the
+    # weather in -- the author, an admin or a project manager with a reason
+    # (body or query `edit_reason`); the report keeps its status.
+    locked_change = None
     if dr.get("status") in _LOCKED_DR_STATUSES:
-        raise HTTPException(409, _dr_locked_detail(dr.get("status")))
-    ensure_can_change_draft(ctx, dr)
+        from services.edit_permissions import enforce_locked_report_rules
+        locked_change = await enforce_locked_report_rules(
+            ctx, {"daily_report_id": daily_report_id}, action="edit",
+            reason=(payload.edit_reason if payload and payload.edit_reason else edit_reason),
+            event_type="report", event_id=daily_report_id,
+        )
+    else:
+        ensure_can_change_draft(ctx, dr)
     proj = await db.projects.find_one(tenant_filter(ctx["tenant_id"], {"id": dr["project_id"]}), {"_id": 0})
     if not proj:
         raise HTTPException(404, "Project not found")
@@ -2607,7 +2654,7 @@ async def weather_autofill(daily_report_id: str, ctx: dict = Depends(require_ten
         dr_fresh = await db.daily_reports.find_one(
             tenant_filter(ctx["tenant_id"], {"id": daily_report_id}), {"_id": 0},
         )
-        if (dr_fresh and dr_fresh.get("weather_fetched_at")
+        if (dr_fresh and dr_fresh.get("weather_fetched_at") and not locked_change
                 and dr_fresh.get("weather_source") != "manual"):
             _fetched_at_raw = dr_fresh["weather_fetched_at"]
             try:
@@ -2687,7 +2734,12 @@ async def weather_autofill(daily_report_id: str, ctx: dict = Depends(require_ten
             tenant_filter(ctx["tenant_id"], {"id": daily_report_id}), {"$set": weather},
         )
         after = await db.daily_reports.find_one(tenant_filter(ctx["tenant_id"], {"id": daily_report_id}), {"_id": 0})
+        if locked_change:
+            await _record_report_change(ctx, locked_change, daily_report_id, dr_fresh or dr, after)
+            after = await db.daily_reports.find_one(
+                tenant_filter(ctx["tenant_id"], {"id": daily_report_id}), {"_id": 0})
         return DailyReport(**after)
+
 
 
 # ============================================================
@@ -2785,13 +2837,21 @@ async def create_presence(daily_report_id: str, payload: DailyPresenceCreate, ct
     # Shared by three routes (one takes the report id from the body), so
     # check the report's project here too. Answers are cached per request.
     await check_project_access(ctx, dr.get("project_id"), write=True)
-    if dr.get("status") in _LOCKED_DR_STATUSES:
-        raise HTTPException(409, _dr_locked_detail(dr.get("status")))
-    ensure_can_change_draft(ctx, dr)
     if payload.daily_report_id != daily_report_id:
         raise HTTPException(400, "daily_report_id mismatch")
+    # Crew sign-ins on a submitted or approved report (12/08/2026): the
+    # author, an admin or a project manager with a reason; the report keeps
+    # its status. See services/edit_permissions.enforce_locked_report_rules.
+    from services.edit_permissions import enforce_locked_report_rules, record_locked_change
+    locked_change = await enforce_locked_report_rules(
+        ctx, {"daily_report_id": daily_report_id}, action="add",
+        reason=payload.add_reason, event_type="presence",
+    )
+    if not locked_change:
+        ensure_can_change_draft(ctx, dr)
     _check_crew_size(payload.headcount, payload.hours_per_person)
     doc = payload.model_dump(mode="json")
+    doc.pop("add_reason", None)
     doc.update({
         "id": gen_id(), "tenant_id": ctx["tenant_id"],
         # Bucket C3b Phase 3 — denormalize project_id so the new
@@ -2808,6 +2868,8 @@ async def create_presence(daily_report_id: str, payload: DailyPresenceCreate, ct
         record_id=doc["id"], before=None, after=doc,
         actor_id=ctx["user"]["id"], request_id=ctx["request_id"],
     )
+    await record_locked_change(ctx, locked_change, collection="daily_presence",
+                               record_id=doc["id"], action="add", after=doc)
     # Bucket H Phase 5 -- presence-actualized capacity flip (pulled
     # forward from Phase 4 deferral #7). What actually showed up on
     # site is the source of truth for committed_headcount + computed_
@@ -2891,10 +2953,15 @@ async def patch_presence(presence_id: str, payload: DailyPresenceUpdate, ctx: di
     if not doc:
         raise HTTPException(404, "Presence row not found")
     dr = await db.daily_reports.find_one(tenant_filter(ctx["tenant_id"], {"id": doc["daily_report_id"]}), {"_id": 0, "status": 1, "project_id": 1, "prepared_by": 1, "created_by": 1})
-    if dr and dr.get("status") in _LOCKED_DR_STATUSES:
-        raise HTTPException(409, _dr_locked_detail(dr.get("status")))
-    ensure_can_change_draft(ctx, dr)
     raw = payload.model_dump(mode="json", exclude_unset=True)
+    edit_reason = raw.pop("edit_reason", None)
+    from services.edit_permissions import enforce_locked_report_rules, record_locked_change
+    locked_change = await enforce_locked_report_rules(
+        ctx, doc, action="edit", reason=edit_reason,
+        event_type="presence", event_id=presence_id,
+    )
+    if not locked_change:
+        ensure_can_change_draft(ctx, dr)
     updates = {k: v for k, v in raw.items() if v is not None}
     _check_crew_size(updates.get("headcount"), updates.get("hours_per_person"))
     if "worker_names" in updates and not isinstance(updates["worker_names"], (list, tuple, str)):
@@ -2931,6 +2998,12 @@ async def patch_presence(presence_id: str, payload: DailyPresenceUpdate, ctx: di
         record_id=presence_id, before=doc, after=after,
         actor_id=ctx["user"]["id"], request_id=ctx["request_id"],
     )
+    if updates:
+        await record_locked_change(ctx, locked_change, collection="daily_presence",
+                                   record_id=presence_id, action="edit",
+                                   before=doc, after=after)
+        after = await db.daily_presence.find_one(
+            tenant_filter(ctx["tenant_id"], {"id": presence_id}), {"_id": 0})
     # Old and new activity both re-sync (the crew row may have moved).
     await _after_presence_change(
         ctx, doc["daily_report_id"],
@@ -2941,16 +3014,26 @@ async def patch_presence(presence_id: str, payload: DailyPresenceUpdate, ctx: di
 
 
 @router.delete("/daily-presence/{presence_id}", dependencies=[Depends(require_daily_report_writer)])
-async def delete_presence(presence_id: str, ctx: dict = Depends(require_tenant)):
+async def delete_presence(presence_id: str, ctx: dict = Depends(require_tenant),
+                          reason: Optional[str] = None,
+                          edit_reason: Optional[str] = None):
     db = get_db()
     doc = await db.daily_presence.find_one(tenant_filter(ctx["tenant_id"], {"id": presence_id}), {"_id": 0})
     if not doc:
         raise HTTPException(404, "Presence row not found")
     dr = await db.daily_reports.find_one(tenant_filter(ctx["tenant_id"], {"id": doc["daily_report_id"]}), {"_id": 0, "status": 1, "project_id": 1, "prepared_by": 1, "created_by": 1})
-    if dr and dr.get("status") in _LOCKED_DR_STATUSES:
-        raise HTTPException(409, _dr_locked_detail(dr.get("status")))
-    ensure_can_change_draft(ctx, dr)
+    # A submitted or approved report: the author, an admin or a project
+    # manager, with a reason (query `reason` or `edit_reason`).
+    from services.edit_permissions import enforce_locked_report_rules, record_locked_change
+    locked_change = await enforce_locked_report_rules(
+        ctx, doc, action="delete", reason=edit_reason or reason,
+        event_type="presence", event_id=presence_id,
+    )
+    if not locked_change:
+        ensure_can_change_draft(ctx, dr)
     await db.daily_presence.delete_one(tenant_filter(ctx["tenant_id"], {"id": presence_id}))
+    await record_locked_change(ctx, locked_change, collection="daily_presence",
+                               record_id=presence_id, action="delete", before=doc)
     await _after_presence_change(ctx, doc["daily_report_id"], [doc.get("schedule_activity_id")],
                                  (dr or {}).get("project_id") or doc.get("project_id"))
     # Bucket C3b Phase 5 — audit the hard-delete (presence has no soft
@@ -3286,8 +3369,21 @@ async def daily_report_context(daily_report_id: str, ctx: dict = Depends(require
             if pid and pid in parent_dr_dates:
                 r["parent_daily_report_date"] = parent_dr_dates[pid]
 
+    # "Changed after approval" (12/08/2026): for an admin, a project
+    # manager or the author, how often the approved report was changed
+    # afterwards, the last change's date, who and why (from the audit log).
+    from services.post_approval_changes import post_approval_changes, may_see
+    changed_after_approval = None
+    if may_see(ctx, dr):
+        changed_after_approval = await post_approval_changes(db, ctx["tenant_id"], dr)
+
     user_ids = [dr.get("prepared_by"), dr.get("created_by"), dr.get("submitted_by"), dr.get("approved_by")]
+    if changed_after_approval:
+        user_ids += [e.get("actor_id") for e in changed_after_approval["entries"]]
     user_labels = await _user_label_map(db, ctx["tenant_id"], user_ids)
+    if changed_after_approval:
+        changed_after_approval["last_changed_by_name"] = user_labels.get(
+            changed_after_approval.get("last_changed_by"))
     # Names for the "Started by ..." / "Submitted by ..." notes another
     # field user sees on this report (the screens read them off the report).
     author_id = dr.get("prepared_by") or dr.get("created_by")
@@ -3317,6 +3413,7 @@ async def daily_report_context(daily_report_id: str, ctx: dict = Depends(require
         "safety_events": safety, "qc_issues": qc, "rfis": rfis,
         "deliveries": deliveries, "audit_log": audit_log,
         "user_labels": user_labels,
+        "changed_after_approval": changed_after_approval,
     }
 
 

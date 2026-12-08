@@ -1,6 +1,7 @@
-// Addition 4 -- Admin/PM approval queue for edit requests filed by
-// supers who need to fix events on locked DRs past the 24-hour self-
-// edit window. Each request shows: requester, DR date, event type +
+// Addition 4 -- Admin/PM approval queue for edit requests. Since
+// 12/07/2026 a report's author may change their own submitted or approved
+// report at any time (with a reason), so requests are rarely needed; the
+// queue stays for older requests and special cases. Each request shows: requester, DR date, event type +
 // id, reason, time-since-filed, Approve/Deny buttons.
 //
 // Non-admin users see this page filtered to their OWN requests
@@ -67,7 +68,7 @@ export default function EditRequestsQueue() {
         review_note: (noteByRow[id] || "").trim() || null,
       });
       toast.success(action === "approve"
-        ? "Request approved. 1-hour edit window opened for the requester."
+        ? "Request approved. The person who asked can now make the change."
         : "Request denied.");
       reload();
     } catch (e) {
@@ -87,9 +88,10 @@ export default function EditRequestsQueue() {
             <h1 className="text-xl font-semibold text-slate-800">Edit requests</h1>
           </div>
           <p className="text-sm text-slate-500 page-desc">
-            Supers file these to ask Admin or PM for edit access to events
-            on locked DRs more than 24 hours after submit. Approving opens a
-            1-hour edit window for that user on that DR.
+            Requests to change a daily report that was already submitted.
+            The person who wrote a report can change it at any time with a
+            reason, so they don't need a request. Approving one lets the
+            person who asked make the change for the next hour.
           </p>
         </div>
         <button data-testid="edit-requests-reload" onClick={reload}

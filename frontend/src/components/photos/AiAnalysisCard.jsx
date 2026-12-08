@@ -42,6 +42,8 @@ const FAILURE_LABELS = {
   image_conversion_failed: "Image preprocessing failed",
   storage_unavailable: "Couldn't read photo bytes from storage",
   vision_api_error: "Anthropic Vision API returned an error",
+  "vision_api_error:refusal": "The AI declined to analyze this photo. Tag it by hand.",
+  "vision_api_error:reply_cut_off": "The AI's answer was cut off before it finished. Try again.",
   vision_timeout: "Vision call timed out (>30s)",
   vision_malformed_json: "AI response wasn't valid JSON",
   // No AI key on the server (2026-11-16). Nothing made up is shown.
