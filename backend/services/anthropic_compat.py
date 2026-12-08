@@ -194,6 +194,8 @@ class LlmChat:
         self._temperature: Optional[float] = None
         self._effort: Optional[str] = None
         self._no_thinking: bool = False
+        # JSON schema the reply must follow (structured output), or None.
+        self._json_schema: Optional[dict] = None
         # Earlier turns of this conversation, in Anthropic message format.
         self._history: list = []
         # Emergent client, created on first use of the fallback path.
@@ -239,6 +241,14 @@ class LlmChat:
         checks: thinking can otherwise use the whole answer budget and leave
         the reply empty."""
         self._no_thinking = True
+        return self
+
+    def with_json_schema(self, schema: dict) -> "LlmChat":
+        """Make the reply a JSON object that follows this schema. The API
+        then guarantees valid, parseable JSON (no broken strings or stray
+        commas). Objects in the schema need "additionalProperties": false."""
+        if isinstance(schema, dict) and schema:
+            self._json_schema = schema
         return self
 
     def with_temperature(self, temperature: float) -> "LlmChat":
@@ -320,8 +330,13 @@ class LlmChat:
             elif not effort:
                 # Thinking cannot be turned off on this model; keep it short.
                 effort = "low"
+        output_config: dict = {}
         if effort and accepts_effort(self._model):
-            extra["output_config"] = {"effort": effort}
+            output_config["effort"] = effort
+        if self._json_schema:
+            output_config["format"] = {"type": "json_schema", "schema": self._json_schema}
+        if output_config:
+            extra["output_config"] = output_config
         # Server-side fallback: when the model declines in certain safety
         # categories, Anthropic retries the request on another model
         # itself instead of returning a refusal.
