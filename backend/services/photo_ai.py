@@ -32,11 +32,10 @@ Design notes
 - Image preprocessing: Pillow resize to 1568x1568 max (Claude Vision
   recommended), JPEG quality 85, RGB convert if HEIC/PNG/WebP. Done
   inline in analyze_photo before the API call.
-- Pricing: Claude Sonnet 4.5 (claude-sonnet-4-5-20250929):
-    input  $3.00 / 1M tokens
-    output $15.00 / 1M tokens
-  Image tokens vary by size; we charge actual usage reported by the
-  Anthropic API.
+- Pricing: per model, from services.ai_models.price_per_token_usd
+  (Claude Sonnet 5.5, the default: input $2.00 / 1M tokens, output
+  $10.00 / 1M tokens; thinking is billed as output). Image tokens vary
+  by size; we charge actual usage reported by the Anthropic API.
 
 Phase 1 shipped these signatures with mock returns. Since 2026-11-16
 only PHOTO_AI_DEV_MODE=1 uses the mock (dev stub); with no AI key the
@@ -53,6 +52,8 @@ import asyncio
 import re
 from datetime import datetime, timezone, timedelta
 from typing import Optional
+
+from services.ai_models import claude_model, price_per_token_usd
 
 from database import get_db, tenant_filter
 from services.llm_keys import has_llm_key, llm_api_key
@@ -134,15 +135,28 @@ except Exception as _gw_exc:
 # that referenced the anthropic SDK probe name still resolve.
 _ANTHROPIC_SDK_OK = _GATEWAY_SDK_OK
 
-# Pricing per the Anthropic API (Claude Sonnet 4.5). Update when the
-# pricing card changes. Constants here so tests can verify cost math
-# without monkey-patching.
-COST_PER_INPUT_TOKEN_USD = 3.00 / 1_000_000.0
-COST_PER_OUTPUT_TOKEN_USD = 15.00 / 1_000_000.0
+# Pricing per the Anthropic API for the default model, Claude Sonnet 5.5.
+# Kept so tests can check cost math without monkey-patching. Real cost
+# tracking uses _cost_usd, which looks up the rates of the model that
+# actually answered (services.ai_models.price_per_token_usd), so setting
+# ICE_CLAUDE_MODEL to a dearer model does not under-report spend.
+COST_PER_INPUT_TOKEN_USD = 2.00 / 1_000_000.0
+COST_PER_OUTPUT_TOKEN_USD = 10.00 / 1_000_000.0
 
-# Default model. Tracked on each tray row's ai_model_version so a
-# later model bump leaves prior analyses intact for audit comparison.
-DEFAULT_MODEL = "claude-sonnet-4-5-20250929"
+
+def _cost_usd(input_tokens: int, output_tokens: int, model: Optional[str] = None) -> float:
+    """US dollars for one call, at the rates of `model` (the current model
+    when not given)."""
+    p_in, p_out = price_per_token_usd(model)
+    return (input_tokens or 0) * p_in + (output_tokens or 0) * p_out
+
+
+# The model at start-up. Kept for old imports only; every call and every
+# tray row asks claude_model() at the time, so all AI features always use
+# the same model (services/ai_models.py). Each tray row records the model
+# in ai_model_version so a later model change leaves earlier analyses
+# intact for comparison.
+DEFAULT_MODEL = claude_model()
 
 # Image processing constants.
 MAX_DIMENSION_PX = 1568            # Claude Vision recommended max
@@ -253,6 +267,11 @@ FAILURE_REASON_VERBOSE.update({
     "vision_api_error:usage_parse":
         "Couldn't read the token-usage block from the response (cost "
         "tracking degraded). Non-fatal; analysis still completed.",
+    "vision_api_error:refusal":
+        "The AI declined to analyze this photo. Tag it by hand.",
+    "vision_api_error:reply_cut_off":
+        "The AI's answer was cut off before it finished. The retry "
+        "queue will try once more.",
     "vision_api_error:unexpected_api":
         "Unhandled error from the anthropic SDK. Check server logs "
         "for the full traceback.",
@@ -553,12 +572,13 @@ async def check_budget(*, tenant_id: str) -> dict:
 
 async def increment_spend(
     *, tenant_id: str, input_tokens: int, output_tokens: int,
+    model: Optional[str] = None,
 ) -> dict:
     """Add the actual API cost for one analyze call to the tenant's
     running monthly tally. Returns the cost contribution + new totals.
+    `model` is the model that answered; its own rates are used.
     """
-    cost = (input_tokens * COST_PER_INPUT_TOKEN_USD
-            + output_tokens * COST_PER_OUTPUT_TOKEN_USD)
+    cost = _cost_usd(input_tokens, output_tokens, model)
     db = get_db()
     res = await db.tenants.find_one_and_update(
         {"id": tenant_id},
@@ -909,9 +929,37 @@ def _parse_vision_json(text: str) -> dict:
     return data
 
 
+def _is_refusal(exc: BaseException) -> bool:
+    """True when the AI declined the request (stop reason "refusal")."""
+    try:
+        from services.anthropic_compat import AIRefusalError
+        if isinstance(exc, AIRefusalError):
+            return True
+    except Exception:
+        pass
+    return "refusal" in str(exc).lower()
+
+
+def _usage_from_chat(chat, resp_obj, model: str):
+    """(model that answered, input tokens, output tokens) for the last
+    call. Reads chat.last_usage / chat.last_model set by the Claude
+    client; (model, 0, 0) when they are missing."""
+    src = getattr(chat, "last_usage", None)
+    if src is None and not isinstance(resp_obj, str):
+        src = getattr(resp_obj, "usage", None)
+    in_tok = out_tok = 0
+    if src is not None:
+        in_tok = int(getattr(src, "input_tokens", 0) or 0)
+        out_tok = int(getattr(src, "output_tokens", 0) or 0)
+    answered = getattr(chat, "last_model", None)
+    if not isinstance(answered, str) or not answered:
+        answered = model
+    return answered, in_tok, out_tok
+
+
 async def _call_anthropic_vision(
     *, jpeg_bytes: bytes, media_type: str,
-    model: str = DEFAULT_MODEL, timeout_seconds: float = 30.0,
+    model: Optional[str] = None, timeout_seconds: float = 30.0,
 ) -> dict:
     """Single Vision call. Returns parsed dict + usage tokens. Raises
     VisionTimeoutError / VisionApiError / VisionMalformedJsonError so
@@ -924,6 +972,7 @@ async def _call_anthropic_vision(
     so audit-log triage flows are unchanged. Function name kept for
     back-compat with the retry loop and audit messages.
     """
+    model = model or claude_model()
     api_key = _anthropic_api_key()
     if not api_key:
         raise VisionApiError(
@@ -960,7 +1009,7 @@ async def _call_anthropic_vision(
             api_key=api_key,
             session_id=session_id,
             system_message=_VISION_SYSTEM_PROMPT,
-        ).with_model("anthropic", model)
+        ).with_model("anthropic", model).with_effort("low")  # simple classification
     except TypeError as exc:
         raise VisionApiError(
             f"LlmChat constructor rejected kwargs "
@@ -1006,7 +1055,11 @@ async def _call_anthropic_vision(
         msg_str = str(exc)[:200]
         msg = f"{cls}: {msg_str}"
         low = msg_str.lower()
-        if "rate" in low and "limit" in low or "429" in msg_str:
+        if _is_refusal(exc):
+            subtype = "refusal"
+        elif "reply cut off" in low:
+            subtype = "reply_cut_off"
+        elif "rate" in low and "limit" in low or "429" in msg_str:
             subtype = "rate_limit"
         elif ("auth" in low or "unauthorized" in low
               or "401" in msg_str or "api key" in low):
@@ -1049,25 +1102,13 @@ async def _call_anthropic_vision(
     data = _parse_vision_json(text)
 
     # --- Stage 7: usage / model metadata ----------------------------
-    # LlmChat.send_message does not currently surface
-    # per-call token usage as a structured object. Estimate from the
-    # round-trip payload sizes so the cost dashboard at Settings ->
-    # AI Usage still rolls up sensible numbers. (1 token ~= 4 chars
-    # for prompt+response text; image tokens are baked into the
-    # gateway's input billing and not separately reported.)
+    # The Claude client keeps the last reply's usage on chat.last_usage
+    # (output_tokens includes the thinking tokens, which are billed as
+    # output) and the model that answered on chat.last_model. Only when
+    # those are missing (the Emergent fallback path) is usage estimated
+    # from the text: that estimate leaves out thinking, so it under-counts.
     try:
-        # Approximate: prompt text + image is roughly fixed-overhead;
-        # we use the SDK-reported model where available.
-        resp_model = model
-        if hasattr(resp_obj, "model"):
-            resp_model = str(getattr(resp_obj, "model") or model)
-        in_tok = 0
-        out_tok = 0
-        if hasattr(resp_obj, "usage"):
-            usage = getattr(resp_obj, "usage")
-            in_tok = int(getattr(usage, "input_tokens", 0) or 0)
-            out_tok = int(getattr(usage, "output_tokens", 0) or 0)
-        # If gateway didn't surface usage, estimate from text lengths.
+        resp_model, in_tok, out_tok = _usage_from_chat(chat, resp_obj, model)
         if in_tok == 0 and out_tok == 0:
             # Image: ~1568x1568 JPEG ≈ 1600 image tokens for Sonnet
             # plus the system prompt + user text (~250 tokens).
@@ -1204,7 +1245,7 @@ async def _persist_skipped(*, db, tray_id: str, reason: str,
         "ai_analysis_started_at": now_iso,
         "ai_analysis_completed_at": now_iso,
         "ai_failure_reason": reason,
-        "ai_model_version": DEFAULT_MODEL,
+        "ai_model_version": claude_model(),
     }
     await db.photo_tray.update_one({"id": tray_id}, {"$set": update})
     return update
@@ -1217,7 +1258,7 @@ async def _persist_budget_paused(*, db, tenant_id: str, tray_id: str,
         "ai_analysis_status": "budget_paused",
         "ai_analysis_started_at": now_iso,
         "ai_failure_reason": reason,
-        "ai_model_version": DEFAULT_MODEL,
+        "ai_model_version": claude_model(),
     }
     await db.photo_tray.update_one({"id": tray_id}, {"$set": update})
     # Once-per-month-per-tenant audit. The tenant row carries a
@@ -1288,7 +1329,7 @@ async def _persist_dedup_reuse(*, db, tray_id: str, src: dict,
         "ai_confidence_score": src.get("ai_confidence_score"),
         "ai_safety_concerns_detected":
             list(src.get("ai_safety_concerns_detected") or []),
-        "ai_model_version": src.get("ai_model_version") or DEFAULT_MODEL,
+        "ai_model_version": src.get("ai_model_version") or claude_model(),
         "ai_reused_from_phash": True,
         "ai_cost_tokens_input": 0,
         "ai_cost_tokens_output": 0,
@@ -1594,12 +1635,13 @@ def _stub_review(lens: str, n: int) -> dict:
 
 async def _call_vision_review(
     *, jpeg_list: list, lens: str, n: int,
-    model: str = DEFAULT_MODEL, timeout_seconds: float = 55.0,
+    model: Optional[str] = None, timeout_seconds: float = 55.0,
     spec_index: Optional[list] = None,
 ) -> dict:
     """Single multi-image gateway call for a Safety/QC review. Mirrors the
     transport + response-extraction of _call_anthropic_vision but sends N
     images and the review system prompt."""
+    model = model or claude_model()
     api_key = _anthropic_api_key()
     if not api_key:
         raise VisionApiError("no AI key configured (set ANTHROPIC_API_KEY)", subtype="no_api_key")
@@ -1610,7 +1652,7 @@ async def _call_vision_review(
     chat = LlmChat(
         api_key=api_key, session_id=session_id,
         system_message=_REVIEW_PROMPTS.get(lens, _REVIEW_PROMPTS["combined"]),
-    ).with_model("anthropic", model)
+    ).with_model("anthropic", model).with_effort("low")
     contents = [
         ImageContent(image_base64=base64.standard_b64encode(j).decode("ascii"))
         for j in jpeg_list
@@ -1643,17 +1685,15 @@ async def _call_vision_review(
     # like analyze_photo does. The gateway rarely returns structured usage,
     # so estimate the same way _call_anthropic_vision does: ~1600 image
     # tokens per 1568px JPEG + ~300 prompt tokens in; output ~ text/4.
-    in_tok, out_tok = 0, 0
-    if hasattr(resp_obj, "usage"):
-        u = getattr(resp_obj, "usage")
-        in_tok = int(getattr(u, "input_tokens", 0) or 0)
-        out_tok = int(getattr(u, "output_tokens", 0) or 0)
+    # Real usage from chat.last_usage when present (includes thinking);
+    # the text-length estimate is only for the Emergent fallback path.
+    resp_model, in_tok, out_tok = _usage_from_chat(chat, resp_obj, model)
     if not in_tok and not out_tok:
         in_tok = 300 + 1600 * max(1, n)
         out_tok = max(1, len(text) // 4)
     parsed = (_parse_combined_review_json(text) if lens == "combined"
               else _parse_review_json(text))
-    return {"parsed": parsed,
+    return {"parsed": parsed, "model": resp_model,
             "input_tokens": in_tok, "output_tokens": out_tok}
 
 
@@ -1785,6 +1825,9 @@ async def review_photos(
     except Exception as exc:
         log.warning("photo_ai: review failed (%s): %s",
                     type(exc).__name__, exc)
+        if _is_refusal(exc):
+            return {"ok": False, "reason": "ai_error",
+                    "detail": FAILURE_REASON_VERBOSE["vision_api_error:refusal"]}
         return {"ok": False, "reason": "ai_error", "detail": str(exc)[:200]}
     parsed = v["parsed"]
     # pt.77: strip any qc spec_ref the model invented that isn't a REAL project
@@ -1801,7 +1844,8 @@ async def review_photos(
     in_tok, out_tok = v.get("input_tokens", 0), v.get("output_tokens", 0)
     if in_tok or out_tok:
         try:
-            await increment_spend(tenant_id=tenant_id, input_tokens=in_tok, output_tokens=out_tok)
+            await increment_spend(tenant_id=tenant_id, input_tokens=in_tok, output_tokens=out_tok,
+                                  model=v.get("model"))
         except Exception:
             pass
 
@@ -2062,6 +2106,7 @@ async def _run_vision_with_retry(
             if in_tok or out_tok:
                 await increment_spend(
                     tenant_id=tenant_id, input_tokens=in_tok, output_tokens=out_tok,
+                    model=model,
                 )
             # Phase 5 -- record success timing for the P50/P95/P99
             # dashboard. Best-effort; never blocks the analyze path.
@@ -2117,6 +2162,7 @@ async def _run_vision_with_retry(
             if isinstance(exc, VisionApiError) and sub in (
                 "auth", "permission_denied", "no_api_key",
                 "sdk_unavailable", "client_init_failed",
+                "refusal",   # the same photo would be declined again
             ):
                 break
             # Storage / Vision / JSON failures retry once.
@@ -2147,7 +2193,7 @@ async def _run_vision_with_retry(
         "ai_analysis_status": "failed",
         "ai_analysis_completed_at": finish_iso,
         "ai_failure_reason": last_reason,
-        "ai_model_version": DEFAULT_MODEL,
+        "ai_model_version": claude_model(),
     }
     await db.photo_tray.update_one({"id": tray_id}, {"$set": update})
     # Phase 5 -- record failure timing too; the dashboard splits by
@@ -2159,7 +2205,7 @@ async def _run_vision_with_retry(
         tenant_id=tenant_id,
         project_id=tray.get("project_id"),
         tray_id=tray_id, elapsed_ms=failure_elapsed_ms,
-        model_version=DEFAULT_MODEL, status="failed",
+        model_version=claude_model(), status="failed",
     )
     try:
         from audit import write_audit
@@ -2430,6 +2476,7 @@ async def get_analysis_stats(
     safety_counts: dict[str, int] = {}
     total_in_tokens = 0
     total_out_tokens = 0
+    total_cost_usd = 0.0
     by_status: dict[str, int] = {}
     failure_reasons: dict[str, int] = {}
     for r in rows:
@@ -2445,8 +2492,11 @@ async def get_analysis_stats(
                 overridden += 1
             for concern in (r.get("ai_safety_concerns_detected") or []):
                 safety_counts[concern] = safety_counts.get(concern, 0) + 1
-            total_in_tokens += int(r.get("ai_cost_tokens_input") or 0)
-            total_out_tokens += int(r.get("ai_cost_tokens_output") or 0)
+            row_in = int(r.get("ai_cost_tokens_input") or 0)
+            row_out = int(r.get("ai_cost_tokens_output") or 0)
+            total_in_tokens += row_in
+            total_out_tokens += row_out
+            total_cost_usd += _cost_usd(row_in, row_out, r.get("ai_model_version"))
         elif s == "rejected_by_user":
             rejected += 1
         elif s == "failed":
@@ -2456,10 +2506,7 @@ async def get_analysis_stats(
     top_safety = sorted(
         safety_counts.items(), key=lambda kv: -kv[1],
     )[:5]
-    estimated_cost_usd = (
-        total_in_tokens * COST_PER_INPUT_TOKEN_USD
-        + total_out_tokens * COST_PER_OUTPUT_TOKEN_USD
-    )
+    estimated_cost_usd = total_cost_usd  # each row at its own model's rates
     avg_conf = (confidence_sum / confidence_n) if confidence_n else 0.0
     override_rate = (overridden / analyzed) if analyzed else 0.0
     rejection_rate = (rejected / max(1, analyzed + rejected))
@@ -2534,13 +2581,14 @@ async def get_cost_dashboard(
     reused = 0
     total_in = 0
     total_out = 0
+    total_usd_rows = 0.0
     for r in rows:
         in_tok = int(r.get("ai_cost_tokens_input") or 0)
         out_tok = int(r.get("ai_cost_tokens_output") or 0)
         if r.get("ai_reused_from_phash"):
             reused += 1
-        usd = (in_tok * COST_PER_INPUT_TOKEN_USD
-               + out_tok * COST_PER_OUTPUT_TOKEN_USD)
+        usd = _cost_usd(in_tok, out_tok, r.get("ai_model_version"))
+        total_usd_rows += usd
         total_in += in_tok
         total_out += out_tok
         day = (r.get("ai_analysis_completed_at") or "")[:10] or "unknown"
@@ -2583,8 +2631,7 @@ async def get_cost_dashboard(
 
     # Live budget posture for the dashboard header.
     budget = await check_budget(tenant_id=tenant_id)
-    total_usd = (total_in * COST_PER_INPUT_TOKEN_USD
-                 + total_out * COST_PER_OUTPUT_TOKEN_USD)
+    total_usd = total_usd_rows  # each row at its own model's rates
     return {
         "tenant_id": tenant_id,
         "window_days": days,

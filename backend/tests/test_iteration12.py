@@ -157,7 +157,8 @@ def test_ai_review_no_markdown(proposal):
 
 def test_ai_review_model_real(proposal):
     # EMERGENT_LLM_KEY is set per task spec → expect Claude. Allow heuristic if LLM is flapping.
-    assert proposal["ai_review"]["model"] in ("claude-sonnet-4-5-20250929", "heuristic")
+    from services.ai_models import claude_model
+    assert proposal["ai_review"]["model"] in (claude_model(), "heuristic")
 
 
 # ---------- Listing / detail -------------------------------------------------

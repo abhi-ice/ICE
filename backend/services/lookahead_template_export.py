@@ -36,13 +36,14 @@ from services.dr_template_export import (
     _is_writable, _parse_json_object, _track_usage,
 )
 from services.anthropic_compat import UserMessage
+from services.ai_models import claude_model
 from database import get_db, tenant_filter
 
 _ISO_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
-# A newer model than the daily report export: a look-ahead form needs the
-# grid located exactly and notes kept out of the delay boxes.
-MODEL_NAME = "claude-sonnet-5-5"
+# The same central model as every other AI feature (services/ai_models.py).
+# The model at start-up, kept for old imports. Calls ask claude_model() each time.
+MODEL_NAME = claude_model()
 _MAX_TEMPLATE_CHARS = 300_000  # about 75k tokens of form; a look-ahead form is far smaller
 
 
@@ -50,7 +51,7 @@ def _lookahead_chat(session_id: str, system_message: str):
     from services.anthropic_compat import LlmChat
     from services.dr_template_export import _key
     return LlmChat(api_key=_key(), session_id=session_id,
-                   system_message=system_message).with_model("anthropic", MODEL_NAME)
+                   system_message=system_message).with_model("anthropic", claude_model())
 
 
 def _mdy(d) -> str:

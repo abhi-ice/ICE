@@ -32,6 +32,7 @@ import re
 from datetime import datetime, date, timezone, timedelta
 from typing import Optional, Any
 from services.anthropic_compat import LlmChat, UserMessage
+from services.ai_models import claude_model
 from services.llm_keys import llm_api_key
 from database import get_db, tenant_filter
 from models import gen_id, utc_now
@@ -223,8 +224,10 @@ async def _scope(ctx: dict, q: dict, field: str = "project_id", *,
                                       include_company_level=include_company_level)
 
 MODEL_PROVIDER = "anthropic"
-# The model every turn uses while "search everything" is OFF (unchanged).
-MODEL_NAME = "claude-sonnet-4-5-20250929"
+# The model every turn uses while "search everything" is OFF: the central
+# model (services/ai_models.py; the old Sonnet 4.5 model was retired).
+# The model at start-up, kept for old imports. Calls ask claude_model() each time.
+MODEL_NAME = claude_model()
 
 # ---- Model routing (search everything, 2026-11-17) ----------------------
 # Only while the search-everything switch is ON. A quick lookup goes to the
@@ -2978,7 +2981,7 @@ async def execute_copilot_turn(*, tenant_id: str, project_id: Optional[str],
         if daily_report_id or photo_attachments:
             model, route_how = model_deep(), "structural"
     else:
-        model = MODEL_NAME
+        model = claude_model()
     models_used: list[str] = [model]
     deep = model_deep()
     # Does the user's own new message ask for a change? (Switch ON only.)

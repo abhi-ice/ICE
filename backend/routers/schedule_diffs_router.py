@@ -103,6 +103,7 @@ async def generate_ai_narrative(diff_id: str, ctx: dict = Depends(require_tenant
 
     try:
         from services.anthropic_compat import LlmChat, UserMessage
+        from services.ai_models import claude_model
     except Exception as e:
         raise HTTPException(503, f"LLM library unavailable: {e}")
 
@@ -119,7 +120,7 @@ async def generate_ai_narrative(diff_id: str, ctx: dict = Depends(require_tenant
         api_key=api_key,
         session_id=f"sched-diff-narrative-{diff_id}",
         system_message=SYS,
-    ).with_model("anthropic", "claude-sonnet-4-5-20250929")
+    ).with_model("anthropic", claude_model())
 
     try:
         raw = await chat.send_message(UserMessage(text=_json.dumps(compact, default=str)))

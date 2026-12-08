@@ -38,9 +38,11 @@ import re
 from typing import Optional
 
 from services.llm_keys import llm_api_key
+from services.ai_models import claude_model
 
 MODEL_PROVIDER = "anthropic"
-MODEL_NAME = "claude-sonnet-4-5-20250929"
+# The model at start-up, kept for old imports. Calls ask claude_model() each time.
+MODEL_NAME = claude_model()
 
 # The 4 valid tags (single axis). field_work is the safe default for
 # any task that cannot be classified.
@@ -417,7 +419,7 @@ async def _classify_via_llm(
         api_key=api_key,
         session_id=f"sched-tag-{int(__import__('time').time())}",
         system_message=SYSTEM,
-    ).with_model(MODEL_PROVIDER, MODEL_NAME)
+    ).with_model(MODEL_PROVIDER, claude_model()).with_effort("low")  # simple classification
     try:
         raw = await chat.send_message(
             UserMessage(text="Classify these schedule tasks:\n"
@@ -429,7 +431,7 @@ async def _classify_via_llm(
     tag_map = parse_model_tags(raw)
     if not tag_map:
         return None, "fallback", "AI tagging returned no usable classifications."
-    return tag_map, MODEL_NAME, None
+    return tag_map, claude_model(), None
 
 
 async def tag_work_categories(

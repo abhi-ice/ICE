@@ -187,7 +187,7 @@ def test_compat_direct_call_and_memory(no_emergent, only_anthropic_key, monkeypa
     compat = no_emergent["services.anthropic_compat"]
     calls = _install_fake_anthropic(monkeypatch, compat, "first reply")
     chat = compat.LlmChat(api_key="ignored", session_id="s", system_message="sys") \
-        .with_model("anthropic", "claude-sonnet-4-5-20250929")
+        .with_model("anthropic", "claude-sonnet-5-5")
     img = compat.ImageContent(image_base64="iVBORw0KGgo=")
     out = asyncio.run(chat.send_message(compat.UserMessage(text="hi", file_contents=[img])))
     assert out == "first reply"
