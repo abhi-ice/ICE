@@ -29,6 +29,10 @@ import pytest
 from fastapi import HTTPException
 
 from routers import daily_reports_router as drr
+from services import edit_permissions as _ep
+# The env fixture stubs the locked-report policy for the grid tests; the
+# weather lock test below needs the real one.
+_REAL_EDIT_POLICY = _ep.enforce_locked_dr_edit_policy
 from routers import tasks_router as tr
 from routers import schedule_proposals_router as spr
 from services.dr_activity_grid import enrich_grid_row
@@ -772,7 +776,16 @@ def test_empty_patch_changes_nothing(env):
 def test_weather_clear_blocked_on_locked_report(env, status):
     db = env
     db.daily_reports.docs[0]["status"] = status
-    with pytest.raises(HTTPException) as ei:
-        _patch(db, {"weather_conditions": None})
-    assert ei.value.status_code == 409
+    from services import edit_permissions
+    import pytest as _pt
+    mp = _pt.MonkeyPatch()
+    mp.setattr(edit_permissions, "get_db", lambda: db)
+    mp.setattr(edit_permissions, "enforce_locked_dr_edit_policy", _REAL_EDIT_POLICY)
+    try:
+        with pytest.raises(HTTPException) as ei:
+            _patch(db, {"weather_conditions": None})
+    finally:
+        mp.undo()
+    # No reason given: refused (12/08/2026 -- with one the author may change it).
+    assert ei.value.status_code == 422
     assert db.daily_reports.docs[0]["weather_conditions"] == "Sunny"

@@ -200,6 +200,9 @@ def _use_db(monkeypatch, db):
     from services import project_access, project_scope
     monkeypatch.setattr(project_scope, "get_db", lambda: db)
     monkeypatch.setattr(project_access, "get_db", lambda: db)
+    # Submitted / approved report rule (services/edit_permissions).
+    from services import edit_permissions
+    monkeypatch.setattr(edit_permissions, "get_db", lambda: db)
     return db
 
 
@@ -290,11 +293,12 @@ def test_submit_never_overwrites_an_approve_that_raced_in(monkeypatch, audit_cal
 # ------------------------------------------------------------------
 @pytest.mark.parametrize("status", ["submitted", "approved"])
 def test_header_patch_blocked_when_locked(monkeypatch, audit_calls, status):
+    # Since 12/08/2026 the author may change a submitted / approved report's
+    # fields with a reason; without one nothing changes (422).
     db = _use_db(monkeypatch, FakeDB(daily_reports=[_dr(status)]))
     with pytest.raises(HTTPException) as ei:
         _run(drr.patch_daily_report("dr1", DailyReportUpdate(notes="changed"), CTX))
-    assert ei.value.status_code == 409
-    assert status in ei.value.detail
+    assert ei.value.status_code == 422
     assert db.daily_reports.docs[0].get("notes") is None
 
 
@@ -315,10 +319,11 @@ def test_refresh_grid_blocked_when_locked(monkeypatch, status):
 
 @pytest.mark.parametrize("status", ["submitted", "approved"])
 def test_weather_autofill_blocked_when_locked(monkeypatch, status):
+    # Needs the reason on a submitted / approved report (12/08/2026).
     _use_db(monkeypatch, FakeDB(daily_reports=[_dr(status)]))
     with pytest.raises(HTTPException) as ei:
         _run(drr.weather_autofill("dr1", CTX))
-    assert ei.value.status_code == 409
+    assert ei.value.status_code == 422
 
 
 @pytest.mark.parametrize("status", ["submitted", "approved"])
@@ -332,7 +337,8 @@ def test_presence_create_patch_delete_blocked_when_locked(monkeypatch, audit_cal
         _run(drr.patch_presence("pr1", DailyPresenceUpdate(headcount=9), CTX))
     with pytest.raises(HTTPException) as e3:
         _run(drr.delete_presence("pr1", CTX))
-    assert (e1.value.status_code, e2.value.status_code, e3.value.status_code) == (409, 409, 409)
+    # No reason given: refused (12/08/2026 -- with one the author may change crews).
+    assert (e1.value.status_code, e2.value.status_code, e3.value.status_code) == (422, 422, 422)
     assert len(db.daily_presence.docs) == 1
     assert db.daily_presence.docs[0]["headcount"] == 4
     assert audit_calls == []

@@ -1446,6 +1446,10 @@ class DailyReportUpdate(StrictModel):
     noise_complaints_count: Optional[int] = None
     dust_violations_count: Optional[int] = None
     after_hours_work: Optional[bool] = None
+    # Required (10-500 characters) when the report is already submitted or
+    # approved (12/08/2026); not saved on the report itself, it goes to the
+    # edit history and the audit log.
+    edit_reason: Optional[str] = Field(default=None, max_length=500)
 
 
 PresenceShift = Literal["first", "second", "third", "weekend", "holiday", "off_hours"]
@@ -1467,6 +1471,9 @@ class DailyPresenceCreate(StrictModel):
     shift: Optional[PresenceShift] = "first"
     schedule_activity_id: Optional[str] = None  # link to specific task
     sub_name: Optional[str] = None      # alias the spec uses; we'll fill company_name from this if provided
+    # Required (10-500 characters) when the report is already submitted or
+    # approved (12/08/2026). Not saved on the crew row.
+    add_reason: Optional[str] = Field(default=None, max_length=500)
 
 
 class DailyPresenceUpdate(StrictModel):
@@ -1481,6 +1488,9 @@ class DailyPresenceUpdate(StrictModel):
     shift: Optional[PresenceShift] = None
     schedule_activity_id: Optional[str] = None
     sub_name: Optional[str] = None
+    # Required (10-500 characters) when the report is already submitted or
+    # approved (12/08/2026). Not saved on the crew row.
+    edit_reason: Optional[str] = Field(default=None, max_length=500)
 
 
 class DailyPresence(ReadModel):
@@ -2428,6 +2438,9 @@ class PhotoCreate(StrictModel):
     pin_drawing_id: Optional[str] = None
     pin_x: Optional[float] = None
     pin_y: Optional[float] = None
+    # Required (10-500 characters) when the report is already submitted or
+    # approved and the caller is not an admin or project manager.
+    add_reason: Optional[str] = Field(default=None, max_length=500)
 
     @field_validator("storage_path")
     @classmethod
@@ -2458,6 +2471,9 @@ class PhotoPinPayload(StrictModel):
     pin_drawing_id: Optional[str] = None
     pin_x: Optional[float] = None
     pin_y: Optional[float] = None
+    # Required (10-500 characters) when the photo's report is already
+    # submitted or approved (12/08/2026).
+    edit_reason: Optional[str] = Field(default=None, max_length=500)
 
 
 class Photo(ReadModel):
@@ -2885,8 +2901,18 @@ MitigationRiskLevel = Literal["low", "medium", "high"]
 
 class MitigationChooseRequest(StrictModel):
     """Phase 2 — payload for POST /mitigations/{id}/choose. Rationale
-    optional; we still capture decision_made_by from auth context."""
+    optional; we still capture decision_made_by from auth context.
+    edit_reason (12/08/2026): needed when the delay is filed on a submitted
+    or approved daily report (10-500 characters); decision_rationale is
+    used when it is long enough and no edit_reason is sent."""
     decision_rationale: Optional[str] = None
+    edit_reason: Optional[str] = Field(default=None, max_length=500)
+
+
+class MitigationUnchooseRequest(StrictModel):
+    """Optional body for POST /mitigations/{id}/unchoose: the reason, needed
+    when the delay is filed on a submitted or approved daily report."""
+    edit_reason: Optional[str] = Field(default=None, max_length=500)
 
 
 class MitigationOutcomeRequest(StrictModel):

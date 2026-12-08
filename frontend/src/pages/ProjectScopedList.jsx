@@ -323,6 +323,12 @@ const BUG55_EDIT_REASON_CONFIG = {
     allowedFields: new Set(["status", "closed_note", "closed_date"]),
     parentDrIdKey: "daily_report_id",
   },
+  // 12/08/2026: deliveries go through the generic edit, which now follows
+  // the same submitted / approved report rule (reason, or close-out only).
+  "deliveries": {
+    allowedFields: new Set(["status", "received_by"]),
+    parentDrIdKey: "daily_report_id",
+  },
 };
 
 export default function ProjectScopedList({ kind }) {

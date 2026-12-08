@@ -268,14 +268,18 @@ async def create_rfi(payload: RfiCreate, ctx: dict = Depends(require_tenant)):
         "created_by": ctx["user"]["id"],
         "created_at": utc_now().isoformat(),
     })
-    # Addition 5 -- locked-DR add policy (skipped on supplement path).
-    is_locked_add = False
-    if not doc.get("is_supplement") and doc.get("daily_report_id"):
-        from services.edit_permissions import enforce_locked_dr_add_policy
-        _dr, is_locked_add = await enforce_locked_dr_add_policy(
-            ctx=ctx, daily_report_id=doc["daily_report_id"],
-            add_reason=add_reason, event_type="rfi",
-        )
+    # Addition 5 -- locked-DR add policy.
+    # 12/08/2026: the submitted / approved report rule runs on every report
+    # the record is filed on, supplements included (is_supplement used to
+    # skip it, so anyone could add to someone else's approved report).
+    from services.edit_permissions import enforce_locked_report_rules
+    _locked_add = await enforce_locked_report_rules(
+        ctx, doc, action="add",
+        reason=add_reason or doc.get("supplement_reason"), event_type="rfi",
+    )
+    is_locked_add = _locked_add.locked
+    if is_locked_add and not add_reason:
+        add_reason = _locked_add.reason
     # Bucket D Phase 4 -- supplement metadata + audit.
     from services.dr_activity_linkage import (
         stamp_supplement_metadata, validate_supplement_parent_locked,
@@ -410,11 +414,15 @@ async def update_rfi(rfi_id: str, payload: RfiUpdate, ctx: dict = Depends(requir
     # detect RFI status-only transitions (draft -> sent -> answered
     # -> closed with response_text) initiated from /rfis and skip
     # the edit_reason 422.
-    _parent_dr, is_locked_edit, effective_edit_reason = await enforce_locked_dr_edit_policy(
-        ctx=ctx, daily_report_id=before.get("daily_report_id"),
-        edit_reason=edit_reason, event_type="rfi", event_id=rfi_id,
-        updates=updates, before=before,
+    # Every report the record is (or is being) filed on -- daily_report_id,
+    # a supplement's parent report, linked_daily_report_id -- runs the same
+    # locked-report rule (services.edit_permissions.enforce_locked_report_rules).
+    from services.edit_permissions import enforce_locked_report_rules
+    _locked = await enforce_locked_report_rules(
+        ctx, before, updates, action="edit", reason=edit_reason,
+        event_type="rfi", event_id=rfi_id, updates=updates, before=before,
     )
+    is_locked_edit, effective_edit_reason = _locked.locked, _locked.reason
     # Bucket D Corrective -- re-validate linked_task_ids on PATCH
     # against master schedule. Linkage is required min-1 on POST so
     # the patch keeps the invariant.

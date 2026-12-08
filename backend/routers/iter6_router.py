@@ -163,6 +163,36 @@ async def export_daily_report_pdf(
 
     is_internal = mode == "internal"
 
+    # "Changed after approval" note (12/08/2026), internal copy only: the
+    # author may change an approved report (with a reason) and it stays
+    # approved, so the copy says when that happened, from the audit log.
+    changed_html = ""
+    # Shown only to an admin, a project manager or the report's author,
+    # the same people who see it on the report screen; the name is labeled
+    # the same way as on the screen.
+    from services.post_approval_changes import may_see as _may_see_changes
+    if is_internal and _may_see_changes(ctx, dr):
+        from services.post_approval_changes import post_approval_changes, format_date_mdy
+        from services.site_time import project_tz as _project_tz
+        from routers.daily_reports_router import _user_label_map
+        _cap = await post_approval_changes(db, ctx["tenant_id"], dr)
+        if _cap:
+            _who = ""
+            if _cap.get("last_changed_by"):
+                _who = (await _user_label_map(db, ctx["tenant_id"], [_cap["last_changed_by"]])).get(
+                    _cap["last_changed_by"]) or ""
+            _n = _cap["count"]
+            changed_html = (
+                "<div class='banner'><b>Changed after approval:</b> "
+                + f"{_n} change{'s' if _n != 1 else ''}, last on "
+                + _html_escape(format_date_mdy(
+                    _cap.get("last_changed_at"),
+                    await _project_tz(db, ctx["tenant_id"], dr.get("project_id"))))
+                + (f" by {_html_escape(_who)}" if _who else "")
+                + (f". Reason: {_html_escape(_cap.get('last_reason'))}" if _cap.get("last_reason") else "")
+                + "</div>"
+            )
+
     # Item 3 (2026-05-06) — pre-fetch tasks referenced by any delay's
     # linked_task_ids so the Delays section can render "wbs — desc"
     # rather than UUIDs. 2026-02-XX (Abhi prod-feedback): the
@@ -392,6 +422,7 @@ h2 {{ font-size: 11pt; margin: 18px 0 6px; color: #1e293b; border-bottom: 1px so
   </tr>
 </table>
 <div class='meta'>Date: <b>{_html_escape(dr['report_date'])}</b> · Status: <span class='pill'>{_html_escape(dr['status'])}</span></div>
+{changed_html}
 <div class='banner'>
   <b>Weather:</b> {_html_escape(dr.get('weather_conditions') or 'n/a')} ·
   high {_html_escape(dr.get('weather_temp_high_f') or '—')}°F / low {_html_escape(dr.get('weather_temp_low_f') or '—')}°F ·

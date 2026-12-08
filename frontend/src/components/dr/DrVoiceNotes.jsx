@@ -22,6 +22,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Mic, Square, Play, Pause, Loader2, CloudOff, Trash2 } from "lucide-react";
 import api from "../../lib/api";
 import { toast } from "../ui/sonner";
+import { isFlowReasonValid, lockedReasonMissingText } from "./drFlowShared";
 // Voice-note offline queue lives in lib/drNoteQueue (round 7, 2026-07-06) so
 // it drains GLOBALLY — api.js runs it on page load, on reconnect, and on the
 // 60s heartbeat — instead of only while THIS component is mounted. That was
@@ -86,7 +87,14 @@ function NotePlayer({ note }) {
   );
 }
 
-export default function DrVoiceNotes({ reportId, notes = [], reload, allowRecord = false, onPendingChange }) {
+// `locked` (the report is submitted or approved) and `lockedReason` (the
+// reason typed on the report screen): a note added to a locked report is
+// sent with that reason, and recording waits until one is typed
+// (12/08/2026).
+export default function DrVoiceNotes({ reportId, notes = [], reload, allowRecord = false, onPendingChange,
+  locked = false, lockedReason = "", reportStatus }) {
+  const reasonMissing = locked && !isFlowReasonValid(lockedReason);
+  const addReason = locked ? (lockedReason || "").trim() : null;
   const [recState, setRecState] = useState("idle"); // idle | rec | uploading
   const [secs, setSecs] = useState(0);
   const [pending, setPending] = useState([]);
@@ -129,13 +137,13 @@ export default function DrVoiceNotes({ reportId, notes = [], reload, allowRecord
 
   const upload = useCallback(async (blob, mimeType, durationSec) => {
     try {
-      await postNote(api, reportId, blob, mimeType, durationSec);
+      await postNote(api, reportId, blob, mimeType, durationSec, addReason);
       toast.success("Voice note saved.");
       reload?.();
     } catch (e) {
       if (!e.response) {
         try {
-          await queuePendingNote({ dailyReportId: reportId, blob, mimeType, durationSec });
+          await queuePendingNote({ dailyReportId: reportId, blob, mimeType, durationSec, addReason });
           toast("Offline — voice note will upload when you reconnect.");
           refreshPending();
         } catch { toast.error("Could not store the note offline."); }
@@ -143,7 +151,7 @@ export default function DrVoiceNotes({ reportId, notes = [], reload, allowRecord
         toast.error(e.response?.data?.detail || "Voice note upload failed.");
       }
     }
-  }, [reportId, reload, refreshPending]);
+  }, [reportId, reload, refreshPending, addReason]);
 
   const stopRecording = () => {
     try {
@@ -202,7 +210,8 @@ export default function DrVoiceNotes({ reportId, notes = [], reload, allowRecord
         <button type="button"
           data-testid="dr-flow-voice-record"
           className={`dr-flow-ghost dr-flow-voice-rec${recState === "rec" ? " rec" : ""}`}
-          disabled={recState === "uploading"}
+          disabled={recState === "uploading" || (reasonMissing && recState !== "rec")}
+          title={reasonMissing ? lockedReasonMissingText(reportStatus) : undefined}
           onClick={() => (recState === "rec" ? stopRecording() : startRecording())}>
           {recState === "rec"
             ? <><Square className="h-4 w-4" /> Stop · {fmtDur(secs)}</>
@@ -210,6 +219,11 @@ export default function DrVoiceNotes({ reportId, notes = [], reload, allowRecord
               ? <><Loader2 className="h-4 w-4 animate-spin" /> Saving…</>
               : <><Mic className="h-4 w-4" /> Add voice note</>}
         </button>
+      )}
+      {allowRecord && reasonMissing && (
+        <div className="text-xs opacity-70" data-testid="dr-flow-voice-reason-needed">
+          {lockedReasonMissingText(reportStatus)}
+        </div>
       )}
       {(notes.length > 0 || pending.length > 0) && (
         <div className="dr-flow-items" data-testid="dr-flow-voice-list">

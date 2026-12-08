@@ -20,12 +20,43 @@ from fastapi import APIRouter, Depends, HTTPException
 from typing import Optional
 
 from database import get_db, tenant_filter
-from models import Mitigation, MitigationChooseRequest, MitigationOutcomeRequest, gen_id, utc_now
+from models import (
+    Mitigation, MitigationChooseRequest, MitigationOutcomeRequest, MitigationUnchooseRequest,
+    gen_id, utc_now,
+)
 from auth import require_tenant
 from audit import write_audit
 
 
 router = APIRouter(tags=["mitigations"])
+
+
+async def _check_delay_change(ctx: dict, delay: dict, reason: Optional[str]):
+    """Choosing or reverting a scenario rewrites the delay's schedule-impact
+    numbers, so it follows the same rules as editing the delay (12/08/2026):
+    a read-only role may not change a delay filed on a report, a draft report is changed only by its
+    author, an admin or a project manager, and on a submitted or approved
+    report only its author, an admin or a project manager may do it, with
+    a reason. Returns the LockedChange to pass to record_locked_change."""
+    from services.edit_permissions import (
+        ensure_can_change_linked_report, enforce_locked_report_rules,
+    )
+    await ensure_can_change_linked_report(ctx, delay)
+    return await enforce_locked_report_rules(
+        ctx, delay, action="edit", reason=reason,
+        event_type="delay", event_id=delay["id"],
+    )
+
+
+async def _record_delay_change(ctx: dict, change, delay_before: dict) -> None:
+    from services.edit_permissions import record_locked_change
+    if not change:
+        return
+    after = await get_db().delays.find_one(
+        tenant_filter(ctx["tenant_id"], {"id": delay_before["id"]}), {"_id": 0},
+    )
+    await record_locked_change(ctx, change, collection="delays", record_id=delay_before["id"],
+                               action="edit", before=delay_before, after=after)
 
 
 @router.post("/delays/{delay_id}/generate-scenarios")
@@ -211,6 +242,10 @@ async def choose_mitigation(
         )
     if delay.get("status") == "resolved":
         raise HTTPException(403, "Cannot choose a scenario on a resolved delay.")
+    rationale = payload.decision_rationale
+    reason = payload.edit_reason or (
+        rationale if isinstance(rationale, str) and len(rationale.strip()) >= 10 else None)
+    locked_change = await _check_delay_change(ctx, delay, reason)
 
     now_iso = utc_now().isoformat()
 
@@ -253,6 +288,7 @@ async def choose_mitigation(
             # change which tasks are linked, only the impact magnitude.
         }},
     )
+    await _record_delay_change(ctx, locked_change, delay)
 
     # 6. Audit + CPM recompute (same C1 path the delay PATCH uses).
     await write_audit(
@@ -295,7 +331,10 @@ async def choose_mitigation(
 
 
 @router.post("/mitigations/{mitigation_id}/unchoose")
-async def unchoose_mitigation(mitigation_id: str, ctx: dict = Depends(require_tenant)):
+async def unchoose_mitigation(
+    mitigation_id: str, payload: Optional[MitigationUnchooseRequest] = None,
+    ctx: dict = Depends(require_tenant),
+):
     """Undo a /choose: revert this mitigation to proposed, peers back to
     proposed too (ready for re-evaluation), restore the delay's
     per_task_impacts from the snapshot, recompute status + CPM. Refused
@@ -319,6 +358,7 @@ async def unchoose_mitigation(mitigation_id: str, ctx: dict = Depends(require_te
             403,
             "Cannot unchoose a scenario after the delay is resolved; record outcome instead.",
         )
+    locked_change = await _check_delay_change(ctx, delay, payload.edit_reason if payload else None)
 
     now_iso = utc_now().isoformat()
     snapshot = delay.get("per_task_impacts_pre_choose")
@@ -349,6 +389,7 @@ async def unchoose_mitigation(mitigation_id: str, ctx: dict = Depends(require_te
         {"tenant_id": ctx["tenant_id"], "id": delay["id"]},
         {"$set": delay_set},
     )
+    await _record_delay_change(ctx, locked_change, delay)
 
     await write_audit(
         tenant_id=ctx["tenant_id"], table_name="mitigations", op="MITIGATION_UNCHOOSE",

@@ -17,6 +17,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from "../ui/dialog";
 import { toast } from "../ui/sonner";
 import { isDrActivityComplete } from "../../lib/taskCompletion";
 import { localTodayISO } from "../../lib/dateUtil";
+import { EDIT_REQUEST_NEEDED_TEXT } from "../../lib/drPermissions";
 
 // Map AI-suggested event type values to the wizard's EVENT_TYPES.value.
 // AI returns "qc_issue" / "safety_event" / etc.; wizard fields are
@@ -291,11 +292,7 @@ export default function TagWizard({ open, onOpenChange, tray, projectId, onTagge
         status === 403 && detail && typeof detail === "object"
         && detail.error === "edit_request_required"
       ) {
-        toast.error(
-          "Self-edit window (24h) has closed. File an edit request from "
-          + "any locked-DR edit pencil -- approval opens a 1-hour window "
-          + "for adds (including photo tags) too.",
-        );
+        toast.error(EDIT_REQUEST_NEEDED_TEXT);
       } else {
         toast.error(detail || "Tagging failed");
       }

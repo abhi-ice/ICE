@@ -18,6 +18,40 @@ from services.project_access import (
 router = APIRouter(tags=["voice"])
 
 
+def report_link_of(linked_entity_type, linked_entity_id) -> Optional[dict]:
+    """{"daily_report_id": id} when a voice note is linked to a daily
+    report, else None (the shape the daily report rules read)."""
+    if (str(linked_entity_type or "")).strip().lower() == "daily_report" and linked_entity_id:
+        return {"daily_report_id": linked_entity_id}
+    return None
+
+
+async def _enforce_report_note_rules(ctx: dict, linked_entity_type, linked_entity_id,
+                                     add_reason: Optional[str]):
+    """Daily report rules for adding a voice note to a report. Returns what
+    enforce_locked_report_rules decided (None when the note is not linked
+    to a report)."""
+    link = report_link_of(linked_entity_type, linked_entity_id)
+    if not link:
+        return None
+    from services.edit_permissions import (
+        enforce_locked_report_rules, ensure_can_change_linked_report,
+    )
+    await ensure_can_change_linked_report(ctx, link)
+    return await enforce_locked_report_rules(
+        ctx, link, action="add", reason=add_reason, event_type="voice_note")
+
+
+async def _record_report_note_change(ctx: dict, locked_change, row: dict) -> None:
+    """After the insert: the edit history and audit entry, with the reason,
+    for a note added to a submitted or approved report."""
+    if not locked_change:
+        return
+    from services.edit_permissions import record_locked_change
+    await record_locked_change(ctx, locked_change, collection="voice_annotations",
+                               record_id=row["id"], action="add", after=row)
+
+
 @router.post("/voice/annotate")
 async def voice_annotate(
     file: UploadFile = File(...),
@@ -27,6 +61,9 @@ async def voice_annotate(
     # v7 guided DR flow (2026-07-05) — optional client-measured duration so
     # the mobile voice-note list can show clip length without decoding.
     duration_sec: Optional[float] = Form(None),
+    # Reason for adding a note to a submitted or approved report
+    # (12/08/2026): 10 to 500 characters, required there.
+    add_reason: Optional[str] = Form(None),
     ctx: dict = Depends(require_tenant),
 ):
     if kind not in ("delay", "safety_event", "qc_issue", "work_item", "rfi", "voice_note"):
@@ -49,6 +86,14 @@ async def voice_annotate(
     if linked_entity_type and linked_entity_id:
         linked_project_id = await resolve_project_id(ctx, linked_entity_type, linked_entity_id)
         await check_project_access(ctx, linked_project_id, write=True)
+
+    # A note filed on a daily report follows the report's rules
+    # (12/08/2026): a draft is changed only by its author, an admin or a
+    # project manager; a submitted or approved report only by its author,
+    # an admin or a project manager, with a reason (anyone else gets 403).
+    # The report keeps its status.
+    locked_change = await _enforce_report_note_rules(
+        ctx, linked_entity_type, linked_entity_id, add_reason)
 
     if kind == "voice_note":
         # v7 guided DR flow (2026-07-05) — voice-note-as-RECORD (spec D).
@@ -99,6 +144,7 @@ async def voice_annotate(
             "created_at": utc_now().isoformat(),
         }
         await db.voice_annotations.insert_one(row.copy())
+        await _record_report_note_change(ctx, locked_change, row)
         return row
 
     result = await process_voice_annotation(
@@ -110,6 +156,8 @@ async def voice_annotate(
         linked_entity_type=linked_entity_type,
         linked_entity_id=linked_entity_id,
     )
+    if isinstance(result, dict) and result.get("id"):
+        await _record_report_note_change(ctx, locked_change, result)
     return result
 
 

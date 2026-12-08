@@ -171,6 +171,11 @@ def photo_env(monkeypatch):
     monkeypatch.setattr(ptr, "write_audit", _no_audit)
     monkeypatch.setattr(ptr, "check_record_access", _allowed)
     monkeypatch.setattr(ptr, "_enforce_tray_access", _allowed)
+    # The daily report rules (12/08/2026) run before the AI check and
+    # read the report; they are not what these tests are about.
+    import services.edit_permissions as ep
+    monkeypatch.setattr(ep, "ensure_can_change_linked_report", _allowed)
+    monkeypatch.setattr(ep, "enforce_locked_report_rules", _allowed)
     db.photo_tray.docs.append({
         "id": "tray1", "tenant_id": TENANT, "project_id": "p1",
         "storage_key": "k1", "phash": "ph1", "ai_analysis_status": "pending",

@@ -26,18 +26,41 @@ export const COMMON_TRADES = [
 // feeds BOTH edit_reason (grid PATCH) and add_reason (photo tags); the
 // issue sheets keep their own per-event LockedAddReasonBlock.
 export const FLOW_REASON_MIN = 10;
-export const isFlowReasonValid = (v) => (v || "").trim().length >= FLOW_REASON_MIN;
+// The server refuses a longer reason (12/08/2026: the box stops at it).
+export const FLOW_REASON_MAX = 500;
+export const isFlowReasonValid = (v) => {
+  const n = (v || "").trim().length;
+  return n >= FLOW_REASON_MIN && n <= FLOW_REASON_MAX;
+};
+
+/** Heading for the reason box: the report's real status. */
+export function lockedReasonTitle(status) {
+  return status === "approved"
+    ? "Changing an approved report — reason required"
+    : "Changing a submitted report — reason required";
+}
+
+/** Shown when a change on a submitted or approved report is tried before
+ *  the reason is typed in the box at the top. */
+export function lockedReasonMissingText(status) {
+  const was = status === "approved" ? "approved" : "submitted";
+  return `This report was already ${was}. Type the reason for the change at the top first (at least ${FLOW_REASON_MIN} characters).`;
+}
 
 // Spec B — compact locked-DR reason card at the top of each activity screen.
-export function LockedReasonCard({ value, onChange }) {
+export function LockedReasonCard({ value, onChange, status }) {
   const ok = isFlowReasonValid(value);
+  const n = (value || "").trim().length;
   return (
     <div className={`dr-flow-reason${ok ? " ok" : ""}`} data-testid="dr-flow-locked-reason-card">
-      <div className="t"><Lock className="h-3.5 w-3.5" /> Editing a submitted report — reason required</div>
+      <div className="t"><Lock className="h-3.5 w-3.5" /> {lockedReasonTitle(status)}</div>
       <textarea data-testid="dr-flow-locked-reason" value={value || ""} rows={2}
-        onChange={(e) => onChange(e.target.value)}
+        maxLength={FLOW_REASON_MAX}
+        onChange={(e) => onChange(e.target.value.slice(0, FLOW_REASON_MAX))}
         placeholder="Why is this changing after submit?" />
-      <div className="s">{ok ? "✓ Applied to every change on this report" : `${(value || "").trim().length} / ${FLOW_REASON_MIN} min chars`}</div>
+      <div className="s">{ok
+        ? "✓ Used for every change you make on this report, and kept in its history"
+        : `${n} / ${FLOW_REASON_MIN} characters at least`}</div>
     </div>
   );
 }

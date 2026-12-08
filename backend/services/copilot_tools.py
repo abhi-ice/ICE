@@ -128,6 +128,16 @@ async def _daily_report_guard(ctx: dict, tool: str, args: dict) -> Optional[dict
         elif tool in _REPORT_TOOLS or tool in _REPORT_LINKED_CREATE_TOOLS:
             if dr_id:
                 await ensure_can_change_linked_report(ctx, {"daily_report_id": dr_id})
+                if tool in _REPORT_LINKED_CREATE_TOOLS:
+                    # A delay, safety event or quality issue added to a
+                    # submitted or approved report needs a reason and the
+                    # locked-report rule (12/08/2026); the assistant cannot
+                    # collect a reason, so it never adds one there.
+                    dr = await get_db().daily_reports.find_one(
+                        tenant_filter(ctx["tenant_id"], {"id": dr_id}), {"_id": 0, "status": 1})
+                    if _report_locked_error(dr):
+                        return {"error": "daily report locked: this report was already "
+                                         "submitted, add it on the report screen with a reason"}
             elif tool in _REPORT_TOOLS:
                 ensure_daily_report_writer(ctx)
         elif tool in ("delete_entity", "update_entity"):
@@ -139,14 +149,29 @@ async def _daily_report_guard(ctx: dict, tool: str, args: dict) -> Optional[dict
             if coll_name:
                 if args.get("id"):
                     if isinstance(args.get("id"), str):
+                        # The same id the tool will act on: a short id
+                        # (the first characters, as the app shows them)
+                        # becomes the full id first, so the rules below
+                        # always see the real record.
+                        target = await _resolve_short_id(ctx, coll_name, args["id"])
                         row = await get_db()[coll_name].find_one(
-                            tenant_filter(ctx["tenant_id"], {"id": args["id"]}), {"_id": 0})
+                            tenant_filter(ctx["tenant_id"], {"id": target}), {"_id": 0})
                 elif tool == "delete_entity":
                     # The same record the tool will act on (see _find_by_code);
                     # when it is not found or not clear, the tool says so.
                     row, _err = await _find_by_code(ctx, et, args)
             fields = args.get("fields") if isinstance(args.get("fields"), dict) else None
             await ensure_can_change_linked_report(ctx, row, fields)
+            # A record filed on a submitted or approved report (12/08/2026)
+            # changes only through the report screens, which ask for the
+            # reason; the assistant never changes or removes it.
+            from auth import report_link_ids
+            for rid in report_link_ids(row, fields):
+                dr = await get_db().daily_reports.find_one(
+                    tenant_filter(ctx["tenant_id"], {"id": rid}), {"_id": 0, "status": 1})
+                if _report_locked_error(dr):
+                    return {"error": "daily report locked: this is filed on a submitted "
+                                     "report, change it on the report screen with a reason"}
     except HTTPException as e:
         return {"error": str(e.detail)}
     return None

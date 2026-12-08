@@ -37,7 +37,8 @@ import SubmitProgress from "../components/SubmitProgress";
 import { getUser } from "../lib/auth";
 import {
   isDailyReportViewOnly, DR_VIEW_ONLY_TEXT, useCurrentUser, canDeleteReport,
-  useDailyReportPermissions,
+  useDailyReportPermissions, changedAfterApprovalText, lockedSaveErrorText,
+  EDIT_REQUEST_NEEDED_TEXT,
 } from "../lib/drPermissions";
 import DelayForm from "../components/forms/DelayForm";
 import FieldLabel from "../components/forms/FieldLabel";
@@ -197,11 +198,7 @@ function handleLockedAddError(e, _eventType) {
     status === 403 && detail && typeof detail === "object"
     && detail.error === "edit_request_required"
   ) {
-    toast.error(
-      "Self-edit window (24h) has closed. File an edit request from the "
-      + "edit pencil on any existing row -- approval opens a 1-hour window "
-      + "for both edits AND adds.",
-    );
+    toast.error(EDIT_REQUEST_NEEDED_TEXT);
     return true;
   }
   return false;
@@ -1339,6 +1336,7 @@ function DailyReportDetail({ id, intakeMode = "manual", onBack }) {
         submitNoWorkDay={submitNoWorkDay}
         approve={approve}
         onDownloadPdf={downloadPdf}
+        changedAfterApproval={bundle.changed_after_approval}
       />
     );
   }
@@ -1379,6 +1377,7 @@ function DailyReportDetail({ id, intakeMode = "manual", onBack }) {
         submitRowErrors={submitRowErrors}
         online={online}
         queueSize={queueSize}
+        changedAfterApproval={bundle.changed_after_approval}
       />
     );
   }
@@ -4870,7 +4869,7 @@ function PhotosPanel({ rows, dailyReportId, projectId, locked, reload }) {
     if (!pinnedIds.length || runningLens) return;
     setRunningLens(lens);
     try {
-      const { data } = await api.post(`/photo-tray/review`, { tray_ids: pinnedIds, lens, daily_report_id: dailyReportId });
+      const { data } = await api.post(`/photo-tray/review`, { tray_ids: pinnedIds, lens, daily_report_id: dailyReportId, ...(locked ? { add_reason: addReason.trim() } : {}) });
       setReviews((r) => [toReview({ ...data, photo_ids: data.photo_ids || pinnedIds }), ...r]);
     } catch (e) {
       toast.error(e.response?.data?.detail || "Review failed — try again.");
@@ -4878,7 +4877,10 @@ function PhotosPanel({ rows, dailyReportId, projectId, locked, reload }) {
   };
   const setReviewText = (id, text) => setReviews((r) => r.map((x) => x.id === id ? { ...x, text } : x));
   const deleteReview = async (rev) => {
-    try { await api.delete(`/photo-reviews/${rev.id}`); } catch { /* drop locally regardless */ }
+    try { await api.delete(`/photo-reviews/${rev.id}`, locked ? { params: { reason: addReason.trim() } } : undefined); } catch (e) {
+      if (e?.response) { toast.error(lockedSaveErrorText(e, "The review removal")); return; }
+      /* offline: drop locally */
+    }
     setReviews((r) => r.filter((x) => x.id !== rev.id));
     if (dialogId === rev.id) setDialogId(null);
   };
@@ -4893,9 +4895,9 @@ function PhotosPanel({ rows, dailyReportId, projectId, locked, reload }) {
       // the re-run failed (for example "AI isn't available right now"):
       // gone from the server but still on screen. If the old one can't be
       // deleted, both stay on screen, matching the server.
-      const { data } = await api.post(`/photo-tray/review`, { tray_ids: rev.ids, lens: rev.lens, daily_report_id: dailyReportId });
+      const { data } = await api.post(`/photo-tray/review`, { tray_ids: rev.ids, lens: rev.lens, daily_report_id: dailyReportId, ...(locked ? { add_reason: addReason.trim() } : {}) });
       let oldGone = true;
-      try { await api.delete(`/photo-reviews/${rev.id}`); } catch { oldGone = false; }
+      try { await api.delete(`/photo-reviews/${rev.id}`, locked ? { params: { reason: addReason.trim() } } : undefined); } catch { oldGone = false; }
       setReviews((r) => [toReview({ ...data, photo_ids: data.photo_ids || rev.ids }),
         ...(oldGone ? r.filter((x) => x.id !== rev.id) : r)]);
       if (dialogId === rev.id) setDialogId(null);
@@ -5734,7 +5736,7 @@ function GuidedDrFlow({
   id, report, project, grid, presence, photos, voiceAnnotations,
   delays, safetyEvents, qcIssues, rfis, deliveries,
   locked: lockedStatus, reload, onBack, busy, submit, noWorkModal, setNoWorkModal,
-  submitNoWorkDay, approve, onDownloadPdf,
+  submitNoWorkDay, approve, onDownloadPdf, changedAfterApproval,
 }) {
   // Read-only roles (viewer, submittal technician, scheduling engineer):
   // the flow behaves like a locked report with no way to enter an edit
@@ -6040,7 +6042,11 @@ function GuidedDrFlow({
     deleteWithUndo({
       label: "Crew removed",
       onCommit: async () => {
-        try { await api.delete(`/daily-presence/${rid}`); reload(); }
+        try {
+          await api.delete(`/daily-presence/${rid}`,
+            locked ? { params: { reason: (lockedReason || "").trim() } } : undefined);
+          reload();
+        }
         catch (e) {
           toast.error(formatErr(e, "Remove crew"));
           setPendingOffIds((s) => { const n = new Set(s); n.delete(rid); return n; });
@@ -6213,9 +6219,13 @@ function GuidedDrFlow({
 
   // Day-1 audit #21: the weather card / row is a button on a draft (opens
   // the weather sheet) and plain display on a submitted/approved report.
-  const WeatherCardTag = locked ? "div" : "button";
+  // 12/08/2026: on a submitted or approved report the author, an admin or
+  // a project manager may change the weather too, with a reason typed in
+  // the weather sheet (shared with the activity screens' reason box).
+  const WeatherCardTag = viewOnly ? "div" : "button";
   const weatherSheet = (
-    <FlowWeatherSheet open={weatherOpen && !locked} id={id} report={report}
+    <FlowWeatherSheet open={weatherOpen && !viewOnly} id={id} report={report}
+      locked={lockedStatus} lockedReason={lockedReason} setLockedReason={setLockedReason}
       onClose={() => setWeatherOpen(false)} reload={reload} />
   );
 
@@ -6255,10 +6265,15 @@ function GuidedDrFlow({
           </div>
           {lockedStatus && (
             <div className="dr-flow-hero-row">
-              <span className="dr-flow-locked-tag"><Lock className="h-3 w-3" /> Submitted</span>
+              <span className="dr-flow-locked-tag"><Lock className="h-3 w-3" /> {report.status === "approved" ? "Approved" : "Submitted"}</span>
             </div>
           )}
           {viewOnlyBanner}
+          {changedAfterApprovalText(changedAfterApproval, report, drPerms.user) && (
+            <div className="dr-flow-instr" data-testid="dr-flow-changed-after-approval">
+              {changedAfterApprovalText(changedAfterApproval, report, drPerms.user)}
+            </div>
+          )}
           {N > 0 ? (
             <button className="dr-flow-cta" data-testid="dr-flow-start" onClick={() => goActivity(0)}>
               {locked ? "Review report" : "Start"} <ChevronRight className="h-4 w-4" />
@@ -6324,9 +6339,10 @@ function GuidedDrFlow({
         <div className="dr-flow-rowlbl">Site-wide</div>
         {/* Day-1 audit #21: on a draft the Weather card opens the phone
             weather editor; on a submitted/approved report it stays
-            display-only (the server refuses weather edits once locked). */}
+            display-only for someone who may not change the report; on a
+            submitted/approved report the sheet asks for the reason first. */}
         <WeatherCardTag className="dr-flow-bigcard" data-testid="dr-flow-weather-card"
-          {...(locked
+          {...(viewOnly
             ? { style: { cursor: "default" } }
             : { type: "button", onClick: () => setWeatherOpen(true) })}>
           <Cloud className="h-6 w-6" style={{ color: "#34d399" }} />
@@ -6420,7 +6436,7 @@ function GuidedDrFlow({
               create (the flow forms never re-prompt for a reason). */}
           {viewOnlyBanner}
           {locked && !viewOnly && (
-            <LockedReasonCard value={lockedReason} onChange={setLockedReason} />
+            <LockedReasonCard value={lockedReason} onChange={setLockedReason} status={report.status} />
           )}
           <div className="dr-flow-actname">{r.activity_description || r.activity_code}</div>
           {sectionLabel(r.section_path) && (
@@ -6474,8 +6490,13 @@ function GuidedDrFlow({
               {thisPresence.map((p) => (
                 <button key={p.id} type="button" data-testid={`dr-flow-crewchip-${p.id}`}
                   className={`dr-flow-crewchip${pendingOffIds.has(p.id) ? " off" : ""}`}
-                  onClick={() => (!locked || lockedReasonOk) && deletePresence(p.id)}
-                  title={(locked && !lockedReasonOk) ? "Enter the edit reason above first" : "Tap to remove"}>
+                  onClick={() => {
+                    if (pendingOffIds.has(p.id)) return;
+                    if (viewOnly) { toast.info(drPerms.bannerText || "You can only view this report."); return; }
+                    if (locked && !lockedReasonOk) { toast.info("Type the reason at the top of the screen first, then tap the crew to remove it."); return; }
+                    deletePresence(p.id);
+                  }}
+                  title={viewOnly ? "View only" : (locked && !lockedReasonOk) ? "Type the reason at the top of the screen first" : "Tap to remove"}>
                   <CheckCircle2 className="h-3.5 w-3.5 dr-flow-ck" />
                   {(p.company_name || p.trade)}{p.headcount ? ` · ${p.headcount}×${p.hours_per_person || 0}h` : ""}
                 </button>
@@ -6485,7 +6506,7 @@ function GuidedDrFlow({
                   gates so the whole activity unlocks together (not just some
                   cards). Previously gated on !locked only, so a submitted DR
                   hid Add crew even after the reason was written. */}
-              {(!locked || lockedReasonOk) && (
+              {!viewOnly && (!locked || lockedReasonOk) && (
                 <button type="button" className="dr-flow-addc" data-testid="dr-flow-crew-add"
                   onClick={() => setSheet({ kind: "crew", activity: r })}>
                   <Plus className="h-3.5 w-3.5" /> Add
@@ -6546,6 +6567,7 @@ function GuidedDrFlow({
               would show 0 pinned (auto-pin only fires for never-seen ids). */}
           <FlowPhotos key={r.id} dailyReportId={id} photos={taskPhotos}
             canAdd={!locked || lockedReasonOk} photoBusy={photoBusy}
+            removeReason={lockedStatus && !viewOnly ? (lockedReasonOk ? lockedReason.trim() : "") : null}
             onAddFiles={(files) => uploadActivityPhotos(r, files)} reload={reload} />
         </div>
 
@@ -6689,7 +6711,7 @@ function GuidedDrFlow({
           </button>
         )}
         <WeatherCardTag className="dr-flow-rev dr-flow-rev-weather" data-testid="dr-flow-rev-weather"
-          {...(locked
+          {...(viewOnly
             ? { style: { cursor: "default" } }
             : { type: "button", onClick: () => setWeatherOpen(true),
               style: { cursor: "pointer", width: "100%", textAlign: "left", display: "block",
@@ -6707,10 +6729,16 @@ function GuidedDrFlow({
           </div>
         </WeatherCardTag>
 
-        {/* spec D — record + playable list on the Review step. */}
+        {/* spec D — record + playable list on the Review step. A note added
+            to a submitted or approved report carries the reason typed here
+            (the same reason as on the activity screens, 12/08/2026). */}
         <div className="dr-flow-rowlbl">Voice notes</div>
+        {lockedStatus && !viewOnly && (
+          <LockedReasonCard value={lockedReason} onChange={setLockedReason} status={report.status} />
+        )}
         <DrVoiceNotes reportId={id} notes={voiceNoteRows} reload={reload}
-          allowRecord={!viewOnly} onPendingChange={setVoiceNotePending} />
+          allowRecord={!viewOnly} onPendingChange={setVoiceNotePending}
+          locked={!!lockedStatus} lockedReason={lockedReason} reportStatus={report.status} />
       </div>
 
       <div className="dr-flow-nav">
@@ -6872,7 +6900,7 @@ function DrFlowExport({ id, report, testidPrefix = "dr-flow-export" }) {
 //    (POST /photo-tray/review lens "combined", GET photo-reviews,
 //    edit/copy/retry/delete) in a full-screen dialog. Fixes the old bug
 //    where the run button vanished after the first photo/review.
-function FlowPhotos({ dailyReportId, photos, canAdd, photoBusy, onAddFiles, reload }) {
+function FlowPhotos({ dailyReportId, photos, canAdd, photoBusy, onAddFiles, reload, removeReason = null }) {
   const photoIds = (photos || []).map((p) => p.id).filter(Boolean);
   const seenRef = useRef(new Set());
   const [pinned, setPinned] = useState(() => new Set(photoIds));
@@ -6900,9 +6928,18 @@ function FlowPhotos({ dailyReportId, photos, canAdd, photoBusy, onAddFiles, relo
     const n = new Set(s); if (n.has(pid)) n.delete(pid); else n.add(pid); return n;
   });
   const deletePhoto = async (pid) => {
+    // On a submitted or approved report (removeReason !== null) the removal
+    // needs the reason typed at the top of the screen (12/08/2026).
+    if (removeReason === "") {
+      toast.error("Type the reason at the top of the screen first, then remove the photo.");
+      return;
+    }
     setDeletingId(pid);
-    try { await api.delete(`/photo-tags/${pid}`); setLightbox(null); reload(); }
-    catch (e) { toast.error(e.response?.data?.detail || "Delete failed — try again."); }
+    try {
+      await api.delete(`/photo-tags/${pid}`, removeReason ? { params: { reason: removeReason } } : undefined);
+      setLightbox(null); reload();
+    }
+    catch (e) { toast.error(lockedSaveErrorText(e, "The photo removal")); }
     finally { setDeletingId(null); }
   };
 
@@ -6930,12 +6967,24 @@ function FlowPhotos({ dailyReportId, photos, canAdd, photoBusy, onAddFiles, relo
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [dailyReportId, photos]);
 
+  // On a submitted or approved report (removeReason is not null) saving or
+  // removing a review needs the reason typed at the top (12/08/2026).
+  const reviewReasonBody = removeReason ? { add_reason: removeReason } : {};
+  const reviewDeleteOpts = removeReason ? { params: { reason: removeReason } } : undefined;
+  const reviewReasonMissing = () => {
+    if (removeReason === "") {
+      toast.info("Type the reason at the top of the screen first, then try again.");
+      return true;
+    }
+    return false;
+  };
   const runReview = async () => {
     if (running) return;
     if (!pinnedIds.length) { toast.error("Pin at least one photo to analyze."); return; }
+    if (reviewReasonMissing()) return;
     setRunning(true);
     try {
-      const { data } = await api.post(`/photo-tray/review`, { tray_ids: pinnedIds, lens: "combined", daily_report_id: dailyReportId });
+      const { data } = await api.post(`/photo-tray/review`, { tray_ids: pinnedIds, lens: "combined", daily_report_id: dailyReportId, ...reviewReasonBody });
       setReviews((r) => [toReview({ ...data, photo_ids: data.photo_ids || pinnedIds }), ...r]);
       setOpen(true);
     } catch (e) {
@@ -6944,11 +6993,16 @@ function FlowPhotos({ dailyReportId, photos, canAdd, photoBusy, onAddFiles, relo
   };
   const setReviewText = (rid, text) => setReviews((r) => r.map((x) => x.id === rid ? { ...x, text } : x));
   const deleteReview = async (rev) => {
-    try { await api.delete(`/photo-reviews/${rev.id}`); } catch { /* drop locally */ }
+    if (reviewReasonMissing()) return;
+    try { await api.delete(`/photo-reviews/${rev.id}`, reviewDeleteOpts); } catch (e) {
+      if (e?.response) { toast.error(lockedSaveErrorText(e, "The review removal")); return; }
+      /* offline: drop locally */
+    }
     setReviews((r) => r.filter((x) => x.id !== rev.id));
   };
   const retryReview = async (rev) => {
     if (running) return;
+    if (reviewReasonMissing()) return;
     setRunning(true);
     try {
       // 2026-11-16: run the new review FIRST and delete the old one only
@@ -6956,9 +7010,9 @@ function FlowPhotos({ dailyReportId, photos, canAdd, photoBusy, onAddFiles, relo
       // the re-run failed (for example "AI isn't available right now"):
       // gone from the server but still on screen. If the old one can't be
       // deleted, both stay on screen, matching the server.
-      const { data } = await api.post(`/photo-tray/review`, { tray_ids: rev.ids, lens: rev.lens, daily_report_id: dailyReportId });
+      const { data } = await api.post(`/photo-tray/review`, { tray_ids: rev.ids, lens: rev.lens, daily_report_id: dailyReportId, ...reviewReasonBody });
       let oldGone = true;
-      try { await api.delete(`/photo-reviews/${rev.id}`); } catch { oldGone = false; }
+      try { await api.delete(`/photo-reviews/${rev.id}`, reviewDeleteOpts); } catch { oldGone = false; }
       setReviews((r) => [toReview({ ...data, photo_ids: data.photo_ids || rev.ids }),
         ...(oldGone ? r.filter((x) => x.id !== rev.id) : r)]);
     } catch (e) {
@@ -7157,7 +7211,7 @@ function FlowSheets({
     <FlowSheet open onClose={close} title={titles[kind]} subtitle={forLine ? `on ${forLine}` : null} testid={`dr-flow-sheet-${kind}`}>
       {kind === "crew" && (
         <FlowCrewForm id={id} project={project} activity={activity} grid={grid}
-          onSaved={doneAndClose} onCancel={close} />
+          addReason={addReason} onSaved={doneAndClose} onCancel={close} />
       )}
       {kind === "unplanned" && (
         <FlowUnplannedForm id={id} locked={locked} lockedReason={addReason}
@@ -7671,7 +7725,7 @@ function FlowDeliveryForm({ id, project, activity, reportDate, locked, lockedRea
 
 // Crew add — reuses the SAME POST /daily-reports/{id}/presence contract
 // PresencePanel.saveDraft uses. Pre-links this activity's task.
-function FlowCrewForm({ id, project, activity, grid, onSaved, onCancel }) {
+function FlowCrewForm({ id, project, activity, grid, addReason, onSaved, onCancel }) {
   const [subs, setSubs] = useState([]);
   const [company, setCompany] = useState("");
   const [trade, setTrade] = useState("");
@@ -7702,11 +7756,13 @@ function FlowCrewForm({ id, project, activity, grid, onSaved, onCancel }) {
         schedule_activity_id: activity?.schedule_activity_id || null,
         shift: "first",
         daily_report_id: id,
+        // On a submitted or approved report the add carries the reason.
+        ...(addReason ? { add_reason: addReason.trim() } : {}),
       });
       flowSavedToast(res, "Crew added");
       onSaved();
     } catch (e) {
-      toast.error(e.response?.data?.detail || "Add failed");
+      toast.error(lockedSaveErrorText(e, "The crew"));
     } finally { setBusy(false); }
   };
   return (
@@ -7836,7 +7892,7 @@ function FlowUnplannedForm({ id, locked, lockedReason, onSaved, onCancel }) {
 // (empty field → null). Only opened on a draft — the flow never offers it
 // on a submitted/approved report.
 const FLOW_WEATHER_CHIPS = ["Sunny", "Partly cloudy", "Cloudy", "Rain", "Snow", "Windy", "Fog"];
-function FlowWeatherSheet({ open, id, report, onClose, reload }) {
+function FlowWeatherSheet({ open, id, report, onClose, reload, locked, lockedReason, setLockedReason }) {
   const fromReport = () => ({
     cond: report?.weather_conditions || "",
     hi: report?.weather_temp_high_f ?? "",
@@ -7866,7 +7922,10 @@ function FlowWeatherSheet({ open, id, report, onClose, reload }) {
     width: "100%", background: "var(--v4-bg-input)", border: "1px solid var(--v4-border)",
     color: "var(--v4-fg-primary)", borderRadius: 11, padding: 11, fontSize: 16, fontFamily: "inherit",
   };
+  const reasonOk = !locked || isFlowReasonValid(lockedReason);
+  const reasonBody = locked ? { edit_reason: (lockedReason || "").trim() } : {};
   const save = async () => {
+    if (!reasonOk) { toast.error("Type the reason for the change first (at least 10 characters)."); return; }
     setBusy("save");
     const fields = {
       weather_conditions: (wx.cond || "").trim() || null,
@@ -7876,7 +7935,7 @@ function FlowWeatherSheet({ open, id, report, onClose, reload }) {
       weather_wind_mph: num(wx.wi),
     };
     try {
-      const res = await api.patch(`/daily-reports/${id}`, fields);
+      const res = await api.patch(`/daily-reports/${id}`, { ...fields, ...reasonBody });
       if (res?.data?._offline) {
         // Queued offline: reload() would read the cached bundle and show the
         // old (blank) weather. Write the values into the cached copy so what
@@ -7899,13 +7958,14 @@ function FlowWeatherSheet({ open, id, report, onClose, reload }) {
     } finally { setBusy(null); }
   };
   const autoFill = async () => {
+    if (!reasonOk) { toast.error("Type the reason for the change first (at least 10 characters)."); return; }
     setBusy("auto");
     try {
       // Never park this in the offline queue: a queued auto-fill would replay
       // later and silently overwrite weather the super typed in by hand. The
       // drain-replay header is the offline interceptor's existing "do not
       // queue" marker, so no signal fails straight to the message below.
-      const res = await api.post(`/daily-reports/${id}/weather-autofill`, null,
+      const res = await api.post(`/daily-reports/${id}/weather-autofill`, locked ? reasonBody : null,
         { headers: { "X-Drain-Replay": "1" } });
       if (res?.data?._offline) {
         toast.error("No signal right now. Type the weather in below and tap Save.");
@@ -7930,6 +7990,9 @@ function FlowWeatherSheet({ open, id, report, onClose, reload }) {
   return (
     <FlowSheet open onClose={onClose} title="Weather" subtitle="Today's weather on site" testid="dr-flow-sheet-weather">
       <div className="dr-flow-form">
+        {locked && (
+          <LockedReasonCard value={lockedReason} onChange={setLockedReason} status={report?.status} />
+        )}
         <div className="dr-flow-fld">
           <label>Conditions</label>
           <div className="dr-flow-chipset" data-testid="dr-flow-weather-chips">

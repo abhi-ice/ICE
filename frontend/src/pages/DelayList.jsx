@@ -16,7 +16,7 @@ import { navigateToTodaysDrForCreate } from "../lib/todaysDr";
 // CPM Part G (2026-05-15) -- delay.date rendered MM/DD/YYYY via chokepoint.
 import { formatDateDisplay } from "../lib/dateUtil";
 import PageHelp from "../components/PageHelp";
-import { confirmAction } from "../lib/confirmAction";
+import { confirmRecordDelete } from "../lib/lockedRecordDelete";
 
 export default function DelayList() {
   // ALL hooks must come before any conditional return per the Rules
@@ -80,17 +80,17 @@ export default function DelayList() {
   const startEdit = (r) => { setEditing(r); setOpen(true); };
   const remove = async (r) => {
     if (deleting.has(r.id)) return;
-    // pt.37: themed modal (was window.confirm).
-    const ok = await confirmAction({
+    // pt.37: themed modal (was window.confirm). On a submitted or approved
+    // report it also asks for the reason (lib/lockedRecordDelete).
+    const cfg = await confirmRecordDelete(r, {
       title: "Delete this delay?",
       message: "This is permanent and the audit log will record it.",
       confirmText: "Delete delay",
-      icon: "trash",
     });
-    if (!ok) return;
+    if (!cfg) return;
     setDeleting((prev) => new Set(prev).add(r.id));
     try {
-      await api.delete(`/delays/${r.id}`);
+      await api.delete(`/delays/${r.id}`, cfg);
       toast.success("Delay deleted");
       refresh();
     } catch (e) {

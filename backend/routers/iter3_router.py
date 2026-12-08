@@ -200,6 +200,9 @@ async def upload_photo(
     pin_x: Optional[float] = Form(None),
     pin_y: Optional[float] = Form(None),
     file: UploadFile = File(...),
+    # Required (10-500 characters) when the report is already submitted or
+    # approved and the caller is not an admin or project manager.
+    add_reason: Optional[str] = Form(None),
     ctx: dict = Depends(require_tenant),
 ):
     db = get_db()
@@ -208,9 +211,22 @@ async def upload_photo(
     # route-level dependency cannot see. A refusal is a 403 so a phone
     # keeps the queued photo.
     await require_project(ctx, project_id)
+    locked_change = None
     if daily_report_id:
         await check_record_access(ctx, "daily_report", daily_report_id,
                                   write=True, route="/api/photos/upload")
+        # Same daily report rules as the other photo routes (12/08/2026):
+        # a draft only from its author, an admin or a project manager; a
+        # submitted or approved report from its author, an admin or a
+        # project manager, with a reason.
+        from services.edit_permissions import (
+            ensure_can_change_linked_report, enforce_locked_report_rules,
+        )
+        await ensure_can_change_linked_report(ctx, {"daily_report_id": daily_report_id})
+        locked_change = await enforce_locked_report_rules(
+            ctx, {"daily_report_id": daily_report_id}, action="add",
+            reason=add_reason, event_type="photo",
+        )
     # pt.68: raised 10MB -> 25MB (matches photo-tray + vision cap). Read in
     # chunks with a running limit so an oversized file is never held whole.
     try:
@@ -308,6 +324,10 @@ async def upload_photo(
         "pin_y": pin_y,
     }
     await db.photos.insert_one(doc.copy())
+    if locked_change:
+        from services.edit_permissions import record_locked_change
+        await record_locked_change(ctx, locked_change, collection="photos",
+                                   record_id=doc["id"], action="add", after=doc)
     # Best-effort EXIF + perceptual hash (master prompt §13). Decoding
     # runs off the event loop; a failure here never undoes the save.
     try:

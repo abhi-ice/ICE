@@ -1031,21 +1031,35 @@ async def list_tags_for_tray(tray_id: str, ctx: dict = Depends(require_tenant)):
 
 
 @router.delete("/photo-tags/{photo_id}", dependencies=[Depends(require_daily_report_writer)])
-async def delete_photo_tag(photo_id: str, ctx: dict = Depends(require_tenant)):
+async def delete_photo_tag(photo_id: str, ctx: dict = Depends(require_tenant),
+                           reason: Optional[str] = None,
+                           edit_reason: Optional[str] = None):
     """Remove a single tagging-junction row. Tray entry stays; if this
-    was the last tag, tray status flips back to 'untagged'."""
+    was the last tag, tray status flips back to 'untagged'.
+
+    On a submitted or approved report (12/08/2026) only the report's
+    author, an admin or a project manager may remove it, with a reason
+    (query `reason` or `edit_reason`)."""
     db = get_db()
     photo = await db.photos.find_one(
         tenant_filter(ctx["tenant_id"], {"id": photo_id}), {"_id": 0},
     )
     if not photo:
         raise HTTPException(404, "Photo tag not found")
-    from services.edit_permissions import ensure_can_change_linked_report
+    from services.edit_permissions import (
+        ensure_can_change_linked_report, enforce_locked_report_rules, record_locked_change,
+    )
     await ensure_can_change_linked_report(ctx, photo)
+    locked_change = await enforce_locked_report_rules(
+        ctx, photo, action="delete", reason=edit_reason or reason,
+        event_type="photo", event_id=photo_id,
+    )
     tray_id = photo.get("tray_photo_id")
     await db.photos.delete_one(
         tenant_filter(ctx["tenant_id"], {"id": photo_id}),
     )
+    await record_locked_change(ctx, locked_change, collection="photos",
+                               record_id=photo_id, action="delete", before=photo)
     if tray_id:
         remaining = await db.photos.count_documents(
             tenant_filter(ctx["tenant_id"], {"tray_photo_id": tray_id}),
@@ -1186,6 +1200,9 @@ class _PhotoReviewPayload(_AiStrictModel):
     tray_ids: list[str] = _AiField(default_factory=list)
     lens: str = "combined"  # "combined" (safety+QC, pt.75) | legacy "safety" | "qc"
     daily_report_id: Optional[str] = None
+    # Reason for saving the review on a submitted or approved report
+    # (12/08/2026); without it the review is shown but not saved there.
+    add_reason: Optional[str] = _AiField(default=None, max_length=500)
 
 
 @router.post("/photo-tray/review", dependencies=[Depends(require_daily_report_writer)])
@@ -1202,6 +1219,30 @@ async def photo_review(
         await check_record_access(ctx, "daily_report", payload.daily_report_id, write=True)
     for _tid in payload.tray_ids[:8]:
         await check_record_access(ctx, "photo_tray", _tid, write=True)
+    # Saving a review on a daily report follows the report rules
+    # (12/08/2026): a draft only by its author, an admin or a project
+    # manager; a submitted or approved report only by its author, an admin
+    # or a project manager, with a reason. Checked before the AI runs. When
+    # the reason is missing the review is still shown but not saved.
+    locked_change = None
+    save_review = bool(payload.daily_report_id)
+    if payload.daily_report_id:
+        from services.edit_permissions import (
+            ensure_can_change_linked_report, enforce_locked_report_rules,
+        )
+        link = {"daily_report_id": payload.daily_report_id}
+        await ensure_can_change_linked_report(ctx, link)
+        try:
+            locked_change = await enforce_locked_report_rules(
+                ctx, link, action="add", reason=payload.add_reason,
+                event_type="photo_review",
+            )
+        except HTTPException as e:
+            # 403 (someone else's report) stands; a missing or too-short
+            # reason only means the review is not saved on the report.
+            if e.status_code != 422:
+                raise
+            save_review = False
     # No AI key: plain message, and no review is saved.
     _raise_if_photo_ai_unavailable()
     from services.photo_ai import review_photos
@@ -1214,7 +1255,7 @@ async def photo_review(
             422, result.get("message") or result.get("reason") or "review_failed")
     # pt.61: persist the review so it survives a refresh / re-open days later
     # (and we don't burn tokens re-generating it). Scoped to the daily report.
-    if payload.daily_report_id:
+    if save_review:
         db = get_db()
         # pt.65: validate the DR exists + belongs to this tenant before
         # persisting, matching create_photo_tag / attach_trays_to_dr — so a
@@ -1243,6 +1284,11 @@ async def photo_review(
             "created_by": ctx["user"]["id"],
         }
         await db.photo_reviews.insert_one(dict(review_doc))
+        if locked_change:
+            from services.edit_permissions import record_locked_change
+            await record_locked_change(ctx, locked_change, collection="photo_reviews",
+                                       record_id=review_doc["id"], action="add",
+                                       after=review_doc)
         result = {**result, "id": review_doc["id"],
                   "created_at": review_doc["created_at"],
                   "photo_ids": review_doc["photo_ids"]}
@@ -1266,11 +1312,33 @@ async def list_photo_reviews(dr_id: str, ctx: dict = Depends(require_tenant)):
 
 
 @router.delete("/photo-reviews/{review_id}", dependencies=[Depends(require_daily_report_writer)])
-async def delete_photo_review(review_id: str, ctx: dict = Depends(require_tenant)):
+async def delete_photo_review(review_id: str, ctx: dict = Depends(require_tenant),
+                              reason: Optional[str] = None,
+                              edit_reason: Optional[str] = None):
+    """Remove a saved photo review. On a draft only its author, an admin or
+    a project manager; on a submitted or approved report only its author,
+    an admin or a project manager, with a reason (query `reason` or
+    `edit_reason`) -- 12/08/2026."""
     db = get_db()
+    review = await db.photo_reviews.find_one(
+        tenant_filter(ctx["tenant_id"], {"id": review_id}), {"_id": 0},
+    )
+    if not review:
+        return {"ok": False}
+    from services.edit_permissions import (
+        ensure_can_change_linked_report, enforce_locked_report_rules, record_locked_change,
+    )
+    await ensure_can_change_linked_report(ctx, review)
+    locked_change = await enforce_locked_report_rules(
+        ctx, review, action="delete", reason=edit_reason or reason,
+        event_type="photo_review", event_id=review_id,
+    )
     res = await db.photo_reviews.delete_one(
         tenant_filter(ctx["tenant_id"], {"id": review_id}),
     )
+    if res.deleted_count:
+        await record_locked_change(ctx, locked_change, collection="photo_reviews",
+                                   record_id=review_id, action="delete", before=review)
     return {"ok": res.deleted_count > 0}
 
 
@@ -1827,6 +1895,9 @@ class _CreateSafetyFromPhotoPayload(_AiStrictModel):
     severity: Optional[str] = None         # "minor"|"moderate"|"major"|"critical"
     event_type: Optional[str] = None       # SafetyEventType
     linked_task_ids: Optional[list[str]] = None
+    # Required (10-500 characters) when the report is already submitted
+    # or approved and the caller is not an admin or project manager.
+    add_reason: Optional[str] = _AiField(default=None, max_length=500)
 
 
 @router.post("/photo-tray/{tray_id}/create-safety-event")
@@ -1865,6 +1936,18 @@ async def create_safety_event_from_photo(
     if tray.get("project_id"):
         from services.project_scope import require_project
         await require_project(ctx, tray.get("project_id"))
+    # Same daily report rules as every other add (12/08/2026): a draft
+    # only from its author, an admin or a project manager; a submitted or
+    # approved report from its author, an admin or a project manager with
+    # a reason.
+    from services.edit_permissions import (
+        ensure_can_change_linked_report, enforce_locked_report_rules, record_locked_change,
+    )
+    await ensure_can_change_linked_report(ctx, {"daily_report_id": payload.daily_report_id})
+    locked_change = await enforce_locked_report_rules(
+        ctx, {"daily_report_id": payload.daily_report_id}, action="add",
+        reason=payload.add_reason, event_type="safety",
+    )
 
     # Build the SafetyEventCreate body. Override fields take precedence
     # over AI-derived defaults.
@@ -1924,6 +2007,8 @@ async def create_safety_event_from_photo(
         },
         actor_id=ctx["user"]["id"], request_id=ctx["request_id"],
     )
+    await record_locked_change(ctx, locked_change, collection="safety_events",
+                               record_id=se_id, action="add", after=se_doc)
 
     # Auto-attach the photo as evidence -- create a Photo tag row
     # linking the tray photo to the new safety_event.

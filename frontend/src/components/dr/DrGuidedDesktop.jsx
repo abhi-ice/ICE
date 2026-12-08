@@ -22,10 +22,10 @@ import { localTodayISO } from "../../lib/dateUtil";
 import { queuePhoto } from "../../lib/drPhotoQueue";
 import { compressImage } from "../../lib/imageCompress";
 import { drainOfflineQueue, PROGRESS_DROP_EVENT } from "../../lib/drOfflineSync";
-import { useDailyReportPermissions } from "../../lib/drPermissions";
+import { useDailyReportPermissions, changedAfterApprovalText, lockedSaveErrorText } from "../../lib/drPermissions";
 import DrVoiceNotes from "./DrVoiceNotes";
 import GuidedDialog from "./GuidedDialog";
-import { COMMON_TRADES, LockedReasonCard, isFlowReasonValid } from "./drFlowShared";
+import { COMMON_TRADES, LockedReasonCard, isFlowReasonValid, lockedReasonMissingText } from "./drFlowShared";
 import "./drGuidedDesktop.css";
 import { sectionLabel } from "../../lib/sectionLabel";
 import { isFieldCreatedCode } from "../../lib/fieldActivityCode";
@@ -203,7 +203,7 @@ export default function DrGuidedDesktop({
   locked, reload, onBack, busy, submit, submitNoWorkDay,
   noWorkModal, setNoWorkModal, approve, onDownloadPdf,
   onDownloadClientTemplate, clientTemplatePresent,
-  submitRowErrors, online, queueSize, checkSubmit,
+  submitRowErrors, online, queueSize, checkSubmit, changedAfterApproval,
 }) {
   const [openActId, setOpenActId] = useState(null);
   // Read-only roles (viewer, submittal technician, scheduling engineer) can
@@ -317,12 +317,15 @@ export default function DrGuidedDesktop({
   const lockedReasonOk = isFlowReasonValid(lockedReason);
   const needReason = () => {
     if (locked && !lockedReasonOk) {
-      toast.error("This report is submitted — enter the edit reason at the top first.");
+      toast.error(lockedReasonMissingText(report?.status));
       return true;
     }
     return false;
   };
   const addReasonPatch = locked ? { add_reason: (lockedReason || "").trim() } : {};
+  // Changes and removals on a submitted or approved report carry the same
+  // reason (12/08/2026: crews, photo captions, weather fill-in).
+  const editReasonPatch = locked ? { edit_reason: (lockedReason || "").trim() } : {};
   const [pickerOpen, setPickerOpen] = useState(false);
   const [carriedKey, setCarriedKey] = useState(0);
 
@@ -479,7 +482,7 @@ export default function DrGuidedDesktop({
     // never show a value that is already refused, and never mark the row
     // as "updated" for a refused attempt.
     if (locked && !lockedReasonOk) {
-      toast.error("This report is submitted — enter the edit reason at the top first.");
+      toast.error(lockedReasonMissingText(report?.status));
       return;
     }
     const gate = m.row.slider_gate;
@@ -812,10 +815,18 @@ export default function DrGuidedDesktop({
           return;
         }
         const cap = (a.cap || "").trim();
+        let capSaved = true;
         if (cap && tag?.data?.id) {
-          await api.patch(`/photos/${tag.data.id}`, { caption: cap }).catch(() => {});
+          // On a submitted report the caption is a change too: it needs the
+          // reason, and a refusal is shown instead of being swallowed.
+          try {
+            await api.patch(`/photos/${tag.data.id}`, { caption: cap, ...editReasonPatch });
+          } catch (e) {
+            capSaved = false;
+            toast.error(fmtErr(e, "Save the photo caption"));
+          }
         }
-        toast.success("Photo added.");
+        toast.success(capSaved ? "Photo added." : "Photo added without its caption.");
         touch(m.row.id);
         reload();
       } catch (e) {
@@ -954,9 +965,10 @@ export default function DrGuidedDesktop({
     });
   };
   const deletePhoto = async (rowId, photoId) => {
-    if (locked && !lockedReasonOk) { toast.error("This report is submitted — enter the edit reason at the top first."); return; }
+    if (needReason()) return;
     try {
-      await api.delete(`/photo-tags/${photoId}`);
+      await api.delete(`/photo-tags/${photoId}`,
+        locked ? { params: { reason: (lockedReason || "").trim() } } : undefined);
       toast.success("Photo removed.");
       touch(rowId);
       reload();
@@ -1006,9 +1018,11 @@ export default function DrGuidedDesktop({
     if (runningRowId) return;
     const ids = m.rowPhotos.filter((p) => pinned.has(p.id)).map((p) => p.id);
     if (!ids.length) { toast.error("Pin at least one photo to analyze."); return; }
+    // Saving a review on a submitted or approved report needs the reason.
+    if (needReason()) return;
     setRunningRowId(m.row.id);
     try {
-      const { data } = await api.post(`/photo-tray/review`, { tray_ids: ids, lens: "combined", daily_report_id: id });
+      const { data } = await api.post(`/photo-tray/review`, { tray_ids: ids, lens: "combined", daily_report_id: id, ...addReasonPatch });
       setReviews((r) => [toReview({ ...data, photo_ids: data.photo_ids || ids }), ...r]);
       touch(m.row.id);
     } catch (e) {
@@ -1028,14 +1042,22 @@ export default function DrGuidedDesktop({
       toast.success("Review copied");
     }
   };
+  // On a submitted or approved report the removal needs the reason; a
+  // refusal is shown in plain words and the review stays on screen.
+  const reviewDeleteOpts = locked ? { params: { reason: (lockedReason || "").trim() } } : undefined;
   const deleteReview = async (rev) => {
-    try { await api.delete(`/photo-reviews/${rev.id}`); } catch { /* drop locally regardless */ }
+    if (needReason()) return;
+    try { await api.delete(`/photo-reviews/${rev.id}`, reviewDeleteOpts); } catch (e) {
+      if (e?.response) { toast.error(lockedSaveErrorText(e, "The review removal")); return; }
+      /* offline: drop locally */
+    }
     setReviews((r) => r.filter((x) => x.id !== rev.id));
     if (dialogId === rev.id) setDialogId(null);
   };
   // Retry re-runs the SAME photos and REPLACES the review.
   const retryReview = async (rev, rowId) => {
     if (runningRowId) return;
+    if (needReason()) return;
     setRunningRowId(rowId || rowOfReview(rev) || rev.id);
     try {
       // 2026-11-16: run the new review FIRST and delete the old one only
@@ -1043,9 +1065,9 @@ export default function DrGuidedDesktop({
       // the re-run failed (for example "AI isn't available right now"):
       // gone from the server but still on screen. If the old one can't be
       // deleted, both stay on screen, matching the server.
-      const { data } = await api.post(`/photo-tray/review`, { tray_ids: rev.ids, lens: rev.lens || "combined", daily_report_id: id });
+      const { data } = await api.post(`/photo-tray/review`, { tray_ids: rev.ids, lens: rev.lens || "combined", daily_report_id: id, ...addReasonPatch });
       let oldGone = true;
-      try { await api.delete(`/photo-reviews/${rev.id}`); } catch { oldGone = false; }
+      try { await api.delete(`/photo-reviews/${rev.id}`, reviewDeleteOpts); } catch { oldGone = false; }
       setReviews((r) => [toReview({ ...data, photo_ids: data.photo_ids || rev.ids }),
         ...(oldGone ? r.filter((x) => x.id !== rev.id) : r)]);
       if (dialogId === rev.id) setDialogId(null);
@@ -1099,11 +1121,10 @@ export default function DrGuidedDesktop({
   const refreshWx = async () => {
     // Autofill overwrites the report's recorded weather. On a submitted report
     // that is an edit — gate it behind the edit reason like saveWx and every
-    // other mutating action (the endpoint takes no body, so the reason is
-    // enforced here rather than sent).
+    // other mutating action, and send the reason with it.
     if (needReason()) return;
     try {
-      await api.post(`/daily-reports/${id}/weather-autofill`);
+      await api.post(`/daily-reports/${id}/weather-autofill`, locked ? editReasonPatch : null);
       toast.success("Weather refreshed from the local station.");
       reload();
     } catch (e) { toast.error(fmtErr(e, "Refresh weather")); }
@@ -1382,7 +1403,11 @@ export default function DrGuidedDesktop({
                         // would 404 and toast an error over a clean removal.
                         if (crewDelBusy.current.has(c.id)) return;
                         crewDelBusy.current.add(c.id);
-                        try { await api.delete(`/daily-presence/${c.id}`); touch(m.row.id); await reload(); }
+                        try {
+                          await api.delete(`/daily-presence/${c.id}`,
+                            locked ? { params: { reason: (lockedReason || "").trim() } } : undefined);
+                          touch(m.row.id); await reload();
+                        }
                         catch (e2) { toast.error(fmtErr(e2, "Remove crew")); }
                         finally { crewDelBusy.current.delete(c.id); }
                       }}>&times;</button>
@@ -1565,7 +1590,7 @@ export default function DrGuidedDesktop({
                 <div className="nowork" data-testid="drgx-no-work-heading">{noWorkHeading(report)}</div>
               )}
             </div>
-            <div className="saved">Saved automatically</div>
+            <div className="saved">{viewOnly ? "View only" : "Saved automatically"}</div>
           </div>
         </div>
         {(!online || queueSize > 0) && (
@@ -1589,8 +1614,19 @@ export default function DrGuidedDesktop({
         {locked && !viewOnly && (
           <div className="card">
             <div className="sec-title">{report.status === "approved" ? "Approved report" : "Submitted report"}</div>
-            <div className="sec-sub">Editing a submitted report — reason required. It's captured in the audit chain.</div>
-            <LockedReasonCard value={lockedReason} onChange={setLockedReason} />
+            <div className="sec-sub">
+              {report.status === "approved"
+                ? "To change this approved report, give a reason first. It stays approved, and every change is kept in its history."
+                : "To change this submitted report, give a reason first. Every change is kept in its history."}
+            </div>
+            <LockedReasonCard value={lockedReason} onChange={setLockedReason} status={report.status} />
+          </div>
+        )}
+
+        {changedAfterApprovalText(changedAfterApproval, report, drPerms.user) && (
+          <div className="card" data-testid="drgx-changed-after-approval"
+            style={{ borderColor: "var(--open-line)", background: "var(--open-bg)", color: "var(--open-fg)" }}>
+            {changedAfterApprovalText(changedAfterApproval, report, drPerms.user)}
           </div>
         )}
 
@@ -1676,7 +1712,8 @@ export default function DrGuidedDesktop({
           <div className="card" data-testid="drgx-voice">
             <div className="sec-title">Voice notes</div>
             <div className="sec-sub">Prefer to talk instead of type? Record a short voice note.</div>
-            <DrVoiceNotes reportId={id} notes={voiceNotes} reload={reload} allowRecord={!viewOnly} />
+            <DrVoiceNotes reportId={id} notes={voiceNotes} reload={reload} allowRecord={!viewOnly}
+              locked={locked} lockedReason={lockedReason} reportStatus={report?.status} />
           </div>
         </div>
         {/* Each unplanned item is a FULL activity card (progress, crew,

@@ -21,6 +21,7 @@ import JigsawField from "./JigsawField";
 import FieldLabel from "./FieldLabel";
 import { getUser } from "../../lib/auth";
 import { localISODate } from "../../lib/dateUtil";
+import { EDIT_REQUEST_NEEDED_TEXT } from "../../lib/drPermissions";
 
 const CHANNELS = ["email", "phone", "in_person", "formal_letter",
                    "text_message", "meeting", "system_notification"];
@@ -238,11 +239,7 @@ export default function CoordinationEventForm({ projectId, initial, linkedDailyR
         status === 403 && detail && typeof detail === "object"
         && detail.error === "edit_request_required"
       ) {
-        toast.error(
-          "Self-edit window (24h) has closed. File an edit request from "
-          + "the edit pencil on any existing row -- approval opens a "
-          + "1-hour window for adds too.",
-        );
+        toast.error(EDIT_REQUEST_NEEDED_TEXT);
       } else {
         toast.error(detail || e.message || "Save failed");
       }
