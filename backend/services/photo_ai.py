@@ -1465,19 +1465,118 @@ def _strip_invalid_osha_prose(text: str) -> str:
     return re.sub(r"[ 	]{2,}", " ", marked).strip()
 
 
+def _load_review_json(raw: str) -> Optional[dict]:
+    """Read the JSON object out of an AI review reply. Tolerates code fences,
+    stray prose around the object, and small slips such as a trailing comma
+    before a closing bracket. Returns None when no JSON object can be read,
+    so the caller can tell "the reply was unreadable" apart from "the reply
+    said there were no findings"."""
+    import re
+    m = re.search(r"\{.*\}", raw or "", re.DOTALL)
+    if not m:
+        return None
+    body = m.group(0)
+    candidates = [body]
+    # Trailing comma before } or ] (optionally followed by a stray quote,
+    # e.g. ',"}' seen from the model).
+    fixed = re.sub(r',\s*"?\s*([}\]])', r"\1", body)
+    if fixed != body:
+        candidates.append(fixed)
+    for c in candidates:
+        try:
+            obj = json.loads(c, strict=False)
+        except Exception:
+            continue
+        if isinstance(obj, dict):
+            return obj
+    return None
+
+
+# JSON schemas sent with the review call so the API itself guarantees a
+# well-formed reply (structured output). Validation of OSHA codes and spec
+# references still happens in code below.
+_FINDING_SEVERITIES = ["minor", "moderate", "major", "critical"]
+_OVERALL_SEVERITIES = ["clear"] + _FINDING_SEVERITIES
+_COMBINED_REVIEW_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "severity": {"type": "string", "enum": _OVERALL_SEVERITIES},
+        "label": {"type": "string"},
+        "safety_findings": {"type": "array", "items": {
+            "type": "object",
+            "properties": {
+                "issue": {"type": "string"},
+                "osha_code": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+                "severity": {"type": "string", "enum": _FINDING_SEVERITIES},
+            },
+            "required": ["issue", "osha_code", "severity"],
+            "additionalProperties": False,
+        }},
+        "qc_findings": {"type": "array", "items": {
+            "type": "object",
+            "properties": {
+                "issue": {"type": "string"},
+                "severity": {"type": "string", "enum": _FINDING_SEVERITIES},
+                "spec_ref": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+            },
+            "required": ["issue", "severity", "spec_ref"],
+            "additionalProperties": False,
+        }},
+        "analysis": {"type": "string"},
+    },
+    "required": ["severity", "label", "safety_findings", "qc_findings", "analysis"],
+    "additionalProperties": False,
+}
+_SINGLE_LENS_REVIEW_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "severity": {"type": "string", "enum": _OVERALL_SEVERITIES},
+        "label": {"type": "string"},
+        "analysis": {"type": "string"},
+    },
+    "required": ["severity", "label", "analysis"],
+    "additionalProperties": False,
+}
+
+REVIEW_UNREADABLE_MESSAGE = (
+    "The AI review reply could not be read, so no result is shown. "
+    "Please run the review again."
+)
+
+
+class ReviewReplyUnreadable(RuntimeError):
+    """The AI answered twice but neither reply held readable JSON. Carries
+    the tokens spent so the AI budget is still charged."""
+
+    def __init__(self, message: str, *, input_tokens: int = 0,
+                 output_tokens: int = 0, model: Optional[str] = None) -> None:
+        super().__init__(message)
+        self.input_tokens = input_tokens
+        self.output_tokens = output_tokens
+        self.model = model
+
+
+def _reply_text(resp_obj) -> str:
+    """Plain reply text from whatever send_message returned."""
+    if isinstance(resp_obj, str):
+        return resp_obj.strip()
+    if hasattr(resp_obj, "text"):
+        return str(getattr(resp_obj, "text") or "").strip()
+    if hasattr(resp_obj, "content"):
+        return str(getattr(resp_obj, "content") or "").strip()
+    return str(resp_obj).strip()
+
+
 def _parse_combined_review_json(text: str) -> dict:
     """Parse the combined safety+QC JSON, validate every OSHA code against the
     whitelist, and derive overall severity/label. Returns
-    {severity, label, text, safety_findings, qc_findings}."""
-    import re
+    {severity, label, text, safety_findings, qc_findings, parse_failed}.
+    parse_failed is True when the reply held no readable JSON object; the
+    result must then NOT be shown as "All clear"."""
     raw = (text or "").strip()
-    obj = {}
-    m = re.search(r"\{.*\}", raw, re.DOTALL)
-    if m:
-        try:
-            obj = json.loads(m.group(0))
-        except Exception:
-            obj = {}
+    loaded = _load_review_json(raw)
+    parse_failed = loaded is None
+    obj = loaded or {}
 
     def _clean(items, allow_code):
         out = []
@@ -1528,8 +1627,12 @@ def _parse_combined_review_json(text: str) -> dict:
                 parts.append(f"{nq} QC")
             label = " · ".join(parts)
 
+    if parse_failed:
+        return {"severity": "unknown", "label": "Not read",
+                "text": REVIEW_UNREADABLE_MESSAGE,
+                "safety_findings": [], "qc_findings": [], "parse_failed": True}
     return {"severity": sev, "label": label, "text": analysis[:1500],
-            "safety_findings": safety, "qc_findings": qc}
+            "safety_findings": safety, "qc_findings": qc, "parse_failed": False}
 
 
 _REVIEW_PROMPTS["combined"] = (
@@ -1585,15 +1688,12 @@ _REVIEW_PROMPTS["combined"] = (
 def _parse_review_json(text: str) -> dict:
     """Coerce the gateway reply into {severity, label, text}. Tolerant of
     code fences / stray prose around the JSON object."""
-    import re
     raw = (text or "").strip()
-    obj = {}
-    m = re.search(r"\{.*\}", raw, re.DOTALL)
-    if m:
-        try:
-            obj = json.loads(m.group(0))
-        except Exception:
-            obj = {}
+    loaded = _load_review_json(raw)
+    if loaded is None:
+        return {"severity": "unknown", "label": "Not read",
+                "text": REVIEW_UNREADABLE_MESSAGE, "parse_failed": True}
+    obj = loaded
     sev = str(obj.get("severity") or "").lower().strip()
     if sev not in ("clear", "minor", "moderate", "major", "critical"):
         sev = "moderate"
@@ -1602,7 +1702,8 @@ def _parse_review_json(text: str) -> dict:
     analysis = str(obj.get("analysis") or obj.get("text") or "").strip()
     if not analysis:
         analysis = raw[:600] if raw else "No analysis was returned."
-    return {"severity": sev, "label": label, "text": analysis[:1200]}
+    return {"severity": sev, "label": label, "text": analysis[:1200],
+            "parse_failed": False}
 
 
 def _stub_review(lens: str, n: int) -> dict:
@@ -1652,7 +1753,9 @@ async def _call_vision_review(
     chat = LlmChat(
         api_key=api_key, session_id=session_id,
         system_message=_REVIEW_PROMPTS.get(lens, _REVIEW_PROMPTS["combined"]),
-    ).with_model("anthropic", model).with_effort("low")
+    ).with_model("anthropic", model).with_effort("low").with_json_schema(
+        _COMBINED_REVIEW_SCHEMA if lens == "combined" else _SINGLE_LENS_REVIEW_SCHEMA
+    )
     contents = [
         ImageContent(image_base64=base64.standard_b64encode(j).decode("ascii"))
         for j in jpeg_list
@@ -1673,14 +1776,7 @@ async def _call_vision_review(
     resp_obj = await asyncio.wait_for(
         chat.send_message(user_message), timeout=timeout_seconds,
     )
-    if isinstance(resp_obj, str):
-        text = resp_obj.strip()
-    elif hasattr(resp_obj, "text"):
-        text = str(getattr(resp_obj, "text") or "").strip()
-    elif hasattr(resp_obj, "content"):
-        text = str(getattr(resp_obj, "content") or "").strip()
-    else:
-        text = str(resp_obj).strip()
+    text = _reply_text(resp_obj)
     # pt.65: surface token usage so review_photos can debit the AI budget
     # like analyze_photo does. The gateway rarely returns structured usage,
     # so estimate the same way _call_anthropic_vision does: ~1600 image
@@ -1691,8 +1787,38 @@ async def _call_vision_review(
     if not in_tok and not out_tok:
         in_tok = 300 + 1600 * max(1, n)
         out_tok = max(1, len(text) // 4)
-    parsed = (_parse_combined_review_json(text) if lens == "combined"
-              else _parse_review_json(text))
+    _parse = _parse_combined_review_json if lens == "combined" else _parse_review_json
+    parsed = _parse(text)
+    if parsed.get("parse_failed"):
+        # The reply held no readable JSON. Never fall back to "All clear":
+        # ask once more in a fresh conversation, and if that reply is also
+        # unreadable, report a failure instead of a result.
+        log.warning("photo_ai: review reply was not readable JSON (lens=%s, %d chars); retrying once",
+                    lens, len(text))
+        retry_chat = LlmChat(
+            api_key=api_key, session_id=session_id + "-retry",
+            system_message=_REVIEW_PROMPTS.get(lens, _REVIEW_PROMPTS["combined"]),
+        ).with_model("anthropic", model).with_effort("low").with_json_schema(
+            _COMBINED_REVIEW_SCHEMA if lens == "combined" else _SINGLE_LENS_REVIEW_SCHEMA
+        )
+        retry_obj = await asyncio.wait_for(
+            retry_chat.send_message(user_message), timeout=timeout_seconds,
+        )
+        retry_text = _reply_text(retry_obj)
+        r_model, r_in, r_out = _usage_from_chat(retry_chat, retry_obj, model)
+        if not r_in and not r_out:
+            r_in = 300 + 1600 * max(1, n)
+            r_out = max(1, len(retry_text) // 4)
+        in_tok, out_tok = (in_tok or 0) + r_in, (out_tok or 0) + r_out
+        resp_model = r_model or resp_model
+        parsed = _parse(retry_text)
+        if parsed.get("parse_failed"):
+            log.warning("photo_ai: review reply unreadable twice (lens=%s); reporting failure", lens)
+            raise ReviewReplyUnreadable(
+                REVIEW_UNREADABLE_MESSAGE, input_tokens=in_tok, output_tokens=out_tok,
+                model=resp_model,
+            )
+    parsed.pop("parse_failed", None)
     return {"parsed": parsed, "model": resp_model,
             "input_tokens": in_tok, "output_tokens": out_tok}
 
@@ -1822,6 +1948,18 @@ async def review_photos(
     spec_index = await _project_spec_section_index(tenant_id, project_id) if lens == "combined" else []
     try:
         v = await _call_vision_review(jpeg_list=images, lens=lens, n=n, spec_index=spec_index)
+    except ReviewReplyUnreadable as exc:
+        # Both replies were unreadable: charge the tokens actually spent,
+        # then report a plain failure (never an "All clear").
+        if exc.input_tokens or exc.output_tokens:
+            try:
+                await increment_spend(tenant_id=tenant_id, input_tokens=exc.input_tokens,
+                                      output_tokens=exc.output_tokens, model=exc.model)
+            except Exception:
+                pass
+        return {"ok": False, "reason": "ai_reply_unreadable",
+                "detail": REVIEW_UNREADABLE_MESSAGE,
+                "message": REVIEW_UNREADABLE_MESSAGE}
     except Exception as exc:
         log.warning("photo_ai: review failed (%s): %s",
                     type(exc).__name__, exc)
