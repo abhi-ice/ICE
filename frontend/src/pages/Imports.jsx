@@ -3,6 +3,9 @@ import api from "../lib/api";
 import { useProjects } from "../lib/projects";
 import { toast } from "../components/ui/sonner";
 import { FileUp, Download, AlertTriangle } from "lucide-react";
+import { useRolePermissions } from "../lib/rolePermissions";
+
+export const IMPORTS_VIEW_ONLY_TEXT = "View only — your role can't import schedules.";
 
 const ACCEPTED_EXTS = ["xlsx", "csv", "mpp", "xer", "xml"];
 // Proxy/ingress in front of FastAPI typically caps at 50–100MB; cap at 75MB
@@ -11,6 +14,9 @@ const MAX_BYTES = 75 * 1024 * 1024;
 
 export default function Imports() {
   const { projects, activeId, setActiveId, loading } = useProjects();
+  // Regression 12/08/2026 #23: the read-only viewer can't import (the
+  // server refuses it), so the file picker and button are hidden.
+  const { isReadOnly } = useRolePermissions();
   const [file, setFile] = useState(null);
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState(0);
@@ -121,6 +127,11 @@ export default function Imports() {
           </button>
         </div>
 
+        {isReadOnly ? (
+          <div data-testid="imports-view-only" className="text-sm text-slate-600">
+            {IMPORTS_VIEW_ONLY_TEXT}
+          </div>
+        ) : (<>
         <input
           data-testid="imports-file"
           type="file"
@@ -151,6 +162,7 @@ export default function Imports() {
           className="h-9 px-4 rounded bg-primary text-primary-foreground text-sm disabled:opacity-50 hover:opacity-90">
           {busy ? "Uploading…" : "Import schedule"}
         </button>
+        </>)}
       </div>
 
       {last && (

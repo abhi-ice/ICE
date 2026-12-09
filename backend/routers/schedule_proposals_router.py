@@ -19,7 +19,7 @@ from database import get_db, tenant_filter
 from models import (
     ScheduleProposal, ScheduleProposalDecision, StrictModel, gen_id, utc_now,
 )
-from auth import require_tenant
+from auth import require_tenant, ensure_not_read_only
 from audit import write_audit
 from services.schedule_parser import parse_schedule_file
 from services.schedule_diff import compute_schedule_diff, auto_diff_on_approval
@@ -61,6 +61,9 @@ async def upload_schedule_proposal(
 
     A PM or admin must then call /approve to commit, or /reject to discard.
     """
+    # Regression 12/08/2026 #23: the read-only viewer may not import a
+    # schedule (the Imports page hides the picker for that role too).
+    ensure_not_read_only(ctx, "Your role can view schedules but not import them.")
     db = get_db()
     # Per-project access (2026-11-16): project_id arrives as a form field,
     # which the route-level check cannot see. require_project answers 404

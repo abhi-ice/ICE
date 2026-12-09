@@ -16,6 +16,7 @@ import { formatDateDisplay } from "../lib/dateUtil";
 import { AiHelpPanel } from "./SystemPages";
 import PageHelp from "../components/PageHelp";
 import PhotoLightbox from "../components/dr/PhotoLightbox";
+import { useRolePermissions } from "../lib/rolePermissions";
 
 export default function Photos() {
   const { activeId, projects } = useProjects();
@@ -174,6 +175,9 @@ function PhotoCard({ photo, drLabel, onOpen }) {
 function PhotoNewButton({ projectId }) {
   const navigate = useNavigate();
   const [routing, setRouting] = useState(false);
+  // Regression 12/08/2026 #23: read-only roles can't add photos to a
+  // report (the server refuses), so the button is hidden for them.
+  const { canWriteFieldRecords } = useRolePermissions();
   const click = async () => {
     if (routing || !projectId) return;
     setRouting(true);
@@ -190,10 +194,11 @@ function PhotoNewButton({ projectId }) {
       toast.error(e.response?.data?.detail || "Couldn't open today's daily report");
     } finally { setRouting(false); }
   };
+  if (!canWriteFieldRecords) return null;
   return (
     <button data-testid="photos-add-via-dr" onClick={click} disabled={routing}
       className="h-9 px-3 rounded bg-blue-600 text-white text-sm hover:bg-blue-700 disabled:opacity-50 inline-flex items-center gap-1">
-      {routing ? "Opening today's DR…" : "New on today's DR"}
+      {routing ? "Opening today's report…" : "New on today's report"}
     </button>
   );
 }

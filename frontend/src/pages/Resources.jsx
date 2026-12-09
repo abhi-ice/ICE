@@ -4,6 +4,35 @@ import { useEffect, useState } from "react";
 import CrudList from "../components/CrudList";
 import { useProjects } from "../lib/projects";
 import api from "../lib/api";
+import { useRolePermissions } from "../lib/rolePermissions";
+
+export const RESOURCES_VIEW_ONLY_TEXT = "View only — your role can't add or change these records.";
+
+// Regression 12/08/2026 #23: the read-only viewer saw Add crew / equipment /
+// people and the edit forms, which the server refuses. For that role the
+// list is shown without the Add, Edit and Delete buttons.
+export function resourceWriteProps(isReadOnly, entity) {
+  if (isReadOnly) {
+    return {
+      createEndpoint: null, patchEndpoint: null, deleteEndpoint: null,
+      extraActions: (
+        <span data-testid={`${entity}-view-only`} className="text-xs text-slate-500">
+          {RESOURCES_VIEW_ONLY_TEXT}
+        </span>
+      ),
+    };
+  }
+  return {
+    createEndpoint: `/${entity}`,
+    patchEndpoint: (r) => `/crud/${entity}/${r.id}`,
+    deleteEndpoint: (r) => `/crud/${entity}/${r.id}`,
+  };
+}
+
+function useResourceWriteProps(entity) {
+  const { isReadOnly } = useRolePermissions();
+  return resourceWriteProps(isReadOnly, entity);
+}
 
 const TRADE_OPTIONS = [
   "general", "concrete", "masonry", "steel", "framing", "drywall",
@@ -23,6 +52,7 @@ export function CrewsPage() {
   // Bucket H Phase 4 fix #2 -- home_project_id dropdown sourced from
   // the tenant's project list. Static fetch on mount; updates are
   // rare so we don't bother re-loading on each form open.
+  const writeProps = useResourceWriteProps("crews");
   const [projectOptions, setProjectOptions] = useState([
     { value: "", label: "(unassigned)" },
   ]);
@@ -46,9 +76,7 @@ export function CrewsPage() {
       subtitle="Self-perform and external crews. Each crew rolls up to a trade and has a target size."
       help="A crew is a group of workers organised by trade (e.g. 'Concrete Crew A — General contractor'). Tasks consume crews for cost forecasting and conflict detection. Use the AI copilot to add quickly: 'Create a new crew named Concrete Crew A, trade concrete, target size 6.'"
       listEndpoint="/crews"
-      createEndpoint="/crews"
-      patchEndpoint={(r) => `/crud/crews/${r.id}`}
-      deleteEndpoint={(r) => `/crud/crews/${r.id}`}
+      {...writeProps}
       testidPrefix="crews"
       columns={[
         { key: "name", label: "Name" },
@@ -88,15 +116,14 @@ export function CrewsPage() {
 }
 
 export function PeoplePage() {
+  const writeProps = useResourceWriteProps("people");
   return (
     <CrudList
       title="People"
       subtitle="Individuals tracked for attendance, prevailing-wage rates, and certifications."
       help="People are individuals on the project (workers, foremen, supers, PMs, QC, safety). Each can be linked to a crew, has a trade, and an hourly rate that drives cost forecasting. Quick add via copilot: 'Add person John Doe, foreman, trade electrical, hourly rate 68 dollars.'"
       listEndpoint="/people"
-      createEndpoint="/people"
-      patchEndpoint={(r) => `/crud/people/${r.id}`}
-      deleteEndpoint={(r) => `/crud/people/${r.id}`}
+      {...writeProps}
       testidPrefix="people"
       columns={[
         { key: "first_name", label: "First", render: (r) => `${r.first_name} ${r.last_name || ""}` },
@@ -123,15 +150,14 @@ export function PeoplePage() {
 }
 
 export function EquipmentPage() {
+  const writeProps = useResourceWriteProps("equipment");
   return (
     <CrudList
       title="Equipment"
       subtitle="Owned and rented equipment with hourly rates."
       help="Equipment is heavy machinery (excavator, crane, lift) or specialised tools (welder, saw). Each piece has an asset tag, type, and hourly rate. Self-perform vs rental flag drives cost forecasting and the marketplace 'equipment_rental' postings."
       listEndpoint="/equipment"
-      createEndpoint="/equipment"
-      patchEndpoint={(r) => `/crud/equipment/${r.id}`}
-      deleteEndpoint={(r) => `/crud/equipment/${r.id}`}
+      {...writeProps}
       testidPrefix="equipment"
       columns={[
         { key: "asset_tag", label: "Asset tag" },
@@ -158,15 +184,14 @@ export function EquipmentPage() {
 }
 
 export function CertificationsPage() {
+  const writeProps = useResourceWriteProps("certifications");
   return (
     <CrudList
       title="Certifications"
       subtitle="Trade certifications, OSHA cards, MEP licences. Linked to people."
       help="Certifications track regulatory requirements per worker (e.g. OSHA 30, journeyman electrician licence, asbestos abatement). The platform warns when a person without a required cert is assigned to a task that needs it."
       listEndpoint="/certifications"
-      createEndpoint="/certifications"
-      patchEndpoint={(r) => `/crud/certifications/${r.id}`}
-      deleteEndpoint={(r) => `/crud/certifications/${r.id}`}
+      {...writeProps}
       testidPrefix="certs"
       columns={[
         { key: "name", label: "Certification" },

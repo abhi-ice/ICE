@@ -25,6 +25,7 @@ import { Button } from "../components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from "../components/ui/dialog";
 import { toast } from "../components/ui/sonner";
 import { getUser } from "../lib/auth";
+import { submittalPermissions, SUBMITTALS_VIEW_ONLY_TEXT } from "../lib/submittalPermissions";
 import JigsawField from "../components/forms/JigsawField";
 import FieldLabel from "../components/forms/FieldLabel";
 // CPM Part G (2026-05-15) -- submittal SLA dates (submitted_to_ae_at,
@@ -144,6 +145,8 @@ function RegisterTab() {
   const [filterSlaStatus, setFilterSlaStatus] = useState("");
   const userRole = (getUser()?.role || "").toLowerCase();
   const isAdminOrPm = ["admin", "pm"].includes(userRole);
+  // Regression 12/08/2026 #23: hide the buttons the server would refuse.
+  const perms = submittalPermissions(userRole);
 
   const load = async () => {
     if (!activeId) return;
@@ -296,6 +299,7 @@ function RegisterTab() {
             className="h-8 max-md:min-h-[44px] max-md:min-w-[44px] px-2 rounded border border-slate-200 bg-white text-xs inline-flex items-center gap-1 hover:bg-slate-50">
             <RefreshCw className={`h-3 w-3 ${loading ? "animate-spin" : ""}`} />
           </button>
+          {perms.canCreate && (
           <Dialog open={open} onOpenChange={setOpen}>
             <DialogTrigger asChild>
               {/* pt.40: primary sbtn, no Plus icon, meaningful label. */}
@@ -372,8 +376,16 @@ function RegisterTab() {
               </div>
             </DialogContent>
           </Dialog>
+          )}
         </div>
       </div>
+
+      {!perms.canChangeAnything && (
+        <div data-testid="submittals-view-only"
+          className="text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded p-2">
+          {SUBMITTALS_VIEW_ONLY_TEXT}
+        </div>
+      )}
 
       {loading && filtered.length === 0 ? (
         <div className="space-y-2" data-testid="register-loading">
@@ -386,8 +398,8 @@ function RegisterTab() {
           <FileSignature className="h-5 w-5 mx-auto mb-1 text-slate-400" />
           <div className="font-medium">No submittals match these filters.</div>
           <div className="text-xs mt-1">
-            Use "New submittal" above or upload a spec PDF — submittals auto-generate
-            from "1.4 SUBMITTALS" paragraphs.
+            {perms.canCreate ? "Use \"New submittal\" above, or upload" : "Uploading"} a specification PDF also creates submittals
+            from its "1.4 SUBMITTALS" paragraphs.
           </div>
         </div>
       ) : (
@@ -406,7 +418,7 @@ function RegisterTab() {
                 {filtered.map((s) =>
                   <RegisterRow key={s.id} s={s}
                     taskById={taskById} userRole={userRole}
-                    isAdminOrPm={isAdminOrPm} onChanged={load}
+                    isAdminOrPm={isAdminOrPm} perms={perms} onChanged={load}
                     onSubmitToAe={submitToAe} onPauseResume={pauseResume}
                     onOpenEdit={() => setEditing(s)} />
                 )}
@@ -418,7 +430,7 @@ function RegisterTab() {
             data-testid="register-mobile-cards">
             {filtered.map((s) =>
               <RegisterCard key={s.id} s={s} userRole={userRole}
-                isAdminOrPm={isAdminOrPm} onChanged={load}
+                isAdminOrPm={isAdminOrPm} perms={perms} onChanged={load}
                 onSubmitToAe={submitToAe} onPauseResume={pauseResume}
                 onOpenEdit={() => setEditing(s)} />
             )}
@@ -429,7 +441,7 @@ function RegisterTab() {
       {editing && (
         <EditSubmittalDialog submittal={editing}
           onClose={() => setEditing(null)} onSaved={load}
-          userRole={userRole} isAdminOrPm={isAdminOrPm} />
+          userRole={userRole} isAdminOrPm={isAdminOrPm} perms={perms} />
       )}
     </div>
   );
@@ -448,7 +460,7 @@ function SlaPill({ status }) {
 }
 
 
-function RegisterRow({ s, taskById, isAdminOrPm, onSubmitToAe, onPauseResume, onOpenEdit }) {
+function RegisterRow({ s, taskById, perms = submittalPermissions(""), onSubmitToAe, onPauseResume, onOpenEdit }) {
   return (
     <tr data-testid={`sub-row-${s.submittal_number}`}>
       <td className="font-mono text-xs">
@@ -498,14 +510,14 @@ function RegisterRow({ s, taskById, isAdminOrPm, onSubmitToAe, onPauseResume, on
       <td className="text-xs">{(s.status || "").replace(/_/g, " ")}</td>
       <td>
         <div className="flex items-center gap-1">
-          {s.status === "not_yet_submitted" && (
+          {perms.canSubmitToAe && s.status === "not_yet_submitted" && (
             <button data-testid={`sub-submit-${s.submittal_number}`}
               onClick={() => onSubmitToAe(s)} title="Submit to A/E"
               className="h-6 px-1 rounded bg-blue-600 text-white text-xs hover:bg-blue-700">
               <Send className="h-3 w-3" />
             </button>
           )}
-          {isAdminOrPm && s.submitted_to_ae_at && (
+          {perms.canPauseOrAssign && s.submitted_to_ae_at && (
             <button data-testid={`sub-pause-${s.submittal_number}`}
               onClick={() => onPauseResume(s)}
               title={s.sla_status === "paused" ? "Resume SLA" : "Pause SLA"}
@@ -516,7 +528,9 @@ function RegisterRow({ s, taskById, isAdminOrPm, onSubmitToAe, onPauseResume, on
             </button>
           )}
           <button data-testid={`sub-edit-${s.submittal_number}`}
-            onClick={onOpenEdit} title="Edit + assign reviewer + record event"
+            onClick={onOpenEdit}
+            title={perms.canChangeAnything ? "Open: edit, assign reviewer, record event" : "View timeline"}
+            aria-label={perms.canChangeAnything ? "Open submittal" : "View submittal timeline"}
             className="h-6 px-1 rounded border border-slate-200 bg-white text-slate-700 text-xs hover:bg-slate-50">
             <ChevronRight className="h-3 w-3" />
           </button>
@@ -527,7 +541,7 @@ function RegisterRow({ s, taskById, isAdminOrPm, onSubmitToAe, onPauseResume, on
 }
 
 
-function RegisterCard({ s, isAdminOrPm, onSubmitToAe, onPauseResume, onOpenEdit }) {
+function RegisterCard({ s, perms = submittalPermissions(""), onSubmitToAe, onPauseResume, onOpenEdit }) {
   return (
     <div data-testid={`sub-card-${s.submittal_number}`}
       className="bg-white border border-slate-200 rounded p-2 text-xs space-y-1">
@@ -548,14 +562,14 @@ function RegisterCard({ s, isAdminOrPm, onSubmitToAe, onPauseResume, onOpenEdit 
         </div>
       </div>
       <div className="flex items-center gap-1 pt-1 border-t border-slate-100">
-        {s.status === "not_yet_submitted" && (
+        {perms.canSubmitToAe && s.status === "not_yet_submitted" && (
           <button onClick={() => onSubmitToAe(s)}
             data-testid={`sub-card-submit-${s.submittal_number}`}
             className="h-7 max-md:min-h-[44px] px-2 rounded bg-blue-600 text-white text-xs inline-flex items-center gap-1 hover:bg-blue-700">
             <Send className="h-3 w-3" /> Submit
           </button>
         )}
-        {isAdminOrPm && s.submitted_to_ae_at && (
+        {perms.canPauseOrAssign && s.submitted_to_ae_at && (
           <button onClick={() => onPauseResume(s)}
             className="h-7 max-md:min-h-[44px] px-2 rounded border border-slate-200 bg-white text-slate-700 text-xs inline-flex items-center gap-1">
             {s.sla_status === "paused"
@@ -565,7 +579,7 @@ function RegisterCard({ s, isAdminOrPm, onSubmitToAe, onPauseResume, onOpenEdit 
         )}
         <button onClick={onOpenEdit}
           className="h-7 max-md:min-h-[44px] px-2 rounded border border-slate-200 bg-white text-slate-700 text-xs inline-flex items-center gap-1 ml-auto">
-          <ChevronRight className="h-3 w-3" /> Edit
+          <ChevronRight className="h-3 w-3" /> {perms.canChangeAnything ? "Edit" : "View"}
         </button>
       </div>
     </div>
@@ -573,7 +587,7 @@ function RegisterCard({ s, isAdminOrPm, onSubmitToAe, onPauseResume, onOpenEdit 
 }
 
 
-function EditSubmittalDialog({ submittal, onClose, onSaved, userRole, isAdminOrPm }) {
+function EditSubmittalDialog({ submittal, onClose, onSaved, userRole, isAdminOrPm, perms = submittalPermissions(userRole) }) {
   const [form, setForm] = useState({
     title: submittal.title || "",
     type: submittal.type || "product_data",
@@ -597,7 +611,9 @@ function EditSubmittalDialog({ submittal, onClose, onSaved, userRole, isAdminOrP
   const [eventNotes, setEventNotes] = useState("");
   const [busy, setBusy] = useState(false);
   const [events, setEvents] = useState([]);
-  const [tab, setTab] = useState("edit");
+  // Read-only roles open straight on the timeline (regression 12/08 #23).
+  const [tab, setTab] = useState(
+    perms.canEditFields ? "edit" : (perms.canRecordEvent ? "event" : "timeline"));
 
   // CPM Part K-6 -- linked task ids for the hybrid input. Submittals
   // link via singular schedule_activity_id; the component takes an
@@ -697,6 +713,7 @@ function EditSubmittalDialog({ submittal, onClose, onSaved, userRole, isAdminOrP
           </DialogTitle>
         </DialogHeader>
         <div className="flex border-b border-slate-200 text-sm overflow-x-auto">
+          {perms.canEditFields && (
           <button onClick={() => setTab("edit")}
             data-testid="edit-tab-fields"
             className={`px-3 py-2 -mb-px border-b-2 whitespace-nowrap ${tab === "edit"
@@ -704,6 +721,8 @@ function EditSubmittalDialog({ submittal, onClose, onSaved, userRole, isAdminOrP
               : "border-transparent text-slate-600"}`}>
             Fields
           </button>
+          )}
+          {perms.canRecordEvent && (
           <button onClick={() => setTab("event")}
             data-testid="edit-tab-event"
             className={`px-3 py-2 -mb-px border-b-2 whitespace-nowrap ${tab === "event"
@@ -711,7 +730,8 @@ function EditSubmittalDialog({ submittal, onClose, onSaved, userRole, isAdminOrP
               : "border-transparent text-slate-600"}`}>
             Record event
           </button>
-          {isAdminOrPm && (
+          )}
+          {perms.canPauseOrAssign && (
             <button onClick={() => setTab("reviewer")}
               data-testid="edit-tab-reviewer"
               className={`px-3 py-2 -mb-px border-b-2 whitespace-nowrap ${tab === "reviewer"
@@ -729,7 +749,7 @@ function EditSubmittalDialog({ submittal, onClose, onSaved, userRole, isAdminOrP
           </button>
         </div>
 
-        {tab === "edit" && (
+        {tab === "edit" && perms.canEditFields && (
           <div className="space-y-3 text-sm">
             <div>
               <label className="field-label">Title</label>
@@ -839,7 +859,7 @@ function EditSubmittalDialog({ submittal, onClose, onSaved, userRole, isAdminOrP
           </div>
         )}
 
-        {tab === "event" && (
+        {tab === "event" && perms.canRecordEvent && (
           <div className="space-y-3 text-sm">
             <div>
               <FieldLabel required className="field-label">Event type</FieldLabel>
@@ -868,7 +888,7 @@ function EditSubmittalDialog({ submittal, onClose, onSaved, userRole, isAdminOrP
           </div>
         )}
 
-        {tab === "reviewer" && isAdminOrPm && (
+        {tab === "reviewer" && perms.canPauseOrAssign && (
           <div className="space-y-3 text-sm">
             <div>
               <FieldLabel required className="field-label">Reviewer user_id</FieldLabel>
