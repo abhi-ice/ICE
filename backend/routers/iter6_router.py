@@ -45,6 +45,112 @@ def _html_escape(s: str | None) -> str:
             .replace(">", "&gt;").replace('"', "&quot;"))
 
 
+# Who signs an exported report, in order: who submitted it, who prepared
+# it, who opened it, who created it.
+SIGNER_FIELDS = ("submitted_by", "prepared_by", "opened_by", "created_by")
+
+
+async def report_signer_name(db, tenant_id: str, dr: dict) -> str:
+    """The name printed on the report's signature line: the first recorded
+    person (SIGNER_FIELDS) whose name is on file. Blank when none is, so the
+    copy has an empty line to sign -- never the name of whoever happens to
+    download it (12/08/2026 regression: the signature changed per viewer)."""
+    ids = [dr.get(f) for f in SIGNER_FIELDS if dr.get(f)]
+    if not ids:
+        return ""
+    names: dict = {}
+    for u in await db.users.find(
+            tenant_filter(tenant_id, {"id": {"$in": list(dict.fromkeys(ids))}}),
+            {"_id": 0, "id": 1, "full_name": 1}).to_list(len(ids)):
+        nm = (u.get("full_name") or "").strip()
+        if nm:
+            names[u["id"]] = nm
+    return next((names[i] for i in ids if i in names), "")
+
+
+def weather_line(dr: dict) -> str:
+    """The PDF weather line, rounded like the report screen: whole degrees,
+    whole mph, precipitation to 2 decimals. A value nobody entered is left
+    out (no 'precip 0in' for a blank field)."""
+    def _whole(f: float) -> str:
+        # Half rounds up, as the screen's Math.round does (82.5 -> 83).
+        return str(int(math.floor(f + 0.5)))
+
+    def num(v):
+        if v is None or v == "" or isinstance(v, bool):
+            return None
+        try:
+            f = float(v)
+        except (TypeError, ValueError):
+            return None
+        return f if math.isfinite(f) else None
+
+    parts = [str(dr.get("weather_conditions") or "").strip() or "Conditions not recorded"]
+    hi, lo = num(dr.get("weather_temp_high_f")), num(dr.get("weather_temp_low_f"))
+    if hi is not None or lo is not None:
+        temps = []
+        if hi is not None:
+            temps.append(f"high {_whole(hi)}°F")
+        if lo is not None:
+            temps.append(f"low {_whole(lo)}°F")
+        parts.append(" / ".join(temps))
+    pr = num(dr.get("weather_precipitation_in"))
+    if pr is not None:
+        parts.append(f"precipitation {pr:.2f} in")
+    wind = num(dr.get("weather_wind_mph"))
+    if wind is not None:
+        parts.append(f"wind {_whole(wind)} mph")
+    return " · ".join(parts)
+
+
+# The keys an audit entry keeps a change reason under (same list as
+# services.post_approval_changes).
+_AUDIT_REASON_KEYS = ("edit_reason", "add_reason", "reason", "last_edit_reason")
+
+# Audit operations in plain words for the PDF's audit trail.
+_AUDIT_CHANGE_WORDS = {
+    "INSERT": "Created",
+    "UPDATE": "Changed",
+    "DELETE": "Deleted",
+    "EVENT_EDITED_POST_SUBMIT": "Changed after submit",
+    "EVENT_ADDED_POST_SUBMIT": "Added after submit",
+    "EVENT_DELETED_POST_SUBMIT": "Removed after submit",
+    "ACTIVITY_GRID_EDITED_POST_SUBMIT": "Activity changed after submit",
+    "ACTIVITY_GRID_DELETED_POST_SUBMIT": "Activity removed after submit",
+    "REPORT_EDITED_POST_SUBMIT": "Report changed after submit",
+}
+
+
+def audit_change_label(a: dict) -> str:
+    from services.date_format import plain_code
+    op = str(a.get("op") or "").strip()
+    return _AUDIT_CHANGE_WORDS.get(op.upper()) or plain_code(op)
+
+
+def _audit_reason(a: dict) -> str:
+    if isinstance(a.get("reason"), str) and a["reason"].strip():
+        return a["reason"].strip()
+    from services.post_approval_changes import reason_of
+    return reason_of(a) or ""
+
+
+async def _post_submit_entries(db, tenant_id: str, dr: dict) -> list:
+    """The audit entries for changes made to a submitted or approved report
+    since it was submitted (newest first, at most 20), each with its
+    reason. Reuses services.post_approval_changes' matching (records filed
+    on the report, removed records that name it) with the submit time as
+    the starting point."""
+    if dr.get("status") not in ("submitted", "approved"):
+        return []
+    since = dr.get("submitted_at") or dr.get("approved_at")
+    if not since:
+        return []
+    from services.post_approval_changes import post_approval_changes
+    found = await post_approval_changes(
+        db, tenant_id, {**dr, "status": "approved", "approved_at": since})
+    return list((found or {}).get("entries") or [])
+
+
 @router.get("/daily-reports/{daily_report_id}/pdf-rich")
 async def export_daily_report_pdf(
     daily_report_id: str,
@@ -75,19 +181,8 @@ async def export_daily_report_pdf(
 
     # Feature DR Header Auto-Population (2026-05-20) -- the formal
     # signature on an exported DR is the canonical submitter (or the
-    # preparer for a still-draft DR); falls back to the exporter only
-    # when neither is set. Avoids the signature line changing per-viewer
-    # when the report is re-exported later by a different user.
-    signer_id = dr.get("submitted_by") or dr.get("prepared_by")
-    signer_name = ""
-    if signer_id:
-        _u = await db.users.find_one(
-            tenant_filter(ctx["tenant_id"], {"id": signer_id}),
-            {"_id": 0, "full_name": 1},
-        )
-        signer_name = (_u or {}).get("full_name", "") or ""
-    if not signer_name:
-        signer_name = (ctx.get("user") or {}).get("full_name", "") or ""
+    # preparer for a still-draft DR).
+    signer_name = await report_signer_name(db, ctx["tenant_id"], dr)
 
     grid = await db.daily_report_activities.find(
         {"daily_report_id": daily_report_id}, {"_id": 0},
@@ -142,8 +237,23 @@ async def export_daily_report_pdf(
             "table_name": "daily_reports",
             "record_id": daily_report_id,
         }),
-        {"_id": 0, "created_at": 1, "op": 1, "actor_id": 1},
+        {"_id": 0, "created_at": 1, "op": 1, "actor_id": 1, "table_name": 1,
+         "record_id": 1, **{f"after_data.{k}": 1 for k in _AUDIT_REASON_KEYS}},
     ).sort("created_at", -1).limit(50).to_list(50)
+    # Changes made after the report was submitted (rows, delays, photos ...
+    # are audited on their own records), each with its reason (12/08/2026
+    # regression: the trail listed only the report's own entries, with
+    # user ID numbers and no reasons). Internal copy only, for the same
+    # people who see the "Changed after approval" note.
+    from services.post_approval_changes import may_see as _may_see_changes
+    if mode == "internal" and _may_see_changes(ctx, dr):
+        _seen = {(a.get("op"), a.get("record_id"), str(a.get("created_at"))) for a in audit_log}
+        for e in await _post_submit_entries(db, ctx["tenant_id"], dr):
+            k = (e.get("op"), e.get("record_id"), str(e.get("created_at")))
+            if k not in _seen:
+                _seen.add(k)
+                audit_log.append(e)
+        audit_log.sort(key=lambda a: str(a.get("created_at") or ""), reverse=True)
     # Conversations logged on this report (2026-11-30), internal copy only.
     coordination = await db.coordination_events.find(
         tenant_filter(ctx["tenant_id"], {"linked_daily_report_id": daily_report_id,
@@ -154,7 +264,7 @@ async def export_daily_report_pdf(
     _actor_ids = list({a.get("actor_id") for a in audit_log if a.get("actor_id")})
     actor_names: dict = {}
     if _actor_ids:
-        for u in await db.users.find({"id": {"$in": _actor_ids}},
+        for u in await db.users.find(tenant_filter(ctx["tenant_id"], {"id": {"$in": _actor_ids}}),
                                      {"_id": 0, "id": 1, "full_name": 1, "email": 1}).to_list(len(_actor_ids)):
             actor_names[u["id"]] = u.get("full_name") or u.get("email") or "Unknown person"
     from services.date_format import format_date_mmddyyyy as _fmt_date, format_datetime_display as _fmt_dt, plain_code as _plain
@@ -386,12 +496,13 @@ async def export_daily_report_pdf(
             f"<div class='photo-meta'>{captured}</div></div>"
         )
     photo_html = "".join(photo_cards) or "<div class='muted'>No photos.</div>"
-    _AUDIT_OPS = {"INSERT": "Created", "UPDATE": "Changed", "DELETE": "Deleted"}
     audit_html = event_rows(
         audit_log,
-        fields=[lambda a: _AUDIT_OPS.get(str(a.get("op") or "").upper()) or _plain(a.get("op")),
+        fields=[audit_change_label,
+                lambda a: _plain(a.get("table_name")) if a.get("table_name") else "—",
                 lambda a: actor_names.get(a.get("actor_id")) or ("Unknown person" if a.get("actor_id") else "—"),
-                lambda a: _fmt_dt(a.get("created_at"), _site_tz)],
+                lambda a: _fmt_dt(a.get("created_at"), _site_tz),
+                lambda a: _audit_reason(a) or "—"],
     )
 
     reminder_html = ""
@@ -473,10 +584,7 @@ h2 {{ font-size: 11pt; margin: 18px 0 6px; color: #1e293b; border-bottom: 1px so
 <div class='meta'>Date: <b>{_html_escape(_fmt_date(dr['report_date']))}</b> · Status: <span class='pill'>{_html_escape(_plain(dr['status']))}</span></div>
 {changed_html}
 <div class='banner'>
-  <b>Weather:</b> {_html_escape(dr.get('weather_conditions') or 'n/a')} ·
-  high {_html_escape(dr.get('weather_temp_high_f') or '—')}°F / low {_html_escape(dr.get('weather_temp_low_f') or '—')}°F ·
-  precip {_html_escape(dr.get('weather_precipitation_in') or 0)}in ·
-  wind {_html_escape(dr.get('weather_wind_mph') or '—')}mph
+  <b>Weather:</b> {_html_escape(weather_line(dr))}
 </div>
 
 {reminder_html}
@@ -522,7 +630,7 @@ h2 {{ font-size: 11pt; margin: 18px 0 6px; color: #1e293b; border-bottom: 1px so
 
 {"<h2>Notes</h2><div>" + _html_escape(dr.get('notes') or '').replace(chr(10), '<br/>') + "</div>" if dr.get('notes') else ""}
 
-{("<h2>Audit trail (" + str(len(audit_log)) + ")</h2><table><thead><tr><th>Change</th><th>Who</th><th>When</th></tr></thead><tbody>" + audit_html + "</tbody></table>") if is_internal else ""}
+{("<h2>Audit trail (" + str(len(audit_log)) + ")</h2><table><thead><tr><th>Change</th><th>Record</th><th>Who</th><th>When</th><th>Reason</th></tr></thead><tbody>" + audit_html + "</tbody></table>") if is_internal else ""}
 </body></html>"""
     pdf = await arender_pdf(html)
     suffix = "internal" if is_internal else "external"

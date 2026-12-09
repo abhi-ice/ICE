@@ -567,6 +567,9 @@ def _empty(mode: str, notice: Optional[str]) -> dict:
     return {"count": 0, "mode": mode, "results": [], "notice": notice}
 
 
+_ISO_DATE_IN_TEXT = re.compile(r"(?<![\d-])(\d{4})-(\d{2})-(\d{2})(?![\d-])")
+
+
 def _label(h: dict) -> str:
     """The record's title (or the first part of its header), on one line and
     at most LABEL_CHARS long, so eight results stay well inside the
@@ -574,6 +577,10 @@ def _label(h: dict) -> str:
     raw = (h.get("title") or "").strip() or (h.get("header") or "").split("|")[0].strip() \
         or (h.get("kind") or "record").replace("_", " ")
     s = " ".join(str(raw).split())
+    # Stored titles keep the ISO date the index filters on ("Daily report
+    # 2025-12-13"); people read MM/DD/YYYY (12/08/2026 regression). Done
+    # here, at display, so nothing has to be re-indexed.
+    s = _ISO_DATE_IN_TEXT.sub(lambda m: f"{m.group(2)}/{m.group(3)}/{m.group(1)}", s)
     if len(s) <= LABEL_CHARS:
         return s
     cut = s[:LABEL_CHARS - 1]

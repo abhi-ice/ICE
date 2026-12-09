@@ -63,7 +63,9 @@ def monday_of(d: date) -> date:
 
 
 def _mdy(d: Optional[date]) -> str:
-    return f"{d.month}/{d.day}/{d.strftime('%y')}" if d else ""
+    # MM/DD/YYYY wherever a full date is shown (12/08/2026 regression:
+    # the header read "12/7/26").
+    return d.strftime("%m/%d/%Y") if d else ""
 
 
 async def _calendar(db, tenant_id: str, project: dict):
@@ -271,7 +273,7 @@ def render_grid_xlsx(g: dict) -> bytes:
     ws.merge_cells(start_row=r0, start_column=9, end_row=r0, end_column=15)
     for i, d in enumerate(g["days"]):
         ws.cell(row=r0 + 1, column=2 + i, value=DAY_NAMES[d.weekday()])
-        ws.cell(row=r0 + 2, column=2 + i, value=f"{d.month}/{d.day}")
+        ws.cell(row=r0 + 2, column=2 + i, value=d.strftime("%m/%d"))
     for rr in range(r0, r0 + 3):
         for cc in range(1, 16):
             c = ws.cell(row=rr, column=cc)
@@ -337,7 +339,7 @@ def render_grid_xlsx(g: dict) -> bytes:
 # ---------------------------------------------------------------- PDF
 def _grid_pdf_html(g: dict) -> tuple[str, str]:
     e = lambda s: _html.escape(str(s or ""))
-    head_days = "".join(f"<th class='{'' if w else 'off'}'>{DAY_NAMES[d.weekday()]}<br>{d.month}/{d.day}</th>"
+    head_days = "".join(f"<th class='{'' if w else 'off'}'>{DAY_NAMES[d.weekday()]}<br>{d.strftime('%m/%d')}</th>"
                         for d, w in zip(g["days"], g["working"]))
     body = ""
     data_rows = g["rows"] or [{"name": "(no field work scheduled in this period)", "marks": [False] * 14}]

@@ -114,9 +114,13 @@ def test_tasks_xlsx_dates_are_mm_dd_yyyy():
     }
     ws = openpyxl.load_workbook(io.BytesIO(te.render_tasks_xlsx(payload))).active
     col = {key: i for i, (key, _) in enumerate(te.TASKS_COLUMNS, start=1)}
-    assert ws.cell(row=3, column=col["planned_start"]).value == "11/02/2026"
-    assert ws.cell(row=3, column=col["planned_finish"]).value == "12/04/2026"
-    assert ws.cell(row=3, column=col["impacted_finish"]).value == "12/18/2026"
+    # 12/08/2026: real Excel dates, shown as MM/DD/YYYY.
+    import datetime as _dt
+    for key, want in (("planned_start", _dt.datetime(2026, 11, 2)),
+                      ("planned_finish", _dt.datetime(2026, 12, 4)),
+                      ("impacted_finish", _dt.datetime(2026, 12, 18))):
+        c = ws.cell(row=3, column=col[key])
+        assert c.value == want and c.number_format == "mm/dd/yyyy"
     assert "11/30/2026" in ws.cell(row=1, column=1).value
     assert "T18:05" not in ws.cell(row=1, column=1).value
 

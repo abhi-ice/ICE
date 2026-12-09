@@ -667,6 +667,24 @@ def _display_date(v: Any) -> str:
     return format_date_mmddyyyy(v, default="")
 
 
+# Excel shows these cells as MM/DD/YYYY whatever the reader's settings.
+XLSX_DATE_NUMBER_FORMAT = "mm/dd/yyyy"
+
+
+def _set_xlsx_date_cell(cell, val: Any) -> None:
+    """Write a schedule date as a real Excel date (sorts and filters as a
+    date) shown as MM/DD/YYYY (12/08/2026 regression: the cells were text).
+    A value that is not a readable date is written as text, as before."""
+    from services.xlsx_safe import set_text_cell
+    d = val if isinstance(val, date) and not isinstance(val, datetime) else (
+        val.date() if isinstance(val, datetime) else _parse_iso_date(str(val)))
+    if d is None:
+        set_text_cell(cell, _display_date(val) or str(val))
+        return
+    cell.value = d
+    cell.number_format = XLSX_DATE_NUMBER_FORMAT
+
+
 def render_tasks_xlsx(payload: dict) -> bytes:
     _proj = payload.get('project') or {}
     return _render_xlsx(
@@ -752,14 +770,15 @@ def _render_xlsx(
             val = row.get(key)
             # Coerce None to empty string for cell display; booleans
             # render as TRUE / FALSE which is fine.
-            if val is None:
-                val = ""
-            elif key in _XLSX_DATE_COLUMN_KEYS:
-                val = _display_date(val)
             cell = ws.cell(row=ri, column=ci)
-            # Task names / codes are typed by users: never let them
-            # become live formulas in the spreadsheet.
-            set_text_cell(cell, val)
+            if val is None:
+                set_text_cell(cell, "")
+            elif key in _XLSX_DATE_COLUMN_KEYS:
+                _set_xlsx_date_cell(cell, val)
+            else:
+                # Task names / codes are typed by users: never let them
+                # become live formulas in the spreadsheet.
+                set_text_cell(cell, val)
             if flagged:
                 cell.fill = at_risk_fill
 
@@ -779,10 +798,11 @@ def _render_xlsx(
             flagged = at_risk_key and bool(row.get(at_risk_key))
             for ci, (key, _) in enumerate(columns, start=1):
                 val = row.get(key)
-                if val is not None and key in _XLSX_DATE_COLUMN_KEYS:
-                    val = _display_date(val)
                 cell = ws.cell(row=next_row, column=ci)
-                set_text_cell(cell, "" if val is None else val)
+                if val is not None and key in _XLSX_DATE_COLUMN_KEYS:
+                    _set_xlsx_date_cell(cell, val)
+                else:
+                    set_text_cell(cell, "" if val is None else val)
                 if flagged:
                     cell.fill = at_risk_fill
             next_row += 1

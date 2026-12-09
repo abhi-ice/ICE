@@ -72,6 +72,19 @@ def _filter_hash(filters: dict) -> str:
 # Audit Extract
 # =====================================================================
 
+async def _people_names(db, tenant_id: str, user_ids: list) -> dict:
+    """{user id: display name} for the company's own users (same rule as
+    the Audit log page, routers.system_router._actor_names)."""
+    out: dict = {}
+    for u in await db.users.find(
+            tenant_filter(tenant_id, {"id": {"$in": list(user_ids)}}),
+            {"_id": 0, "id": 1, "full_name": 1, "name": 1, "email": 1}).to_list(len(user_ids)):
+        label = (u.get("full_name") or u.get("name") or u.get("email") or "").strip()
+        if label:
+            out[u["id"]] = label
+    return out
+
+
 async def gather_audit_extract(
     *, tenant_id: str, project_id: str,
     date_range_start: Optional[str] = None,
@@ -176,6 +189,16 @@ async def gather_audit_extract(
             if r.get(field):
                 r[field] = redact_secrets(r[field], extra)
 
+    # People's names and the project's clock for the readable columns
+    # (12/08/2026 regression: the CSV showed user ID numbers only).
+    actor_ids = sorted({r.get("actor_id") for r in rows if r.get("actor_id")})
+    actor_names = await _people_names(db, tenant_id, actor_ids) if actor_ids else {}
+    project_tz = None
+    if project_id:
+        _p = await db.projects.find_one(tenant_filter(tenant_id, {"id": project_id}),
+                                        {"_id": 0, "timezone": 1})
+        project_tz = (_p or {}).get("timezone")
+
     return {
         "tenant_id": tenant_id,
         "project_id": project_id,
@@ -195,17 +218,35 @@ async def gather_audit_extract(
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "rows": rows,
         "count": len(rows),
+        "actor_names": actor_names,
+        "project_timezone": project_tz,
         "hash_chain_intact": chain_intact,
         "chain_gaps": chain_gaps,
     }
 
 
+def _actor_label(payload: dict, actor_id: Optional[str]) -> str:
+    """The person's name; 'Unknown person' for an id no longer on file."""
+    if not actor_id:
+        return ""
+    return (payload.get("actor_names") or {}).get(actor_id) or "Unknown person"
+
+
+def _audit_when(payload: dict, v: Any) -> str:
+    """MM/DD/YYYY h:mm AM on the project's clock."""
+    from services.date_format import format_datetime_display
+    return format_datetime_display(v, payload.get("project_timezone"), default="")
+
+
 def render_audit_csv(payload: dict) -> bytes:
     buf = io.StringIO()
     w = csv.writer(buf)
+    # The stored values stay in the first columns (spreadsheets and the
+    # hash check read them); "When" and "Person" are the readable copies
+    # (12/08/2026 regression: user ID numbers instead of names).
     w.writerow([
         "created_at", "op", "table_name", "record_id",
-        "actor_id", "hash", "prev_hash",
+        "actor_id", "hash", "prev_hash", "When", "Person",
     ])
     for r in payload.get("rows") or []:
         # escape_row: record ids / table names can carry user text; keep
@@ -218,6 +259,8 @@ def render_audit_csv(payload: dict) -> bytes:
             r.get("actor_id") or "",
             (r.get("hash") or "")[:64],
             (r.get("prev_hash") or "")[:64],
+            _audit_when(payload, r.get("created_at")),
+            _actor_label(payload, r.get("actor_id")),
         ]))
     return buf.getvalue().encode("utf-8")
 
@@ -233,7 +276,7 @@ def render_audit_docx(payload: dict) -> bytes:
     doc.add_heading("Audit Log Extract", level=0)
     p = doc.add_paragraph()
     p.add_run(
-        f"Generated: {payload.get('generated_at', '')}  ·  "
+        f"Generated: {_audit_when(payload, payload.get('generated_at'))}  ·  "
         f"Rows: {payload.get('count', 0)}  ·  "
         f"Project: {payload.get('project_id') or '(tenant-wide)'}"
     ).italic = True
@@ -277,16 +320,16 @@ def render_audit_docx(payload: dict) -> bytes:
         t.style = "Light Grid Accent 1"
         hdr = t.rows[0].cells
         for i, label in enumerate([
-            "When", "Op", "Table", "Record", "Actor", "Hash",
+            "When", "Change", "Table", "Record", "Person", "Hash",
         ]):
             hdr[i].text = label
         for ridx, r in enumerate(rows[:1000], start=1):
             cells = t.rows[ridx].cells
-            cells[0].text = r.get("created_at") or ""
+            cells[0].text = _audit_when(payload, r.get("created_at"))
             cells[1].text = r.get("op") or ""
             cells[2].text = r.get("table_name") or ""
             cells[3].text = (r.get("record_id") or "")[:36]
-            cells[4].text = (r.get("actor_id") or "")[:36]
+            cells[4].text = _actor_label(payload, r.get("actor_id"))
             cells[5].text = (r.get("hash") or "")[:24] + "…"
         if len(rows) > 1000:
             doc.add_paragraph(
@@ -358,7 +401,7 @@ async def gather_photo_evidence(
     # Project CUI flag.
     proj = await db.projects.find_one(
         tenant_filter(tenant_id, {"id": project_id}),
-        {"_id": 0, "id": 1, "name": 1, "is_cui": 1},
+        {"_id": 0, "id": 1, "name": 1, "is_cui": 1, "timezone": 1},
     )
     is_cui_project = bool((proj or {}).get("is_cui", False))
 
@@ -421,6 +464,7 @@ async def gather_photo_evidence(
         "tenant_id": tenant_id,
         "project_id": project_id,
         "project_name": (proj or {}).get("name"),
+        "project_timezone": (proj or {}).get("timezone"),
         "is_cui_project": is_cui_project,
         "filters": {
             "date_range_start": date_range_start,
@@ -440,15 +484,123 @@ async def gather_photo_evidence(
     }
 
 
-def render_photo_pack_docx(payload: dict) -> bytes:
+# --- Readable values shared by the PDF, DOCX and ZIP (12/08/2026 regression:
+# the pack printed ISO time stamps, "Evidentiary: False", cut-off hashes and
+# had no pictures; the ZIP named every photo <id>.bin).
+
+def _pack_when(payload: dict, v: Any) -> str:
+    """MM/DD/YYYY h:mm AM on the project's clock; '—' when not recorded."""
+    from services.date_format import format_datetime_display
+    return format_datetime_display(v, payload.get("project_timezone"))
+
+
+def _yes_no(v: Any) -> str:
+    return "Yes" if bool(v) and str(v).strip().lower() not in ("false", "0", "no") else "No"
+
+
+def _plain_class(v: Any) -> str:
+    from services.date_format import plain_code
+    return plain_code(v, default="Not classified")
+
+
+def _photo_caption(p: dict) -> str:
+    return _real_caption(p.get("tag_caption")) or _real_caption(p.get("caption")) or "No caption"
+
+
+# File signatures -> extension, for photos whose stored type is missing or
+# generic. Checked before the stored content type (the uploader set that).
+def photo_extension(data: Optional[bytes], content_type: Optional[str] = None,
+                    storage_path: Optional[str] = None) -> str:
+    """'.jpg', '.png', '.webp', '.heic', '.gif', '.tif' ... from the bytes'
+    own signature, else the content type, else the stored name; '.bin'
+    only when none of them says what the file is."""
+    head = (data or b"")[:16]
+    if head.startswith(b"\xff\xd8\xff"):
+        return ".jpg"
+    if head.startswith(b"\x89PNG\r\n\x1a\n"):
+        return ".png"
+    if head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+        return ".webp"
+    if head[:6] in (b"GIF87a", b"GIF89a"):
+        return ".gif"
+    if head[:4] in (b"II*\x00", b"MM\x00*"):
+        return ".tif"
+    if head[4:8] == b"ftyp":
+        brand = head[8:12]
+        if brand in (b"heic", b"heix", b"hevc", b"hevx", b"heim", b"heis", b"mif1", b"msf1"):
+            return ".heic"
+        if brand in (b"avif", b"avis"):
+            return ".avif"
+    ct = (content_type or "").split(";")[0].strip().lower()
+    by_type = {
+        "image/jpeg": ".jpg", "image/jpg": ".jpg", "image/pjpeg": ".jpg",
+        "image/png": ".png", "image/webp": ".webp", "image/heic": ".heic",
+        "image/heif": ".heic", "image/gif": ".gif", "image/tiff": ".tif",
+        "image/avif": ".avif",
+    }
+    if ct in by_type:
+        return by_type[ct]
+    name = (storage_path or "").rsplit("/", 1)[-1]
+    if "." in name:
+        ext = "." + name.rsplit(".", 1)[-1].lower()
+        if ext in (".jpg", ".jpeg", ".png", ".webp", ".heic", ".heif", ".gif", ".tif", ".tiff", ".avif"):
+            return {".jpeg": ".jpg", ".heif": ".heic", ".tiff": ".tif"}.get(ext, ext)
+    return ".bin"
+
+
+# At most this many photo files are read from storage at the same time.
+_PHOTO_READ_CONCURRENCY = 6
+# The PDF / DOCX list at most this many photos (the ZIP has all of them).
+_PACK_PRINT_LIMIT = 500
+
+
+def _photo_key(p: dict, tenant_id: Optional[str]) -> Optional[str]:
+    """The photo's stored file, only when it is under this company's folder."""
+    from services.storage import key_belongs_to_tenant
+    key = p.get("storage_path")
+    if not key or not tenant_id or not key_belongs_to_tenant(key, tenant_id):
+        return None
+    return key
+
+
+async def _load_previews(payload: dict, tenant_id: Optional[str]) -> dict:
+    """{photo id: small JPEG bytes} for the photos the PDF / DOCX print.
+    Uses the same preview copies as the screens (services.photo_thumbs:
+    built once, kept in storage, HEIC turned into JPEG); storage reads and
+    the resize run off the event loop. A photo that cannot be read is
+    simply left out (its card says so) -- never a failed export."""
+    import asyncio
+    from services.photo_thumbs import aget_thumbnail
+    sem = asyncio.Semaphore(_PHOTO_READ_CONCURRENCY)
+    out: dict = {}
+
+    async def one(p: dict) -> None:
+        key = _photo_key(p, tenant_id)
+        if not key:
+            return
+        async with sem:
+            try:
+                thumb = await aget_thumbnail(key)
+            except Exception as exc:
+                log.info("evidence_pack_preview_failed id=%s error=%s", p.get("id"), type(exc).__name__)
+                return
+        if thumb:
+            out[p.get("id")] = thumb
+
+    await asyncio.gather(*(one(p) for p in (payload.get("rows") or [])[:_PACK_PRINT_LIMIT]))
+    return out
+
+
+def render_photo_pack_docx(payload: dict, previews: Optional[dict] = None) -> bytes:
     from docx import Document
-    from docx.shared import Pt, RGBColor
+    from docx.shared import Pt, RGBColor, Inches
+    previews = previews or {}
     doc = Document()
     doc.add_heading("Photo Evidence Pack", level=0)
     p = doc.add_paragraph()
     p.add_run(
         f"Project: {payload.get('project_name') or '—'}  ·  "
-        f"Generated: {payload.get('generated_at', '')}  ·  "
+        f"Generated: {_pack_when(payload, payload.get('generated_at'))}  ·  "
         f"Photos: {payload.get('count', 0)}"
     ).italic = True
 
@@ -456,18 +608,17 @@ def render_photo_pack_docx(payload: dict) -> bytes:
     if payload.get("is_cui_project"):
         b = doc.add_paragraph()
         r = b.add_run(
-            "⚠ CUI PROJECT — AI metadata redacted per federal "
-            "compliance (Bucket F gate). Photo files included; AI "
-            "suggestion fields omitted."
+            "CUI PROJECT: AI results are left out of this pack for federal "
+            "compliance. The photo files are included."
         )
         r.font.color.rgb = RGBColor(0xB1, 0x2A, 0x2A)
         r.bold = True
 
-    # Chain-of-custody banner.
+    # Pack fingerprint banner (full value: a cut-off hash cannot be checked).
     cb = doc.add_paragraph()
     r = cb.add_run(
-        f"Chain-of-custody hash (SHA-256 of concatenated photo "
-        f"hashes): {payload.get('chain_of_custody_hash', '')[:32]}…"
+        "Pack fingerprint (SHA-256 of every photo fingerprint, in order): "
+        f"{payload.get('chain_of_custody_hash', '')}"
     )
     r.font.color.rgb = RGBColor(0x0A, 0x6E, 0x3A)
     r.italic = True
@@ -479,47 +630,53 @@ def render_photo_pack_docx(payload: dict) -> bytes:
         r.italic = True
         r.font.color.rgb = RGBColor(0x88, 0x88, 0x88)
     else:
-        for p in rows[:500]:
-            doc.add_heading(
-                f"Photo {(p.get('id') or '')[:8]} "
-                f"({p.get('photo_class') or 'unspecified'})",
-                level=2,
-            )
+        for n, p in enumerate(rows[:_PACK_PRINT_LIMIT], start=1):
+            doc.add_heading(f"Photo {n} ({_plain_class(p.get('photo_class'))})", level=2)
+            img = previews.get(p.get("id"))
+            if img:
+                try:
+                    doc.add_picture(io.BytesIO(img), width=Inches(3.2))
+                except Exception:
+                    doc.add_paragraph("Picture could not be shown.")
+            else:
+                doc.add_paragraph("Picture not available.")
             para = doc.add_paragraph()
             para.add_run("Caption: ").bold = True
-            para.add_run(f"{p.get('tag_caption') or p.get('caption') or '—'}\n")
-            para.add_run("Captured at: ").bold = True
-            para.add_run(f"{p.get('captured_at') or '—'}\n")
-            para.add_run("Device timestamp: ").bold = True
-            para.add_run(f"{p.get('device_timestamp') or '—'}\n")
-            para.add_run("Server received: ").bold = True
-            para.add_run(f"{p.get('server_received_timestamp') or '—'}\n")
-            para.add_run("Evidentiary: ").bold = True
-            para.add_run(f"{p.get('evidentiary_flag') or False}\n")
-            para.add_run("SHA-256: ").bold = True
-            para.add_run(f"{(p.get('sha256_hash') or '—')[:32]}…\n")
-            para.add_run("pHash: ").bold = True
-            para.add_run(f"{p.get('phash') or '—'}\n")
+            para.add_run(f"{_photo_caption(p)}\n")
+            para.add_run("Taken: ").bold = True
+            para.add_run(f"{_pack_when(payload, p.get('captured_at') or p.get('device_timestamp'))}\n")
+            para.add_run("Camera time: ").bold = True
+            para.add_run(f"{_pack_when(payload, p.get('device_timestamp'))}\n")
+            para.add_run("Received by the server: ").bold = True
+            para.add_run(f"{_pack_when(payload, p.get('server_received_timestamp') or p.get('created_at'))}\n")
+            para.add_run("Marked as evidence: ").bold = True
+            para.add_run(f"{_yes_no(p.get('evidentiary_flag'))}\n")
+            para.add_run("Photo fingerprint (SHA-256): ").bold = True
+            para.add_run(f"{p.get('sha256_hash') or 'Not recorded'}\n")
+            para.add_run("Look-alike fingerprint: ").bold = True
+            para.add_run(f"{p.get('phash') or 'Not recorded'}\n")
+            para.add_run("Record number: ").bold = True
+            para.add_run(f"{p.get('id') or '—'}\n")
             if p.get("gps_lat") and p.get("gps_lng"):
                 para.add_run("GPS: ").bold = True
                 para.add_run(f"{p['gps_lat']:.6f}, {p['gps_lng']:.6f}\n")
             if not payload.get("is_cui_project"):
                 if p.get("_ai_suggested_class"):
                     para.add_run("AI class: ").bold = True
-                    para.add_run(f"{p['_ai_suggested_class']}\n")
+                    para.add_run(f"{_plain_class(p['_ai_suggested_class'])}\n")
                 if p.get("_ai_suggested_caption"):
                     para.add_run("AI caption: ").bold = True
                     para.add_run(f"{p['_ai_suggested_caption']}\n")
                 if p.get("_ai_safety_concerns"):
                     para.add_run("AI safety concerns: ").bold = True
-                    para.add_run(f"{', '.join(p['_ai_safety_concerns'][:5])}\n")
+                    para.add_run(f"{', '.join(str(c) for c in p['_ai_safety_concerns'][:5])}\n")
             if p.get("created_via_ai_suggestion"):
-                para.add_run("Created via AI suggestion: ").bold = True
-                para.add_run(f"true (conf {p.get('ai_confidence_at_tag_time')})\n")
-        if len(rows) > 500:
+                para.add_run("Tagged from an AI suggestion: ").bold = True
+                para.add_run("Yes\n")
+        if len(rows) > _PACK_PRINT_LIMIT:
             doc.add_paragraph(
-                f"… and {len(rows) - 500} more photos in this filter "
-                f"window (manifest in ZIP / JSON for full set).",
+                f"… and {len(rows) - _PACK_PRINT_LIMIT} more photos in this filter "
+                f"window (the ZIP has every photo and the full list).",
             )
 
     buf = io.BytesIO()
@@ -527,41 +684,52 @@ def render_photo_pack_docx(payload: dict) -> bytes:
     return buf.getvalue()
 
 
-def render_photo_pack_pdf(payload: dict) -> bytes:
-    """Same shape as DOCX but rendered via WeasyPrint. Lawyer-
-    readable per-photo cards."""
+def render_photo_pack_pdf(payload: dict, previews: Optional[dict] = None) -> bytes:
+    """Same shape as DOCX but rendered via WeasyPrint: one card per photo
+    with its picture and readable details."""
     try:
         from weasyprint import HTML  # noqa: F401 -- availability probe
         from services.pdf_safety import render_pdf
     except Exception as exc:
         log.warning("weasyprint unavailable; PDF falls back to docx bytes: %s", exc)
-        return render_photo_pack_docx(payload)
+        return render_photo_pack_docx(payload, previews)
+    import base64
+    previews = previews or {}
+
+    def esc(v: Any) -> str:
+        return _html.escape(str(v if v is not None else ""))
 
     rows_html = ""
     is_cui = payload.get("is_cui_project")
-    for p in (payload.get("rows") or [])[:500]:
-        cap = _html.escape(str(p.get("tag_caption") or p.get("caption") or "—"))
-        sha = _html.escape(str(p.get("sha256_hash") or "—")[:32])
+    for n, p in enumerate((payload.get("rows") or [])[:_PACK_PRINT_LIMIT], start=1):
+        img = previews.get(p.get("id"))
+        if img:
+            pic = ("<img class='pic' alt='photo' src='data:image/jpeg;base64,"
+                   + base64.b64encode(img).decode() + "'/>")
+        else:
+            pic = "<div class='nopic'>Picture not available</div>"
         gps = ""
         if p.get("gps_lat") and p.get("gps_lng"):
             gps = f"<div>GPS: {p['gps_lat']:.6f}, {p['gps_lng']:.6f}</div>"
         ai_html = ""
         if not is_cui:
             if p.get("_ai_suggested_class"):
-                ai_html += f"<div>AI class: {_html.escape(str(p['_ai_suggested_class']))}</div>"
+                ai_html += f"<div>AI class: {esc(_plain_class(p['_ai_suggested_class']))}</div>"
             if p.get("_ai_suggested_caption"):
-                ai_html += f"<div>AI caption: <i>{_html.escape(str(p['_ai_suggested_caption']))}</i></div>"
+                ai_html += f"<div>AI caption: <i>{esc(p['_ai_suggested_caption'])}</i></div>"
             if p.get("_ai_safety_concerns"):
-                concerns = ", ".join(p["_ai_safety_concerns"][:5])
-                ai_html += f"<div>AI safety: {_html.escape(concerns)}</div>"
+                concerns = ", ".join(str(c) for c in p["_ai_safety_concerns"][:5])
+                ai_html += f"<div>AI safety concerns: {esc(concerns)}</div>"
         rows_html += f"""
         <div class='card'>
-          <h3>Photo {_html.escape(str(p.get('id') or '')[:8])}
-            <span class='cls'>[{_html.escape(str(p.get('photo_class') or ''))}]</span></h3>
-          <div>Caption: {cap}</div>
-          <div>Captured: {_html.escape(str(p.get('captured_at') or '—'))}</div>
-          <div>SHA-256: <code>{sha}…</code></div>
-          <div>Evidentiary: {p.get('evidentiary_flag') or False}</div>
+          <h3>Photo {n} <span class='cls'>{esc(_plain_class(p.get('photo_class')))}</span></h3>
+          {pic}
+          <div>Caption: {esc(_photo_caption(p))}</div>
+          <div>Taken: {esc(_pack_when(payload, p.get('captured_at') or p.get('device_timestamp')))}</div>
+          <div>Received by the server: {esc(_pack_when(payload, p.get('server_received_timestamp') or p.get('created_at')))}</div>
+          <div>Marked as evidence: {_yes_no(p.get('evidentiary_flag'))}</div>
+          <div>Photo fingerprint (SHA-256): <code>{esc(p.get('sha256_hash') or 'Not recorded')}</code></div>
+          <div class='small'>Record number: {esc(p.get('id') or '—')}</div>
           {gps}
           {ai_html}
         </div>
@@ -569,45 +737,51 @@ def render_photo_pack_pdf(payload: dict) -> bytes:
     cui_banner = ""
     if is_cui:
         cui_banner = (
-            "<div class='cui'>⚠ CUI PROJECT — AI metadata "
-            "redacted per federal compliance.</div>"
+            "<div class='cui'>CUI PROJECT: AI results are left out of this "
+            "pack for federal compliance.</div>"
         )
-    chain = _html.escape(str(payload.get("chain_of_custody_hash") or "")[:32])
+    chain = esc(payload.get("chain_of_custody_hash") or "")
+    more = ""
+    total = len(payload.get("rows") or [])
+    if total > _PACK_PRINT_LIMIT:
+        more = (f"<div class='meta'>… and {total - _PACK_PRINT_LIMIT} more photos "
+                f"(the ZIP has every photo and the full list).</div>")
     css = """
       body { font-family: Helvetica, Arial, sans-serif; font-size: 10pt; color: #1a2845; }
       h1 { font-size: 18pt; margin-bottom: 4pt; }
-      h3 { font-size: 11pt; border-bottom: 1px solid #d97757; padding-bottom: 2pt; margin-top: 10pt; }
+      h3 { font-size: 11pt; border-bottom: 1px solid #d97757; padding-bottom: 2pt; margin-top: 4pt; }
       .meta { color: #666; font-size: 9pt; margin-bottom: 8pt; }
-      .card { border: 1px solid #ccc; padding: 6pt; margin: 4pt 0; font-size: 9pt; }
+      .card { border: 1px solid #ccc; padding: 6pt; margin: 6pt 0; font-size: 9pt; page-break-inside: avoid; }
+      .pic { display: block; max-width: 3.4in; max-height: 3.4in; margin: 4pt 0; }
+      .nopic { width: 3.4in; padding: 18pt 0; text-align: center; background: #f1f5f9; color: #94a3b8; margin: 4pt 0; }
       .cls { color: #888; font-size: 9pt; font-weight: normal; }
       .cui { background: #fff5e6; border: 1px solid #b12a2a; padding: 6pt 10pt; margin: 8pt 0; color: #b12a2a; font-weight: bold; }
       .chain { color: #0a6e3a; font-style: italic; font-size: 9pt; margin: 6pt 0; }
-      code { font-family: monospace; font-size: 8pt; }
+      .small { color: #666; font-size: 8pt; }
+      code { font-family: monospace; font-size: 7.5pt; word-break: break-all; }
     """
     body = f"""
     <html><head><meta charset='utf-8'><style>{css}</style></head>
     <body>
       <h1>Photo Evidence Pack</h1>
       <div class='meta'>
-        Project: {_html.escape(str(payload.get('project_name') or ''))}<br>
-        Generated: {_html.escape(str(payload.get('generated_at') or ''))}<br>
+        Project: {esc(payload.get('project_name') or '')}<br>
+        Generated: {esc(_pack_when(payload, payload.get('generated_at')))}<br>
         Photo count: {payload.get('count', 0)}
       </div>
       {cui_banner}
-      <div class='chain'>Chain-of-custody (SHA-256): {chain}…</div>
+      <div class='chain'>Pack fingerprint (SHA-256 of every photo fingerprint, in order):
+        <code>{chain}</code></div>
       {rows_html or '<div>No photos match the filters.</div>'}
+      {more}
     </body></html>
     """
     return render_pdf(body)
 
 
-def render_photo_pack_zip(payload: dict) -> bytes:
-    """ZIP with manifest.json + (best-effort) raw photo bytes pulled
-    from storage. Manifest contains every photo's metadata + the
-    chain_of_custody_hash."""
-    buf = io.BytesIO()
+def _zip_manifest(payload: dict) -> dict:
     is_cui = payload.get("is_cui_project")
-    manifest = {
+    return {
         "project_id": payload.get("project_id"),
         "project_name": payload.get("project_name"),
         "is_cui_project": is_cui,
@@ -617,53 +791,98 @@ def render_photo_pack_zip(payload: dict) -> bytes:
         "count": payload.get("count"),
         "photos": [],
     }
+
+
+def _zip_entry(payload: dict, p: dict) -> dict:
+    entry = {
+        "id": p.get("id"),
+        "photo_class": p.get("photo_class"),
+        "caption": p.get("tag_caption") or p.get("caption"),
+        "captured_at": p.get("captured_at"),
+        "device_timestamp": p.get("device_timestamp"),
+        "server_received_timestamp": p.get("server_received_timestamp"),
+        "sha256_hash": p.get("sha256_hash"),
+        "phash": p.get("phash"),
+        "evidentiary_flag": p.get("evidentiary_flag"),
+        "timestamp_mismatch_flag": p.get("timestamp_mismatch_flag"),
+        "gps_lat": p.get("gps_lat"),
+        "gps_lng": p.get("gps_lng"),
+        "storage_path": p.get("storage_path"),
+        "file": None,
+    }
+    if not payload.get("is_cui_project"):
+        entry["ai_suggested_class"] = p.get("_ai_suggested_class")
+        entry["ai_suggested_caption"] = p.get("_ai_suggested_caption")
+        entry["ai_safety_concerns"] = p.get("_ai_safety_concerns")
+        entry["created_via_ai_suggestion"] = p.get("created_via_ai_suggestion")
+    return entry
+
+
+_CUI_NOTICE = (
+    "This export is from a CUI-flagged project. AI "
+    "metadata fields have been redacted per federal "
+    "compliance requirements. Photo bytes + manifest "
+    "remain for evidentiary purposes."
+)
+
+
+def render_photo_pack_zip(payload: dict, files: Optional[dict] = None) -> bytes:
+    """ZIP with manifest.json and the photo files. `files` is
+    {photo id: (bytes, content type)} as read from storage (see
+    arender_photo_pack_zip). Each photo is saved with the extension of what
+    it really is (.jpg, .png, .webp, .heic ...) so it opens on a
+    double-click; the manifest names each photo's file."""
+    files = files or {}
+    buf = io.BytesIO()
+    manifest = _zip_manifest(payload)
+    used: set = set()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
         for p in (payload.get("rows") or []):
-            entry = {
-                "id": p.get("id"),
-                "photo_class": p.get("photo_class"),
-                "caption": p.get("tag_caption") or p.get("caption"),
-                "captured_at": p.get("captured_at"),
-                "device_timestamp": p.get("device_timestamp"),
-                "server_received_timestamp": p.get("server_received_timestamp"),
-                "sha256_hash": p.get("sha256_hash"),
-                "phash": p.get("phash"),
-                "evidentiary_flag": p.get("evidentiary_flag"),
-                "timestamp_mismatch_flag": p.get("timestamp_mismatch_flag"),
-                "gps_lat": p.get("gps_lat"),
-                "gps_lng": p.get("gps_lng"),
-                "storage_path": p.get("storage_path"),
-            }
-            if not is_cui:
-                entry["ai_suggested_class"] = p.get("_ai_suggested_class")
-                entry["ai_suggested_caption"] = p.get("_ai_suggested_caption")
-                entry["ai_safety_concerns"] = p.get("_ai_safety_concerns")
-                entry["created_via_ai_suggestion"] = p.get(
-                    "created_via_ai_suggestion",
-                )
+            entry = _zip_entry(payload, p)
+            got = files.get(p.get("id"))
+            if got and got[0]:
+                data, ct = got
+                base = f"photos/{p.get('id') or 'unknown'}"
+                name = base + photo_extension(data, ct, p.get("storage_path"))
+                n = 2
+                while name in used:
+                    name = f"{base}-{n}" + photo_extension(data, ct, p.get("storage_path"))
+                    n += 1
+                used.add(name)
+                # Photos are already compressed: store them as they are.
+                zf.writestr(name, data, compress_type=zipfile.ZIP_STORED)
+                entry["file"] = name
             manifest["photos"].append(entry)
-            # Attempt raw photo bytes pull. Best-effort.
-            try:
-                from services.storage import get_object
-                if p.get("storage_path"):
-                    blob, _ct = get_object(p["storage_path"])
-                    if blob:
-                        photo_filename = f"photos/{p.get('id', 'unknown')}.bin"
-                        zf.writestr(photo_filename, blob)
-            except Exception as exc:
-                log.debug("photo storage pull failed for %s: %s",
-                            p.get("id"), exc)
         zf.writestr("manifest.json", json.dumps(manifest, default=str, indent=2))
-        # CUI marker file inside ZIP.
-        if is_cui:
-            zf.writestr(
-                "_CUI_PROJECT_NOTICE.txt",
-                "This export is from a CUI-flagged project. AI "
-                "metadata fields have been redacted per federal "
-                "compliance requirements. Photo bytes + manifest "
-                "remain for evidentiary purposes.",
-            )
+        if payload.get("is_cui_project"):
+            zf.writestr("_CUI_PROJECT_NOTICE.txt", _CUI_NOTICE)
     return buf.getvalue()
+
+
+async def _load_originals(payload: dict, tenant_id: Optional[str]) -> dict:
+    """{photo id: (bytes, content type)}, read off the event loop with a
+    few reads at a time. A photo that cannot be read is listed in the
+    manifest without a file -- never a failed export."""
+    import asyncio
+    from services.storage import aget_object
+    sem = asyncio.Semaphore(_PHOTO_READ_CONCURRENCY)
+    out: dict = {}
+
+    async def one(p: dict) -> None:
+        key = _photo_key(p, tenant_id)
+        if not key:
+            return
+        async with sem:
+            try:
+                data, ct = await aget_object(key)
+            except Exception as exc:
+                log.info("evidence_pack_read_failed id=%s error=%s", p.get("id"), type(exc).__name__)
+                return
+        if data:
+            out[p.get("id")] = (data, ct)
+
+    await asyncio.gather(*(one(p) for p in (payload.get("rows") or [])))
+    return out
 
 
 async def render_photo_evidence_pack(
@@ -673,7 +892,10 @@ async def render_photo_evidence_pack(
     photo_class: Optional[str] = None,
     evidentiary_only: bool = False,
 ) -> tuple[bytes, str, str]:
-    """Top-level entry. Returns (bytes, content_type, filename)."""
+    """Top-level entry. Returns (bytes, content_type, filename).
+    Photo files are read and the document built off the event loop, so a
+    big pack never stalls the server for everyone else."""
+    import asyncio
     payload = await gather_photo_evidence(
         tenant_id=tenant_id, project_id=project_id,
         date_range_start=date_range_start,
@@ -681,21 +903,24 @@ async def render_photo_evidence_pack(
         photo_class=photo_class,
         evidentiary_only=evidentiary_only,
     )
-    key = f"photo|{project_id}|{payload['filter_hash']}|{fmt}"
+    key = f"photo|{tenant_id}|{project_id}|{payload['filter_hash']}|{fmt}"
     cached = _cache_get(key)
     if cached:
-        return cached[0], cached[1], f"photo_evidence_{project_id[:8]}.{fmt}"
+        return cached[0], cached[1], f"photo_evidence_pack_{project_id[:8]}.{fmt}"
 
     if fmt == "pdf":
-        blob = render_photo_pack_pdf(payload)
+        previews = await _load_previews(payload, tenant_id)
+        blob = await asyncio.to_thread(render_photo_pack_pdf, payload, previews)
         ct = "application/pdf"
         ext = "pdf"
     elif fmt == "docx":
-        blob = render_photo_pack_docx(payload)
+        previews = await _load_previews(payload, tenant_id)
+        blob = await asyncio.to_thread(render_photo_pack_docx, payload, previews)
         ct = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
         ext = "docx"
     elif fmt == "zip":
-        blob = render_photo_pack_zip(payload)
+        files = await _load_originals(payload, tenant_id)
+        blob = await asyncio.to_thread(render_photo_pack_zip, payload, files)
         ct = "application/zip"
         ext = "zip"
     else:

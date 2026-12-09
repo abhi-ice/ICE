@@ -156,7 +156,7 @@ def test_grid_renders_excel_and_pdf():
         assert fn.startswith("two_week_look_ahead_20261123") and meta["count"] == 2
         ws = load_workbook(io.BytesIO(blob)).active
         cells = [c.value for row in ws.iter_rows() for c in row if c.value]
-        assert "Period: 11/23/26 to 12/6/26" in cells and "Fireproofing" not in cells
+        assert "Period: 11/23/2026 to 12/06/2026" in cells and "Fireproofing" not in cells
         pdf, ct, fn, _ = await render_lookahead_export(
             tenant_id=tenant, project_id=pid, fmt="pdf", layout="grid", start_date=START)
         assert ct == "application/pdf" and pdf[:4] == b"%PDF"

@@ -353,11 +353,14 @@ def test_daily_report_pdf_escapes_reminder_and_header_fields(monkeypatch):
     # Header / weather / grid / crew values are escaped too.
     assert "<i>draft</i>" not in html and "&lt;i&gt;draft&lt;/i&gt;" in html
     assert "<img src=file:///etc/passwd>" not in html
-    assert "<s>9</s>" not in html and "&lt;s&gt;9&lt;/s&gt;" in html
+    # 12/08/2026: weather numbers are printed rounded, so a value that is
+    # not a number is left out altogether (never printed raw).
+    assert "<s>9</s>" not in html and "s&gt;9" not in html
+    assert "&lt;u&gt;rain&lt;/u&gt;" in html and "low 40°F" in html
     assert "<b>20</b>" not in html and "&lt;b&gt;20&lt;/b&gt;%" in html
     assert "<b>Crew Co</b>" not in html and "&lt;b&gt;Crew Co&lt;/b&gt;" in html
     assert "<script>" not in html and "&lt;script&gt;n&lt;/script&gt;" in html
-    assert "&lt;img src=file:///etc/passwd&gt;" in html
+    assert "file:///etc/passwd" not in html  # not a temperature: left out
     # Plain text with '<' survives instead of being swallowed.
     assert "waiting on &lt;ConEd crew&gt;" in html
 
