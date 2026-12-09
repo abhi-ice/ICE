@@ -3,7 +3,7 @@
 Exposes the field_suggestions service module as REST endpoints. Every
 endpoint is RBAC-scoped:
   - cross-tenant URL manipulation -> 404
-  - per-project access enforced via auth.has_project_access
+  - per-project access via services.project_gate (the app-wide rule)
   - confirm/reject additionally check that user_role is in the row's
     authorized_confirmer_roles (the service does the final check; the
     router checks early so unauthorized callers get a clean 403 with
@@ -29,7 +29,8 @@ from typing import Optional, Any
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from database import get_db, tenant_filter
-from auth import require_tenant, has_project_access
+from auth import require_tenant
+from services.project_gate import gate_project
 from services.project_access import (
     check_record_access, filter_rows, is_full_admin, require_full_admin,
 )
@@ -81,7 +82,7 @@ def _http_status_from_service(res: dict, default: int = 422) -> int:
 # =====================================================================
 
 # Maps entity_type -> Mongo collection name. For RBAC we look up the
-# entity row, read its project_id, and check has_project_access.
+# entity row, read its project_id, and check it with gate_project.
 _ENTITY_COLLECTION: dict[str, str] = {
     "daily_report":          "daily_reports",
     "daily_report_activity": "daily_report_activities",
@@ -142,15 +143,9 @@ async def _check_entity_access(
     )
     if not project_id:
         raise HTTPException(404, "Entity not found")
-    role = _user_role(ctx)
-    if not is_full_admin(ctx):
-        ok = await has_project_access(
-            tenant_id=ctx["tenant_id"], user_id=ctx["user"]["id"],
-            user_role=role, project_id=project_id,
-        )
-        if not ok:
-            # 404 not 403 -- don't tell the caller the entity exists.
-            raise HTTPException(404, "Entity not found")
+    # Same per-project rule as the rest of the app: watch only while
+    # FF_PROJECT_ACCESS is off, enforced when on (services/project_gate).
+    await gate_project(ctx, project_id, not_found="Entity not found")
     return project_id
 
 
@@ -388,18 +383,8 @@ async def get_pending_suggestions_for_current_user(
         raise HTTPException(422, f"Unknown entity_type: {entity_type!r}")
     # If project_id supplied, enforce access. Only an admin with access to
     # all projects skips it (2026-11-16).
-    if project_id and not is_full_admin(ctx):
-        ok = await has_project_access(
-            tenant_id=ctx["tenant_id"], user_id=ctx["user"]["id"],
-            user_role=_user_role(ctx), project_id=project_id,
-        )
-        # Follows the per-project access switch (watch only while it is
-        # off), like the rest of the project's pages (2026-11-30).
-        from services.project_access import older_read_check_allows
-        if not await older_read_check_allows(
-                ctx, project_id, assigned=ok,
-                route="/api/users/current/pending-suggestions"):
-            raise HTTPException(404, "Project not found")
+    if project_id:
+        await gate_project(ctx, project_id, not_found="Project not found")
     out = await fs.get_pending_suggestions_for_user(
         tenant_id=ctx["tenant_id"],
         user_role=_user_role(ctx),
@@ -448,14 +433,9 @@ async def get_project_suggestion_stats(
     )
     if not proj:
         raise HTTPException(404, "Project not found")
-    # Only an admin with access to all projects skips it (2026-11-16).
-    if not is_full_admin(ctx):
-        ok = await has_project_access(
-            tenant_id=ctx["tenant_id"], user_id=ctx["user"]["id"],
-            user_role=role, project_id=project_id,
-        )
-        if not ok:
-            raise HTTPException(404, "Project not found")
+    # Same per-project rule as the rest of the app: watch only while
+    # FF_PROJECT_ACCESS is off, enforced when on (services/project_gate).
+    await gate_project(ctx, project_id, not_found="Project not found")
 
     from datetime import datetime, timezone, timedelta
     cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()

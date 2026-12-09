@@ -24,8 +24,9 @@ from typing import Optional, List
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 
 from database import get_db, tenant_filter
-from auth import require_tenant, has_project_access
+from auth import require_tenant
 from services.project_access import is_full_admin
+from services.project_gate import gate_project
 from audit import write_audit
 from models import (
     StrictModel, SubmittalReviewEventCreate, SUBMITTAL_DEFAULT_SLA_DAYS,
@@ -66,16 +67,9 @@ async def _load_submittal(ctx: dict, submittal_id: str) -> dict:
     )
     if not sub:
         raise HTTPException(404, "Submittal not found")
-    role = _user_role(ctx)
-    # 2026-11-16: an admin limited to specific projects is checked like
-    # everyone else (has_project_access knows their projects).
-    if not is_full_admin(ctx):
-        ok = await has_project_access(
-            tenant_id=ctx["tenant_id"], user_id=ctx["user"]["id"],
-            user_role=role, project_id=sub.get("project_id") or "",
-        )
-        if not ok:
-            raise HTTPException(404, "Submittal not found")
+    # Same per-project rule as the rest of the app: watch only while
+    # FF_PROJECT_ACCESS is off, enforced when on (services/project_gate).
+    await gate_project(ctx, sub.get("project_id"), not_found="Submittal not found")
     return sub
 
 
@@ -87,16 +81,9 @@ async def _check_project_access(ctx: dict, project_id: str) -> None:
     )
     if not proj:
         raise HTTPException(404, "Project not found")
-    role = _user_role(ctx)
-    # 2026-11-16: an admin limited to specific projects is checked like
-    # everyone else (has_project_access knows their projects).
-    if not is_full_admin(ctx):
-        ok = await has_project_access(
-            tenant_id=ctx["tenant_id"], user_id=ctx["user"]["id"],
-            user_role=role, project_id=project_id,
-        )
-        if not ok:
-            raise HTTPException(404, "Project not found")
+    # Same per-project rule as the rest of the app: watch only while
+    # FF_PROJECT_ACCESS is off, enforced when on (services/project_gate).
+    await gate_project(ctx, project_id, not_found="Project not found")
 
 
 def _http_status_from_service(res: dict, default: int = 422) -> int:

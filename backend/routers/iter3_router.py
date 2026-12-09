@@ -393,7 +393,24 @@ async def specs_search(payload: SpecSearchRequest, ctx: dict = Depends(require_t
     raise HTTPException(400, "Provide project_id or project_spec_id")
 
 
+# Roles that may rebuild a spec's search index: everyone but read-only roles
+# such as viewer (admin is always allowed by role_required).
+_SPEC_REINDEX_ROLES = ["pm", "px", "super", "pe", "foreman",
+                       "submittal_tech", "scheduling_engineer"]
+
+
 @router.post("/specs/{spec_id}/reindex")
 async def specs_reindex(spec_id: str, bg: BackgroundTasks, ctx: dict = Depends(require_tenant)):
+    from auth import role_required
+    role_required(ctx, _SPEC_REINDEX_ROLES)
+    db = get_db()
+    spec = await db.project_specs.find_one(
+        tenant_filter(ctx["tenant_id"], {"id": spec_id}),
+        {"_id": 0, "id": 1, "project_id": 1},
+    )
+    if not spec:
+        raise HTTPException(404, "Spec not found")
+    await check_project_access(ctx, spec.get("project_id"), write=True,
+                               route="/api/specs/{spec_id}/reindex")
     bg.add_task(fit_spec_index, ctx["tenant_id"], spec_id)
     return {"ok": True, "queued": True}

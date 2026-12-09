@@ -510,7 +510,12 @@ async def kb_list(ctx: dict = Depends(require_tenant), q: Optional[str] = None, 
 @router.post("/kb/ingest-historical")
 async def kb_ingest_historical(ctx: dict = Depends(require_tenant)):
     """One-shot: pull every closed RFI / resolved work item / approved
-    submittal into the KB. Idempotent — skips items already ingested."""
+    submittal into the KB. Idempotent — skips items already ingested.
+
+    Writes company knowledge-base entries, so only a manager (admin,
+    project manager or project executive) may run it."""
+    from auth import role_required
+    role_required(ctx, ["pm", "px"])
     db = get_db()
     count = 0
 

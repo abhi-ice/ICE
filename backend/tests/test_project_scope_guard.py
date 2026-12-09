@@ -56,6 +56,9 @@ HANDLER_HELPERS = (
     "filter_rows", "allowed_project_ids", "require_full_admin", "is_full_admin",
     # auth (older always-on checks, limited-admin aware)
     "has_project_access", "get_accessible_project_ids", "can_manage_project_members",
+    # services.project_gate (the app-wide rule for routes that check a
+    # project themselves, 12/09/2026)
+    "gate_project", "accessible_project_ids",
     # router-local wrappers around the helpers above
     "_check_project_access",      # exhibit exports, recovery reports, submittal SLA
     "_check_entity_access",       # field suggestions

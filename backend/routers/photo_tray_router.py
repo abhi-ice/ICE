@@ -1631,7 +1631,18 @@ async def get_ai_analysis(
     )
     if not tray:
         raise HTTPException(404, "Tray photo not found")
-    await _enforce_tray_access(ctx, tray, _ROLE_VIEW)
+    # A read: role check here, then the app-wide per-project rule (watch
+    # only while FF_PROJECT_ACCESS is off), like the other project pages.
+    # The changing routes keep _enforce_tray_access.
+    role = _user_role(ctx)
+    if role not in _ROLE_VIEW:
+        raise HTTPException(
+            403,
+            f"Role {role!r} cannot perform this action on AI suggestions",
+        )
+    from services.project_gate import gate_project
+    await gate_project(ctx, tray.get("project_id"),
+                       not_found="Tray photo not found", write=False)
     from services.photo_ai import (
         _is_dev_mode, photo_ai_can_run, is_dev_stub_result,
         AI_UNAVAILABLE_REASON,

@@ -38,19 +38,18 @@ from models import (
     CrewCapacity, CrewCapacityCreate, CrewCapacityUpdate,
     CrewDemand, GapRow, StrictModel, gen_id, utc_now,
 )
-from auth import (
-    require_tenant, role_required,
-    get_accessible_project_ids, has_project_access,
-)
+from auth import require_tenant, role_required
+from services.project_gate import accessible_project_ids, gate_project
 from services.project_scope import require_project, require_project_if_given
 from services.project_access import allowed_project_ids, is_enforced, is_full_admin
 from audit import write_audit
 from services import resource_leveling as svc
 
-# Per-project access (2026-11-16). The checks in this file are always on
-# (they use auth.get_accessible_project_ids / has_project_access, which now
-# treat an admin limited to specific projects as limited). The route-level
-# dependency also checks /projects/{project_id}/... URLs.
+# Per-project access: the checks in this file follow the app-wide rule
+# (services/project_gate): watch only while FF_PROJECT_ACCESS is off,
+# enforced when it is on and always for an admin limited to specific
+# projects. The route-level dependency also checks /projects/{project_id}/
+# URLs.
 
 log = logging.getLogger("resource_leveling_router")
 
@@ -172,10 +171,7 @@ async def get_dashboard(
     t0 = time.perf_counter()
     start, end = _parse_range(date_range_start, date_range_end, default_window_days=14)
     requested_filter = _parse_csv(project_id)
-    accessible = await get_accessible_project_ids(
-        tenant_id=ctx["tenant_id"], user_id=ctx["user"]["id"],
-        user_role=(ctx["user"].get("role") or ""),
-    )
+    accessible = await accessible_project_ids(ctx)
     # Build effective filter: intersect requested filter with accessible
     # set. None (admin) = no scoping; explicit empty = no access.
     if accessible is not None and requested_filter:
@@ -262,20 +258,9 @@ async def get_crew_calendar(
         raise HTTPException(404, "Crew not found")
     home_pid = crew.get("home_project_id")
     if home_pid:
-        ok = await has_project_access(
-            tenant_id=ctx["tenant_id"], user_id=ctx["user"]["id"],
-            user_role=(ctx["user"].get("role") or ""),
-            project_id=home_pid,
-        )
-        if not ok:
-            # Leak-resistant 404 (don't confirm crew exists if you
-            # can't access it).
-            raise HTTPException(404, "Crew not found")
+        await gate_project(ctx, home_pid, not_found="Crew not found")
     else:
-        accessible = await get_accessible_project_ids(
-            tenant_id=ctx["tenant_id"], user_id=ctx["user"]["id"],
-            user_role=(ctx["user"].get("role") or ""),
-        )
+        accessible = await accessible_project_ids(ctx)
         # Scoped user with no memberships -> denied.
         if accessible is not None and not accessible:
             raise HTTPException(404, "Crew not found")
@@ -313,13 +298,7 @@ async def get_project_demand(
         raise HTTPException(404, "Project not found")
     # Per-project RBAC. Cross-membership returns 404 (not 403) so we
     # don't leak project existence to non-members.
-    ok = await has_project_access(
-        tenant_id=ctx["tenant_id"], user_id=ctx["user"]["id"],
-        user_role=(ctx["user"].get("role") or ""),
-        project_id=project_id,
-    )
-    if not ok:
-        raise HTTPException(404, "Project not found")
+    await gate_project(ctx, project_id, not_found="Project not found")
     try:
         breakdown = await svc.get_project_demand_breakdown(
             tenant_id=ctx["tenant_id"], project_id=project_id,
@@ -347,10 +326,7 @@ async def get_utilization_rollup(
     committed/available hour totals."""
     _enforce_read(ctx)
     start, end = _parse_range(date_range_start, date_range_end, default_window_days=14)
-    accessible = await get_accessible_project_ids(
-        tenant_id=ctx["tenant_id"], user_id=ctx["user"]["id"],
-        user_role=(ctx["user"].get("role") or ""),
-    )
+    accessible = await accessible_project_ids(ctx)
     # If user is scoped with no memberships, return empty.
     if accessible is not None and not accessible:
         return []
@@ -391,10 +367,7 @@ async def list_gaps(
     # projects. The list_gaps service doesn't yet accept a project
     # filter (it walks supply tenant-wide), so we post-filter on
     # contributing_project_ids if the user is scoped.
-    accessible = await get_accessible_project_ids(
-        tenant_id=ctx["tenant_id"], user_id=ctx["user"]["id"],
-        user_role=(ctx["user"].get("role") or ""),
-    )
+    accessible = await accessible_project_ids(ctx)
     try:
         result = await svc.list_gaps(
             tenant_id=ctx["tenant_id"], start=start, end=end,
@@ -440,10 +413,7 @@ async def gap_suggestions(gap_id: str, ctx: dict = Depends(require_tenant)):
     # whose contributing projects they can access. If none of the
     # gap's contributing projects intersect the user's access set,
     # 404 (leak-resistant).
-    accessible = await get_accessible_project_ids(
-        tenant_id=ctx["tenant_id"], user_id=ctx["user"]["id"],
-        user_role=(ctx["user"].get("role") or ""),
-    )
+    accessible = await accessible_project_ids(ctx)
     if accessible is None:
         return result
     if not accessible:
@@ -495,13 +465,7 @@ async def override_capacity(
     # whose home_project_id they manage. Admins skip the check.
     home_pid = crew.get("home_project_id")
     if home_pid:
-        ok = await has_project_access(
-            tenant_id=ctx["tenant_id"], user_id=ctx["user"]["id"],
-            user_role=(ctx["user"].get("role") or ""),
-            project_id=home_pid,
-        )
-        if not ok:
-            raise HTTPException(404, "Crew not found")
+        await gate_project(ctx, home_pid, not_found="Crew not found")
     now_iso = utc_now().isoformat()
     written = 0
     rows_before: list[dict] = []
@@ -735,17 +699,11 @@ async def commit_reallocation(
     _enforce_write_reallocation(ctx)
     # Per-project RBAC: caller must have access to BOTH source and
     # target projects. Source can be None for a pool-to-project move.
-    role = (ctx["user"].get("role") or "")
     for pid in filter(None, [payload.from_project_id, payload.to_project_id]):
         # The project must exist in the caller's company (admins skip the
         # membership check below, so this is what stops a made-up id).
         await require_project(ctx, pid)
-        ok = await has_project_access(
-            tenant_id=ctx["tenant_id"], user_id=ctx["user"]["id"],
-            user_role=role, project_id=pid,
-        )
-        if not ok:
-            raise HTTPException(404, "Project not found")
+        await gate_project(ctx, pid, not_found="Project not found")
     try:
         result = await svc.commit_reallocation(
             tenant_id=ctx["tenant_id"], crew_id=payload.crew_id,

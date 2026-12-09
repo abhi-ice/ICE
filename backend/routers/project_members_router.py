@@ -42,7 +42,8 @@ from models import (
     ProjectMember, ProjectMemberCreate, ProjectMemberUpdate,
     gen_id, utc_now,
 )
-from auth import require_tenant, has_project_access, can_manage_project_members
+from auth import require_tenant, can_manage_project_members
+from services.project_gate import gate_project
 from audit import write_audit
 from services.project_access import (
     is_full_admin, require_full_admin, is_enforced, role_on_project_for,
@@ -114,14 +115,9 @@ async def list_project_members(
     if not proj:
         raise HTTPException(404, "Project not found")
     # RBAC: caller must have access to the project to see members.
-    role = (ctx["user"].get("role") or "").lower()
-    if not is_full_admin(ctx):
-        ok = await has_project_access(
-            tenant_id=ctx["tenant_id"], user_id=ctx["user"]["id"],
-            user_role=role, project_id=project_id,
-        )
-        if not ok:
-            raise HTTPException(404, "Project not found")
+    # Same per-project rule as the rest of the app: watch only while
+    # FF_PROJECT_ACCESS is off, enforced when on (services/project_gate).
+    await gate_project(ctx, project_id, not_found="Project not found")
     members = await db.project_members.find(
         {"tenant_id": ctx["tenant_id"], "project_id": project_id},
         {"_id": 0},
