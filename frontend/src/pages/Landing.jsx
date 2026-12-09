@@ -4,7 +4,8 @@
 //
 // Section copy is intentionally short — punchy titles, one-line bodies.
 // No paragraphs of feature explanation; users skim, then click.
-import { Link, useNavigate } from "react-router-dom";
+import { Link, useNavigate, useLocation } from "react-router-dom";
+import { withNext, nextFromSearch } from "../lib/returnTo";
 import {
   ArrowRight, Shield, Workflow, FileSpreadsheet, ScanLine, Bot,
   ClipboardCheck, Activity, AlertTriangle, Camera, MessageSquare, HardHat,
@@ -61,6 +62,10 @@ const STEPS = [
 
 export default function Landing() {
   const nav = useNavigate();
+  // Regression 12/08/2026 #99: keep ?next=... on every Sign in link so
+  // the visitor ends up on the page they first asked for.
+  const location = useLocation();
+  const loginTo = withNext("/login", nextFromSearch(location.search));
   return (
     <div className="min-h-screen flex flex-col relative bg-[#0a0a0c] text-white" data-testid="landing-page">
 
@@ -86,7 +91,7 @@ export default function Landing() {
                 call-to-action is now Sign in, visible on phones too. */}
             <button
               data-testid="landing-signin"
-              onClick={() => nav("/login")}
+              onClick={() => nav(loginTo)}
               className="h-9 px-4 rounded-md text-sm font-medium bg-[#10b981] hover:bg-[#059669] text-white inline-flex items-center gap-1.5 shadow-[0_0_18px_-4px_rgba(16,185,129,0.55)] transition"
             >
               Sign in
@@ -134,7 +139,7 @@ export default function Landing() {
             <div className="flex flex-col sm:flex-row items-center justify-center gap-3 pt-2">
               <button
                 data-testid="landing-cta-signin"
-                onClick={() => nav("/login")}
+                onClick={() => nav(loginTo)}
                 className="h-11 px-6 rounded-md text-sm font-semibold bg-[#10b981] hover:bg-[#059669] text-white inline-flex items-center gap-2 shadow-[0_0_28px_-6px_rgba(16,185,129,0.55)] transition"
               >
                 Sign in
@@ -323,7 +328,7 @@ export default function Landing() {
           <div className="flex flex-col sm:flex-row items-center justify-center gap-3">
             <Link
               data-testid="landing-final-signin"
-              to="/login"
+              to={loginTo}
               className="h-12 px-7 rounded-md text-sm font-semibold bg-[#10b981] hover:bg-[#059669] text-white inline-flex items-center gap-2 shadow-[0_0_32px_-4px_rgba(16,185,129,0.55)] transition"
             >
               Sign in
@@ -375,7 +380,7 @@ export default function Landing() {
             <div>
               <div className="text-[11px] uppercase tracking-[0.16em] text-white/50 mb-3">Get started</div>
               <ul className="space-y-2 text-sm text-white/70">
-                <li><Link to="/login"          className="hover:text-white transition">Sign in</Link></li>
+                <li><Link to={loginTo}         className="hover:text-white transition">Sign in</Link></li>
                 <li><Link to="/accept-invite"  className="hover:text-white transition">Accept an invite</Link></li>
               </ul>
             </div>

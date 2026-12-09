@@ -1,6 +1,5 @@
 import { Routes, Route, BrowserRouter, Navigate } from "react-router-dom";
 import { Toaster } from "./components/ui/sonner";
-import { isAuthenticated } from "./lib/auth";
 import { ThemeProvider } from "./lib/theme";
 import AppLayout from "./components/AppLayout";
 import Landing from "./pages/Landing";
@@ -55,15 +54,10 @@ import ResourceLeveling from "./pages/ResourceLeveling";
 import ProjectAccess from "./pages/ProjectAccess";
 // Admin-only pages show a plain message to other roles (2026-11-30).
 import RoleGate from "./components/RoleGate";
+// Pages behind sign-in (public landing at /landing first). Regression
+// 12/08/2026 #99: the guard keeps the address asked for as ?next=...
+import AuthGuard from "./components/AuthGuard";
 import "./App.css";
-
-function Guard({ children }) {
-  // 2026-05-24 -- public landing now lives at /landing; unauthenticated
-  // users land there first, with explicit "Sign in" CTAs that route to
-  // /login. Keeps the login screen focused on the auth form.
-  if (!isAuthenticated()) return <Navigate to="/landing" replace />;
-  return children;
-}
 
 export default function App() {
   return (
@@ -81,7 +75,7 @@ export default function App() {
           <Route path="/forgot-password" element={<ForgotPassword />} />
           <Route path="/reset-password" element={<ResetPassword />} />
           <Route path="/accept-invite" element={<AcceptInvite />} />
-          <Route element={<Guard><AppLayout /></Guard>}>
+          <Route element={<AuthGuard><AppLayout /></AuthGuard>}>
             <Route index element={<Dashboard />} />
             <Route path="projects" element={<Projects />} />
             <Route path="vendors" element={<Vendors />} />

@@ -1,14 +1,16 @@
 import { useState } from "react";
-import { useNavigate, Link } from "react-router-dom";
+import { useNavigate, useLocation, Link } from "react-router-dom";
 import api from "../lib/api";
 import { setAuth } from "../lib/auth";
 import { Button } from "../components/ui/button";
 import { toast, Toaster } from "../components/ui/sonner";
 import SiteOpsLogo from "../components/SiteOpsLogo";
 import FieldLabel from "../components/forms/FieldLabel";
+import { nextFromSearch } from "../lib/returnTo";
 
 export default function Login() {
   const nav = useNavigate();
+  const location = useLocation();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
@@ -21,7 +23,9 @@ export default function Login() {
       const { data } = await api.post("/auth/login", { email, password });
       setAuth(data);
       toast.success(`Welcome, ${data.user.full_name}`);
-      nav("/");
+      // Regression 12/08/2026 #99: go back to the page the visitor was
+      // trying to open (?next=...), if it is a page inside this site.
+      nav(nextFromSearch(location.search), { replace: true });
     } catch (ex) {
       setErr(ex.response?.data?.detail || "Login failed");
     } finally { setBusy(false); }
@@ -37,7 +41,7 @@ export default function Login() {
           <div className="font-semibold tracking-tight text-base">SiteOps</div>
         </Link>
         <Link
-          to="/landing"
+          to={`/landing${location.search || ""}`}
           data-testid="login-back-landing"
           className="text-xs text-white/70 hover:text-white"
         >

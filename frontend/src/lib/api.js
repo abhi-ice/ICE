@@ -1,5 +1,6 @@
 import axios from "axios";
 import { getToken, getActiveTenantId, clearAuth, updateStoredUser } from "./auth";
+import { PUBLIC_PATHS, withNext, currentPathForNext } from "./returnTo";
 
 // Full site address baked in at build time (for example https://app.example.com).
 // If it is missing, fall back to the same site the page came from ("/api"),
@@ -28,10 +29,10 @@ client.interceptors.response.use(
       // Avoid redirect loops on the login page itself.
       // Never yank a visitor off a public page (signup, invite, reset...).
       const path = window.location.pathname;
-      const PUBLIC = ["/login", "/landing", "/signup", "/forgot-password", "/reset-password", "/accept-invite"];
-      if (!PUBLIC.includes(path)) {
+      if (!PUBLIC_PATHS.includes(path)) {
         clearAuth();
-        window.location.href = "/login";
+        // Regression 12/08/2026 #99: come back to this page after sign-in.
+        window.location.href = withNext("/login", currentPathForNext(window.location));
       }
     }
     return Promise.reject(err);
