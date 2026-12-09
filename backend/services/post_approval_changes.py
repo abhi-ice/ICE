@@ -80,9 +80,10 @@ def reason_of(entry: dict) -> Optional[str]:
 
 
 def may_see(ctx: dict, report: dict) -> bool:
-    """Admin, project manager or the report's author."""
-    from services.edit_permissions import is_privileged, report_author_ids
-    if is_privileged(ctx):
+    """Admin, project manager, the report's author, or (12/09/2026) any
+    role that may write daily reports, since all of them may change it."""
+    from services.edit_permissions import is_privileged, is_report_writer, report_author_ids
+    if is_privileged(ctx) or is_report_writer(ctx):
         return True
     uid = ((ctx or {}).get("user") or {}).get("id")
     if not uid:

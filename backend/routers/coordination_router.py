@@ -223,8 +223,15 @@ def _can_edit(ctx: dict, doc: dict) -> bool:
     """Ownership rule: the creator, an admin or a project manager (2026-11-30:
     project managers keep full rights, as on every other record)."""
     from auth import role_is_manager
+    from services.edit_permissions import is_report_writer
+    from auth import report_link_ids
     user = ctx.get("user") or {}
     if role_is_manager(user.get("role")):
+        return True
+    # 12/09/2026: an entry filed on a daily report follows the report's
+    # rule -- every role that may write daily reports may change it (a
+    # reason is still asked for on a submitted or approved report).
+    if report_link_ids(doc) and is_report_writer(ctx):
         return True
     return doc.get("created_by_user_id") == user.get("id")
 
