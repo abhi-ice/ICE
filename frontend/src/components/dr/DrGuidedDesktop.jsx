@@ -25,6 +25,9 @@ import { drainOfflineQueue, PROGRESS_DROP_EVENT } from "../../lib/drOfflineSync"
 import { useDailyReportPermissions, changedAfterApprovalText, lockedSaveErrorText } from "../../lib/drPermissions";
 import DrVoiceNotes from "./DrVoiceNotes";
 import GuidedDialog from "./GuidedDialog";
+import {
+  crewHoursLabel, crewRecreatePayload, crewSizeFromRow, crewSizeSummary, defaultCrewSize, validateCrewSize,
+} from "../../lib/crewHours";
 import { COMMON_TRADES, LockedReasonCard, isFlowReasonValid, lockedReasonMissingText } from "./drFlowShared";
 import "./drGuidedDesktop.css";
 import { sectionLabel } from "../../lib/sectionLabel";
@@ -309,6 +312,17 @@ export default function DrGuidedDesktop({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [cardRows, unplannedRows, presence, photos, delays, safetyEvents, qcIssues, rfis, deliveries, coordEvents, pctDraft, overrides, touched]);
 
+  // Crews not tied to any activity on this report (no task, or a task
+  // that isn't one of today's activities — e.g. added from the old manpower
+  // table, carried over, or added by the assistant). They still count in
+  // the report's manpower and exports, so they get their own card where
+  // they can be edited, tied to an activity, or removed.
+  const unlinkedCrew = useMemo(() => {
+    const taskIds = new Set(activities.map((r) => r.schedule_activity_id).filter(Boolean));
+    return (presence || []).filter((p) => !p.schedule_activity_id || !taskIds.has(p.schedule_activity_id));
+  }, [presence, activities]);
+  const unlinkedModel = { row: { id: null, activity_description: "Not tied to an activity" } };
+
   const updatedCount = model.filter((m) => m.updated).length;
   const taskOpts = useMemo(() => activities
     .filter((r) => r.schedule_activity_id)
@@ -523,6 +537,14 @@ export default function DrGuidedDesktop({
     });
   };
 
+  // Crew size step (12/09/2026): "workers × hours each", or rows of
+  // [workers] × [hours] when workers worked different hours (hour_groups).
+  const crewSizeField = (def) => ({
+    k: "size", label: "Crew size", t: "crewsize", req: 1, def,
+    check: (v) => { const r = validateCrewSize(v); return r.ok ? null : r.error; },
+    fmt: (v) => crewSizeSummary(v),
+  });
+
   const FLOW_crew = (m) => ({
     title: "Add crew", sub: m.row.activity_description, save: "Add crew", saving: "Adding…",
     steps: [
@@ -530,9 +552,9 @@ export default function DrGuidedDesktop({
         fields: [{ k: "co", label: "Company", t: "text", ph: "e.g. Metro Flooring LLC" }] },
       { q: "Trade", gloss: "Which trade was this crew? Start typing to filter.",
         fields: [{ k: "trade", label: "Trade", t: "chips", opts: OPT.trade, req: 1 }] },
-      { q: "How big was the crew?", gloss: "Workers on this activity, and the hours each one worked.",
-        fields: [{ k: "hc", label: "Workers", t: "stepper", def: 3, min: 1, stp: 1, req: 1 },
-                 { k: "hr", label: "Hours each", t: "stepper", def: 8, min: 0.5, stp: 0.5, req: 1 }] },
+      { q: "How big was the crew?",
+        gloss: "Workers on this activity and the hours each one worked. If some worked different hours, choose “Workers worked different hours”.",
+        fields: [crewSizeField(defaultCrewSize(3, 8))] },
       { q: "Notes — optional", optional: 1, gloss: "Anything the office should know about this crew? Skip if not.",
         fields: [{ k: "cnotes", label: "Notes", t: "text", ph: "e.g. left early for another job at 2 PM" }] },
     ],
@@ -541,12 +563,14 @@ export default function DrGuidedDesktop({
       // Crew rows attach to the activity via its schedule task — without
       // one the save would succeed but never display (invisible dupes).
       if (!m.row.schedule_activity_id) { toast.error("This activity has no linked schedule task"); throw new Error("no-task"); }
+      const size = validateCrewSize(a.size);
+      if (!size.ok) { toast.error(size.error); throw new Error("size"); }
       const res = await api.post(`/daily-reports/${id}/presence`, {
-        trade: a.trade, company_name: (a.co || "").trim(), headcount: Number(a.hc) || 1,
-        hours_per_person: Number(a.hr) || 8, notes: (a.cnotes || "").trim(),
+        trade: a.trade, company_name: (a.co || "").trim(), ...size.payload,
+        notes: (a.cnotes || "").trim(),
         schedule_activity_id: m.row.schedule_activity_id || null, shift: "first",
         daily_report_id: id, ...addReasonPatch,
-      }).catch((e) => { toast.error(fmtErr(e, "Add crew")); throw e; });
+      }).catch((e) => { toast.error(lockedSaveErrorText(e, "The crew")); throw e; });
       savedToast(res, "Crew added.");
       touch(m.row.id);
       reload();
@@ -556,9 +580,14 @@ export default function DrGuidedDesktop({
   // Edit a saved crew (12/09/2026): company, trade, workers, hours each and
   // notes. PATCHes the same crew row; the server recalculates total hours.
   // On a submitted / approved report the reason goes with the save.
+  // A crew not tied to any activity on this report (m.row.id null) also
+  // gets an "Activity" step so it can be tied to one.
   const FLOW_crewEdit = (m, c) => {
     const tradeOpts = c.trade && !OPT.trade.some((o) => (o.value !== undefined ? o.value : o) === c.trade)
       ? [c.trade, ...OPT.trade] : OPT.trade;
+    const unlinked = !m.row.id;
+    const actOpts = activities.filter((r) => r.schedule_activity_id)
+      .map((r) => ({ label: r.activity_description || r.activity_code, value: r.schedule_activity_id }));
     return {
       title: "Edit crew", sub: m.row.activity_description, save: "Save crew", saving: "Saving…",
       steps: [
@@ -566,24 +595,67 @@ export default function DrGuidedDesktop({
           fields: [{ k: "co", label: "Company", t: "text", ph: "e.g. Metro Flooring LLC", def: c.company_name || c.sub_name || "" }] },
         { q: "Trade", gloss: "Which trade was this crew? Start typing to filter.",
           fields: [{ k: "trade", label: "Trade", t: "chips", opts: tradeOpts, req: 1, def: c.trade || undefined }] },
-        { q: "How big was the crew?", gloss: "Workers on this activity, and the hours each one worked.",
-          fields: [{ k: "hc", label: "Workers", t: "stepper", def: Number(c.headcount) || 1, min: 1, stp: 1, req: 1 },
-                   { k: "hr", label: "Hours each", t: "stepper", def: Number(c.hours_per_person) || 8, min: 0.5, stp: 0.5, req: 1 }] },
+        { q: "How big was the crew?",
+          gloss: "Workers on this activity and the hours each one worked. If some worked different hours, choose “Workers worked different hours”.",
+          fields: [crewSizeField(crewSizeFromRow(c))] },
+        ...(unlinked && actOpts.length ? [{
+          q: "Which activity was this crew on? — optional", optional: 1,
+          gloss: "This crew is not tied to an activity on this report. Pick one to show it there, or skip.",
+          fields: [{ k: "act", label: "Activity", t: "chips", opts: actOpts }],
+        }] : []),
         { q: "Notes — optional", optional: 1, gloss: "Anything the office should know about this crew?",
           fields: [{ k: "cnotes", label: "Notes", t: "text", ph: "e.g. left early for another job at 2 PM", def: c.notes || "" }] },
       ],
       onSave: async (a) => {
         if (needReason()) throw new Error("reason");
+        const size = validateCrewSize(a.size);
+        if (!size.ok) { toast.error(size.error); throw new Error("size"); }
         const res = await api.patch(`/daily-presence/${c.id}`, {
           trade: a.trade || c.trade || "", company_name: (a.co || "").trim(),
-          headcount: Number(a.hc) || 1, hours_per_person: Number(a.hr) || 8,
-          notes: (a.cnotes || "").trim(), ...editReasonPatch,
+          ...size.payload,
+          notes: (a.cnotes || "").trim(),
+          ...(unlinked && a.act ? { schedule_activity_id: a.act } : {}),
+          ...editReasonPatch,
         }).catch((e) => { toast.error(lockedSaveErrorText(e, "The crew change")); throw e; });
         savedToast(res, "Crew updated.");
-        touch(m.row.id);
+        if (m.row.id) touch(m.row.id);
         reload();
       },
     };
+  };
+
+  // Remove a crew (12/09/2026): removed at once, with an Undo that adds it
+  // back (same company, trade, workers and hours). Nothing waits on a timer,
+  // so the removal can't be lost by closing the page.
+  const removeCrew = async (c, rowId) => {
+    if (needReason()) return;
+    // One DELETE per chip — a double-click's second call would 404 and
+    // toast an error over a clean removal.
+    if (crewDelBusy.current.has(c.id)) return;
+    crewDelBusy.current.add(c.id);
+    const reason = locked ? (lockedReason || "").trim() : null;
+    try {
+      const res = await api.delete(`/daily-presence/${c.id}`, reason ? { params: { reason } } : undefined);
+      if (rowId) touch(rowId);
+      await reload();
+      toast(res?.data?._offline ? "Crew removed on this device — will sync when you're back online." : "Crew removed.", {
+        duration: 10000,
+        action: {
+          label: "Undo",
+          onClick: async () => {
+            try {
+              const back = await api.post(`/daily-reports/${id}/presence`, {
+                ...crewRecreatePayload({ ...c, daily_report_id: id }),
+                ...(reason ? { add_reason: reason } : {}),
+              });
+              savedToast(back, "Crew put back.");
+            } catch (e3) { toast.error(lockedSaveErrorText(e3, "Putting the crew back")); }
+            reload();
+          },
+        },
+      });
+    } catch (e2) { toast.error(lockedSaveErrorText(e2, "Removing the crew")); }
+    finally { crewDelBusy.current.delete(c.id); }
   };
 
   const FLOW_delay = (m) => ({
@@ -1430,30 +1502,21 @@ export default function DrGuidedDesktop({
                     <span className="crewchip" key={c.id}>
                       {viewOnly ? (
                         <>
-                          {[c.company_name || "(company not named)", c.trade].filter(Boolean).join(" · ")} · {c.headcount} × {c.hours_per_person}h
+                          {[c.company_name || "(company not named)", c.trade, crewHoursLabel(c)].filter(Boolean).join(" · ")}
                           {c.notes ? ` · “${trunc(c.notes, 22)}”` : ""}
                         </>
                       ) : (
                         <button type="button" className="crewedit" data-testid={`crew-edit-${c.id}`}
                           title="Edit this crew" onClick={() => openFlow(FLOW_crewEdit(m, c))}>
-                          {[c.company_name || "(company not named)", c.trade].filter(Boolean).join(" · ")} · {c.headcount} × {c.hours_per_person}h
+                          {[c.company_name || "(company not named)", c.trade, crewHoursLabel(c)].filter(Boolean).join(" · ")}
                           {c.notes ? ` · “${trunc(c.notes, 22)}”` : ""}
                         </button>
                       )}
-                      <button className="cx" title="Remove" onClick={async () => {
-                        if (needReason()) return;
-                        // One DELETE per chip — a double-click's second call
-                        // would 404 and toast an error over a clean removal.
-                        if (crewDelBusy.current.has(c.id)) return;
-                        crewDelBusy.current.add(c.id);
-                        try {
-                          await api.delete(`/daily-presence/${c.id}`,
-                            locked ? { params: { reason: (lockedReason || "").trim() } } : undefined);
-                          touch(m.row.id); await reload();
-                        }
-                        catch (e2) { toast.error(fmtErr(e2, "Remove crew")); }
-                        finally { crewDelBusy.current.delete(c.id); }
-                      }}>&times;</button>
+                      {!viewOnly && (
+                        <button className="cx" title="Remove this crew" aria-label="Remove this crew"
+                          data-testid={`crew-remove-${c.id}`}
+                          onClick={() => removeCrew(c, m.row.id)}>&times;</button>
+                      )}
                     </span>
                   ))}
                 </div>
@@ -1742,6 +1805,37 @@ export default function DrGuidedDesktop({
             : model.map(renderCard)}
         </div>
         </fieldset>
+
+        {/* ============ Crews not tied to an activity ============ */}
+        {unlinkedCrew.length > 0 && (
+          <div className="card" data-testid="drgx-unlinked-crew" style={{ marginBottom: 16 }}>
+            <div className="sec-title">Crew not tied to an activity ({unlinkedCrew.length})</div>
+            <div className="sec-sub">
+              These crews count in the report&apos;s manpower but are not on any activity above.
+              {viewOnly ? "" : " Click one to change it or tie it to an activity, or × to remove it."}
+            </div>
+            <div className="chiprow">
+              {unlinkedCrew.map((c) => (
+                <span className="crewchip" key={c.id}>
+                  {viewOnly ? (
+                    <>{[c.company_name || "(company not named)", c.trade, crewHoursLabel(c)].filter(Boolean).join(" · ")}</>
+                  ) : (
+                    <button type="button" className="crewedit" data-testid={`crew-edit-${c.id}`}
+                      title="Edit this crew" onClick={() => openFlow(FLOW_crewEdit(unlinkedModel, c))}>
+                      {[c.company_name || "(company not named)", c.trade, crewHoursLabel(c)].filter(Boolean).join(" · ")}
+                      {c.notes ? ` · “${trunc(c.notes, 22)}”` : ""}
+                    </button>
+                  )}
+                  {!viewOnly && (
+                    <button className="cx" title="Remove this crew" aria-label="Remove this crew"
+                      data-testid={`crew-remove-${c.id}`}
+                      onClick={() => removeCrew(c, null)}>&times;</button>
+                  )}
+                </span>
+              ))}
+            </div>
+          </div>
+        )}
 
         {/* ============ Unplanned work + Voice notes (site-wide, paired) ============ */}
         <div className="sitegrid">

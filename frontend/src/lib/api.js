@@ -132,6 +132,7 @@ export const asArray = (v) => (Array.isArray(v) ? v : []);
 import {
   installOfflineInterceptor, drainOfflineQueue, getQueueSize, ROLE_READ_ONLY_DROP_EVENT,
   HELD_EVENT, releaseHeldSaves, isRoleReadOnlyRejection, PROGRESS_DROP_EVENT,
+  REFUSED_DROP_EVENT,
 } from "./drOfflineSync";
 installOfflineInterceptor(client);
 
@@ -210,6 +211,22 @@ try {
     const why = ev?.detail?.message ? ` ${ev.detail.message}` : "";
     import("../components/ui/sonner").then(({ toast }) => {
       toast.error(`A progress change saved on this device was not applied.${why}`, { duration: 12000 });
+    }).catch(() => {});
+  });
+} catch { /* non-window env */ }
+
+// Refused saves (12/09/2026): a change saved on this device while offline
+// was refused by the server when it synced (for example a value the server
+// does not accept). Say so with the server's own words, never a silent loss.
+try {
+  let lastRefusedToast = 0;
+  window.addEventListener(REFUSED_DROP_EVENT, (ev) => {
+    const now = Date.now();
+    if (now - lastRefusedToast < 4000) return;
+    lastRefusedToast = now;
+    const why = ev?.detail?.message ? ` ${ev.detail.message}` : "";
+    import("../components/ui/sonner").then(({ toast }) => {
+      toast.error(`A change saved on this device while offline was not accepted.${why}`, { duration: 15000 });
     }).catch(() => {});
   });
 } catch { /* non-window env */ }

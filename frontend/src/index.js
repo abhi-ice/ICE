@@ -3,6 +3,7 @@ import ReactDOM from "react-dom/client";
 import "@/index.css";
 import App from "@/App";
 import ErrorBoundary from "@/components/ErrorBoundary";
+import { startAppVersionCheck } from "@/lib/appVersionCheck";
 
 const root = ReactDOM.createRoot(document.getElementById("root"));
 root.render(
@@ -14,6 +15,9 @@ root.render(
     </ErrorBoundary>
   </React.StrictMode>,
 );
+
+// Tell an open copy of the app when a newer version is live (12/09/2026).
+startAppVersionCheck();
 
 // PWA service worker — RE-ENABLED for full offline Daily Report support.
 //

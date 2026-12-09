@@ -77,7 +77,7 @@ import {
   Download, FilePlus2, RefreshCw, Cloud, Users, ClipboardList, Image as ImageIcon,
   Mic, AlertTriangle, ShieldAlert, ClipboardCheck, MessageSquare, Truck, Plus,
   Lock, CheckCircle2, ChevronLeft, ChevronRight, Trash2, Wand2, Pencil, Sparkles, Loader2,
-  Upload, FileSpreadsheet, Pin, Copy as CopyIcon, Building2, X,
+  Upload, FileSpreadsheet, Pin, Copy as CopyIcon, Building2, X, Clock, StickyNote,
 } from "lucide-react";
 // Bucket F Phase 4 -- DR upload now opens the 3-step tag wizard after
 // Bucket G Phase 3 -- Jigsaw pre-fill widget on the DR narrative.
@@ -100,7 +100,12 @@ import {
 // sheet and the Manpower Log share one list. LockedReasonCard +
 // isFlowReasonValid drive the locked-DR (spec B) reason plumbing on the
 // flow's activity screens.
-import { COMMON_TRADES, LockedReasonCard, isFlowReasonValid } from "../components/dr/drFlowShared";
+import { COMMON_TRADES, LockedReasonCard, isFlowReasonValid, lockedReasonMissingText } from "../components/dr/drFlowShared";
+import CrewSizeInput from "../components/dr/CrewSizeInput";
+import {
+  crewHoursLabel, crewTotalHours, crewHeadcount, sumCrewHours, sumCrewHeadcount, crewRecreatePayload,
+  crewSizeFromRow, defaultCrewSize, validateCrewSize,
+} from "../lib/crewHours";
 // v7 voice notes (spec D) — voice-note-as-record (kind="voice_note", NO
 // transcription/extraction pipeline) + IndexedDB offline queue + playback.
 import DrVoiceNotes, { listPendingNotes as listPendingVoiceNotes } from "../components/dr/DrVoiceNotes";
@@ -939,7 +944,10 @@ function DailyReportDetail({ id, intakeMode = "manual", onBack }) {
   if (!bundle) return <div className="p-6 text-sm text-muted-foreground">Loading…</div>;
 
   const { report, project, grid, presence, photos, voice_annotations, delays,
-          safety_events, qc_issues, rfis, deliveries, audit_log, user_labels } = bundle;
+          safety_events, qc_issues, rfis, audit_log, user_labels } = bundle;
+  // Deliveries are removed by marking them "deleted"; never show those
+  // (12/09/2026 — an older server still returned them on the report).
+  const deliveries = (bundle.deliveries || []).filter((d) => d && d.status !== "deleted" && !d.deleted_at);
   // Feature DR Header Auto-Population (2026-05-20) -- signature is the
   // current logged-in user's full name per spec ("the logged-in user
   // filling the DR"); the other 5 header fields come from the project
@@ -948,8 +956,9 @@ function DailyReportDetail({ id, intakeMode = "manual", onBack }) {
   const locked = report.status === "submitted" || report.status === "approved";
   const isRenovation = RENOVATION_TYPES.includes(project.project_type || "");
 
-  const totalHeadcount = presence.reduce((s, p) => s + (p.headcount || 0), 0);
-  const totalCrewHours = presence.reduce((s, p) => s + (p.headcount || 0) * (p.hours_per_person || 0), 0);
+  // Crew hours come from each row's total (mixed-hours crews included).
+  const totalHeadcount = sumCrewHeadcount(presence);
+  const totalCrewHours = sumCrewHours(presence);
   const completed = grid.filter((r) => (r.pct_complete_end_of_day || 0) >= 100).length;
   const ppc = grid.length ? Math.round((completed / grid.length) * 100) : 0;
 
@@ -2384,12 +2393,12 @@ function PresencePanel({ rows, dailyReportId, locked, reload, projectId, grid = 
   const actualByTrade = rows.reduce((acc, r) => {
     const t = r.trade;
     if (!t) return acc;
-    acc[t] = (acc[t] || 0) + (r.headcount || 0);
+    acc[t] = (acc[t] || 0) + crewHeadcount(r);
     return acc;
   }, {});
 
-  const total = rows.reduce((s, r) => s + (r.headcount || 0), 0);
-  const totalHours = rows.reduce((s, r) => s + (r.headcount || 0) * (r.hours_per_person || 0), 0);
+  const total = sumCrewHeadcount(rows);
+  const totalHours = sumCrewHours(rows);
 
   // 2026-05-26 inline-row redesign (Abhi).
   // Old pattern: persisted rows + a separate "Add trade" form at the bottom.
@@ -2631,7 +2640,7 @@ function PresencePanel({ rows, dailyReportId, locked, reload, projectId, grid = 
           for edits. md:hidden -> desktop unchanged. */}
       <div className="md:hidden flex flex-col gap-2 mb-2" data-testid="presence-cards-m">
         {rows.map((r) => {
-          const hrs = (Number(r.headcount) || 0) * (Number(r.hours_per_person) || 0);
+          const hrs = crewTotalHours(r);
           const task = taskOptions.find((t) => t.id === r.schedule_activity_id);
           return (
             <div key={`m-${r.id}`} data-testid={`presence-card-${r.id}`}
@@ -2645,7 +2654,7 @@ function PresencePanel({ rows, dailyReportId, locked, reload, projectId, grid = 
                 <span className="text-lg font-semibold tabular-nums">{hrs.toFixed(1)}</span>
                 <span className="text-xs" style={{ color: "var(--v4-fg-secondary)" }}>hrs</span>
                 <span className="text-xs ml-1.5" style={{ color: "var(--v4-fg-muted)" }}>
-                  {Number(r.headcount) || 0} workers × {(Number(r.hours_per_person) || 0).toFixed(1)} h
+                  {crewHoursLabel(r) || "0 workers"}
                 </span>
               </div>
               <div className="flex items-center min-h-[20px]">
@@ -2739,7 +2748,7 @@ function PresencePanel({ rows, dailyReportId, locked, reload, projectId, grid = 
                   </td>
                   <td><input type="number" defaultValue={r.headcount} onBlur={(e) => patch(r.id, { headcount: Number(e.target.value) })} disabled={locked} className="w-20 px-2 py-1 dr-mp-input rounded text-sm tabular-nums" /></td>
                   <td><input type="number" inputMode="decimal" step="0.5" defaultValue={r.hours_per_person} onBlur={(e) => patch(r.id, { hours_per_person: Number(e.target.value) })} disabled={locked} className="w-20 px-2 py-1 dr-mp-input rounded text-sm tabular-nums" /></td>
-                  <td className="tabular-nums text-sm">{(r.total_hours ?? (r.headcount || 0) * (r.hours_per_person || 0)).toFixed(1)}</td>
+                  <td className="tabular-nums text-sm">{crewTotalHours(r).toFixed(1)}</td>
                   <td><input defaultValue={r.notes || ""} onBlur={(e) => patch(r.id, { notes: e.target.value })} disabled={locked} className="w-44 px-2 py-1 dr-mp-input rounded text-sm" /></td>
                   <td>
                     {!locked && <button data-testid={`presence-delete-${r.id}`} onClick={() => remove(r.id)} className="text-red-600 hover:bg-red-50 p-1 rounded" title="Remove row"><Trash2 className="h-3.5 w-3.5" /></button>}
@@ -5798,6 +5807,8 @@ function GuidedDrFlow({
   // Queued v7 voice notes (offline) — counted into the sync chip and used
   // to decide whether the landing shows the Voice notes section.
   const [voiceNotePending, setVoiceNotePending] = useState(0);
+  // Crew adds waiting in the offline queue for this report.
+  const [queuedCrews, setQueuedCrews] = useState([]);
   // Spec D: only voice-note-as-record rows surface in the flow (intake
   // memos with other kinds stay a separate feature).
   const voiceNoteRows = (voiceAnnotations || []).filter((v) => v.kind === "voice_note");
@@ -5821,7 +5832,15 @@ function GuidedDrFlow({
         ...(rfis || []).map((rf) => rf.id),
         ...(deliveries || []).map((dv) => dv.id),
       ].filter(Boolean));
-      total += (getQueue() || []).filter((r) => {
+      const queueAll = getQueue() || [];
+      // Crews added offline (queued POST .../presence) show as "waiting to
+      // sync" chips, so nobody adds the same crew twice thinking it failed.
+      setQueuedCrews(queueAll
+        .filter((r) => r.method === "POST" && !!id
+          && (r.url || "").includes(`/daily-reports/${id}/presence`)
+          && r.data && typeof r.data === "object")
+        .map((r) => ({ ...r.data, id: r.id, _queued: true })));
+      total += queueAll.filter((r) => {
         const hay = `${r.url || ""}|${r.data ? JSON.stringify(r.data) : ""}`;
         if (!!id && hay.includes(id)) return true;
         for (const cid of childIds) {
@@ -5914,15 +5933,13 @@ function GuidedDrFlow({
         // double-carry; if a write fails the super can add crew manually.
         localStorage.setItem(guardKey, "done");
         for (const p of carryRows) {
+          // A row with no workers is not carried (the server refuses 0
+          // workers, and carrying it as 1 would invent a worker).
+          if (crewHeadcount(p) < 1) continue;
+          // Same company, trade, workers and hours (mixed hours included).
           await api.post(`/daily-reports/${id}/presence`, {
-            trade: p.trade || "",
-            company_name: p.company_name || "",
-            headcount: Number(p.headcount) || 0,
-            hours_per_person: Number(p.hours_per_person) || 0,
-            notes: p.notes || "",
+            ...crewRecreatePayload({ ...p, daily_report_id: id }),
             schedule_activity_id: p.schedule_activity_id,
-            shift: p.shift || "first",
-            daily_report_id: id,
           }).catch(() => { /* skip a bad row, keep going */ });
         }
         if (cancelled) return;
@@ -5932,7 +5949,7 @@ function GuidedDrFlow({
         try { fromDate = new Date(`${prior.report_date}T00:00:00`).toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" }); } catch { /* ignore */ }
         setCarriedWeekday(fromDate || "the prior report");
         reload();
-        toast.success(`Crew carried forward from ${fromDate || "the prior report"}. Tap a chip to remove anyone who's off.`);
+        toast.success(`Crew carried forward from ${fromDate || "the prior report"}. Tap a crew to change its workers or hours, or to remove it.`);
       } catch {
         // Non-fatal: leave presence empty, super adds crew by hand.
         try { localStorage.setItem(guardKey, "error"); } catch { /* ignore */ }
@@ -6036,24 +6053,56 @@ function GuidedDrFlow({
     // Resolves true/false for EodSlider (true = saved or queued offline).
     return p;
   };
-  const deletePresence = (rid) => {
-    if (pendingOffIds.has(rid)) return; // delete already queued
-    setPendingOffIds((s) => { const n = new Set(s); n.add(rid); return n; });
-    deleteWithUndo({
-      label: "Crew removed",
-      onCommit: async () => {
-        try {
-          await api.delete(`/daily-presence/${rid}`,
-            locked ? { params: { reason: (lockedReason || "").trim() } } : undefined);
-          reload();
-        }
-        catch (e) {
-          toast.error(formatErr(e, "Remove crew"));
-          setPendingOffIds((s) => { const n = new Set(s); n.delete(rid); return n; });
-        }
-      },
-      onRestore: () => setPendingOffIds((s) => { const n = new Set(s); n.delete(rid); return n; }),
+  // Remove a crew (12/09/2026). The crew is removed at once and a toast
+  // offers Undo, which adds it back with the same company, trade, workers
+  // and hours. The old way waited ~5 s before sending the removal, so
+  // closing the sheet, leaving the page or the phone sleeping could lose
+  // it. On a submitted or approved report the reason goes with the removal
+  // (and with the Undo). Offline, both are queued in order.
+  const deletePresence = async (row) => {
+    const rid = row?.id;
+    if (!rid || pendingOffIds.has(rid)) return false;
+    if (locked && !lockedReasonOk) {
+      toast.error(lockedReasonMissingText(report?.status));
+      return false;
+    }
+    const reason = locked ? lockedReason.trim() : null;
+    const setOff = (on) => setPendingOffIds((s) => {
+      const n = new Set(s);
+      if (on) n.add(rid); else n.delete(rid);
+      return n;
     });
+    setOff(true);
+    try {
+      const res = await api.delete(`/daily-presence/${rid}`, reason ? { params: { reason } } : undefined);
+      toast(res?.data?._offline
+        ? "Crew removed on this phone — will sync when you're back online."
+        : "Crew removed.", {
+        duration: 10000,
+        action: {
+          label: "Undo",
+          onClick: async () => {
+            try {
+              const back = await api.post(`/daily-reports/${id}/presence`, {
+                ...crewRecreatePayload({ ...row, daily_report_id: id }),
+                ...(reason ? { add_reason: reason } : {}),
+              });
+              flowSavedToast(back, "Crew put back.");
+            } catch (e) {
+              toast.error(lockedSaveErrorText(e, "Putting the crew back"));
+            }
+            setOff(false);
+            reload();
+          },
+        },
+      });
+      reload();
+      return true;
+    } catch (e) {
+      setOff(false);
+      toast.error(lockedSaveErrorText(e, "Removing the crew"));
+      return false;
+    }
   };
 
   // Photos (spec A) — upload to the tray, then tag each photo to THIS grid
@@ -6147,6 +6196,38 @@ function GuidedDrFlow({
     }
   };
 
+  // One crew chip (activity screens and the "not tied to an activity"
+  // list). Tapping opens Edit crew; on a submitted / approved report the
+  // sheet asks for the reason itself.
+  const renderCrewChip = (p, activityRow) => (
+    <button key={p.id} type="button" data-testid={`dr-flow-crewchip-${p.id}`}
+      className={`dr-flow-crewchip${pendingOffIds.has(p.id) ? " off" : ""}`}
+      onClick={() => {
+        if (pendingOffIds.has(p.id)) return;
+        if (viewOnly) { toast.info(drPerms.bannerText || "You can only view this report."); return; }
+        setSheet({ kind: "crewEdit", activity: activityRow, crew: p });
+      }}
+      title={viewOnly ? "View only" : "Tap to change or remove"}>
+      <CheckCircle2 className="h-3.5 w-3.5 dr-flow-ck" />
+      {(p.company_name || p.trade)}{crewHoursLabel(p) ? ` · ${crewHoursLabel(p)}` : ""}
+    </button>
+  );
+  // Crews not tied to any of today's activities (no task, or a task that
+  // isn't on this report): before 12/09/2026 they showed nowhere on the
+  // phone, so they could not be changed or removed — yet they still count
+  // in the manpower and the exports.
+  const activityTaskIds = new Set(activities.map((g) => g.schedule_activity_id).filter(Boolean));
+  const unlinkedCrew = (presence || []).filter((p) => !p.schedule_activity_id || !activityTaskIds.has(p.schedule_activity_id));
+  const unlinkedCrewBlock = unlinkedCrew.length > 0 ? (
+    <div data-testid="dr-flow-unlinked-crew">
+      <div className="dr-flow-rowlbl">Crew not tied to an activity ({unlinkedCrew.length})</div>
+      <div className="dr-flow-muted-note" style={{ marginTop: 0, marginBottom: 8 }}>
+        These count in today&apos;s manpower. {viewOnly ? "" : "Tap one to change it, tie it to an activity, or remove it."}
+      </div>
+      <div className="dr-flow-crewline">{unlinkedCrew.map((p) => renderCrewChip(p, null))}</div>
+    </div>
+  ) : null;
+
   const goActivity = (idx, opts = {}) => {
     setReturnToReview(!!opts.returnToReview);
     setSheet(null);
@@ -6223,6 +6304,25 @@ function GuidedDrFlow({
   // a project manager may change the weather too, with a reason typed in
   // the weather sheet (shared with the activity screens' reason box).
   const WeatherCardTag = viewOnly ? "div" : "button";
+  const [notesOpen, setNotesOpen] = useState(false);
+  const notesSheet = (
+    <FlowNotesSheet open={notesOpen} id={id} report={report} readOnly={viewOnly}
+      locked={lockedStatus} lockedReason={lockedReason} setLockedReason={setLockedReason}
+      onClose={() => setNotesOpen(false)} reload={reload} />
+  );
+  const notesCard = (
+    <button type="button" className="dr-flow-bigcard" data-testid="dr-flow-notes-card"
+      onClick={() => setNotesOpen(true)}>
+      <StickyNote className="h-6 w-6" style={{ color: "#34d399" }} />
+      <div className="dr-flow-big-body" style={{ minWidth: 0 }}>
+        <div className="dr-flow-big-t">Daily notes</div>
+        <div className="dr-flow-big-s" style={{ whiteSpace: "normal", overflow: "hidden", display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical" }}>
+          {(report.notes || "").trim() || (viewOnly ? "No notes" : "Tap to add notes for today")}
+        </div>
+      </div>
+      <ChevronRight className="h-4 w-4" style={{ color: "var(--v4-fg-muted)" }} />
+    </button>
+  );
   const weatherSheet = (
     <FlowWeatherSheet open={weatherOpen && !viewOnly} id={id} report={report}
       locked={lockedStatus} lockedReason={lockedReason} setLockedReason={setLockedReason}
@@ -6334,6 +6434,7 @@ function GuidedDrFlow({
           </>
         )}
 
+        {unlinkedCrewBlock}
         <CarriedDelaysCard reportId={id} reportDate={report?.report_date} onChange={reload} refreshKey={carriedKey} className="mt-3" readOnly={viewOnly} />
         {picker}
         <div className="dr-flow-rowlbl">Site-wide</div>
@@ -6363,6 +6464,7 @@ function GuidedDrFlow({
           {report.weather_conditions && <CheckCircle2 className="h-4 w-4" style={{ color: "#34d399" }} />}
           {!locked && <ChevronRight className="h-4 w-4" style={{ color: "var(--v4-fg-muted)" }} />}
         </WeatherCardTag>
+        {notesCard}
         {/* Round 4 (2026-07-06): on a NO-activity day the empty-state's big
             green "Add unplanned activity" button already covers this — two
             unplanned entry points on one screen read as a mistake. The
@@ -6393,9 +6495,10 @@ function GuidedDrFlow({
           sheet={sheet} setSheet={setSheet}
           id={id} project={project} report={report} grid={grid}
           locked={locked} reload={reload} lockedReason={lockedReason}
-          onRemoveCrew={deletePresence}
+          onRemoveCrew={deletePresence} setLockedReason={setLockedReason} activities={activities}
         />
         {weatherSheet}
+        {notesSheet}
         {/* No-work-day dialog (reuses the parent's state + handler) */}
         <FlowNoWorkDialog noWorkModal={noWorkModal} setNoWorkModal={setNoWorkModal}
           submitNoWorkDay={submitNoWorkAndReturn} busy={busy} />
@@ -6408,6 +6511,7 @@ function GuidedDrFlow({
     const r = activities[screen];
     const st = flowStatusOf(r);
     const thisPresence = (presence || []).filter((p) => p.schedule_activity_id && p.schedule_activity_id === r.schedule_activity_id);
+    const thisQueuedCrews = queuedCrews.filter((p) => p.schedule_activity_id && p.schedule_activity_id === r.schedule_activity_id);
     // Photos are tagged to a grid row via daily_report_activity_id (the
     // photo-tag event ref uploadActivityPhotos writes).
     const taskPhotos = (photos || []).filter((p) => p.daily_report_activity_id === r.id);
@@ -6488,33 +6592,27 @@ function GuidedDrFlow({
               {carriedWeekday && thisPresence.length > 0 && <span className="dr-flow-block-n">carried from {carriedWeekday}</span>}
             </div>
             <div className="dr-flow-crewline">
-              {thisPresence.map((p) => (
-                <button key={p.id} type="button" data-testid={`dr-flow-crewchip-${p.id}`}
-                  className={`dr-flow-crewchip${pendingOffIds.has(p.id) ? " off" : ""}`}
-                  onClick={() => {
-                    if (pendingOffIds.has(p.id)) return;
-                    if (viewOnly) { toast.info(drPerms.bannerText || "You can only view this report."); return; }
-                    if (locked && !lockedReasonOk) { toast.info("Type the reason at the top of the screen first, then tap the crew to change it."); return; }
-                    setSheet({ kind: "crewEdit", activity: r, crew: p });
-                  }}
-                  title={viewOnly ? "View only" : (locked && !lockedReasonOk) ? "Type the reason at the top of the screen first" : "Tap to edit"}>
-                  <CheckCircle2 className="h-3.5 w-3.5 dr-flow-ck" />
-                  {(p.company_name || p.trade)}{p.headcount ? ` · ${p.headcount}×${p.hours_per_person || 0}h` : ""}
-                </button>
+              {thisPresence.map((p) => renderCrewChip(p, r))}
+              {thisQueuedCrews.map((p) => (
+                <span key={p.id} className="dr-flow-crewchip queued" data-testid={`dr-flow-crewchip-queued-${p.id}`}
+                  title="Saved on this phone — will sync when you're back online">
+                  <Clock className="h-3.5 w-3.5" />
+                  {(p.company_name || p.trade)}{crewHoursLabel(p) ? ` · ${crewHoursLabel(p)}` : ""} · waiting to sync
+                </span>
               ))}
-              {/* Crew add: available on a live DR, and on a locked/submitted DR
-                  once the edit reason is entered — matches the photos + issues
-                  gates so the whole activity unlocks together (not just some
-                  cards). Previously gated on !locked only, so a submitted DR
-                  hid Add crew even after the reason was written. */}
-              {!viewOnly && (!locked || lockedReasonOk) && (
+              {/* Crew add: always offered to anyone who may change the
+                  report. On a submitted / approved report the crew sheet
+                  itself asks for the reason before it can save (12/09/2026:
+                  the Add button used to stay hidden until the reason was
+                  typed at the top, which read as "can't add crew"). */}
+              {!viewOnly && (
                 <button type="button" className="dr-flow-addc" data-testid="dr-flow-crew-add"
                   onClick={() => setSheet({ kind: "crew", activity: r })}>
-                  <Plus className="h-3.5 w-3.5" /> Add
+                  <Plus className="h-3.5 w-3.5" /> Add crew
                 </button>
               )}
             </div>
-            {thisPresence.length === 0 && (
+            {thisPresence.length === 0 && thisQueuedCrews.length === 0 && (
               <div className="dr-flow-muted-note">No crew on this activity yet.</div>
             )}
           </div>
@@ -6587,7 +6685,7 @@ function GuidedDrFlow({
           sheet={sheet} setSheet={setSheet}
           id={id} project={project} report={report} grid={grid}
           locked={locked} reload={reload} lockedReason={lockedReason}
-          onRemoveCrew={deletePresence}
+          onRemoveCrew={deletePresence} setLockedReason={setLockedReason} activities={activities}
         />
       </div>
     );
@@ -6627,7 +6725,7 @@ function GuidedDrFlow({
           sheet={sheet} setSheet={setSheet}
           id={id} project={project} report={report} grid={grid}
           locked={locked} reload={reload} lockedReason={lockedReason}
-          onRemoveCrew={deletePresence}
+          onRemoveCrew={deletePresence} setLockedReason={setLockedReason} activities={activities}
         />
       </div>
     );
@@ -6732,6 +6830,11 @@ function GuidedDrFlow({
           </div>
         </WeatherCardTag>
 
+        <div className="dr-flow-rowlbl">Daily notes</div>
+        {notesCard}
+
+        {unlinkedCrewBlock}
+
         {/* spec D — record + playable list on the Review step. A note added
             to a submitted or approved report carries the reason typed here
             (the same reason as on the activity screens, 12/08/2026). */}
@@ -6776,6 +6879,13 @@ function GuidedDrFlow({
       <FlowNoWorkDialog noWorkModal={noWorkModal} setNoWorkModal={setNoWorkModal}
         submitNoWorkDay={submitNoWorkAndReturn} busy={busy} />
       {weatherSheet}
+      {notesSheet}
+      <FlowSheets
+        sheet={sheet} setSheet={setSheet}
+        id={id} project={project} report={report} grid={grid}
+        locked={locked} reload={reload} lockedReason={lockedReason}
+        onRemoveCrew={deletePresence} setLockedReason={setLockedReason} activities={activities}
+      />
     </div>
   );
 }
@@ -6812,6 +6922,12 @@ function listIssuesForTask(taskId, { delays, safetyEvents, qcIssues, rfis, deliv
 // Mirrors the desktop pin/remove affordances on a phone-sized tile.
 function FlowPhotoTile({ photo, pinned, onTogglePin, onEnlarge, onDelete, deleting, canEdit }) {
   const [src, setSrc] = useState(null);
+  const [armed, setArmed] = useState(false);
+  useEffect(() => {
+    if (!armed) return undefined;
+    const t = setTimeout(() => setArmed(false), 4000);
+    return () => clearTimeout(t);
+  }, [armed]);
   useEffect(() => {
     let cancelled = false; let blobUrl = null;
     const stop = new AbortController();
@@ -6834,11 +6950,20 @@ function FlowPhotoTile({ photo, pinned, onTogglePin, onEnlarge, onDelete, deleti
         <Pin className="h-3 w-3" />
       </button>
       {canEdit && (
-        <button type="button" className="dr-flow-thumb-del"
+        // Two taps (12/09/2026): the first arms it ("Delete?"), the second
+        // deletes — one stray tap on a small thumbnail used to remove the
+        // photo at once.
+        <button type="button" className={`dr-flow-thumb-del${armed ? " armed" : ""}`}
           data-testid={`dr-flow-thumb-del-${photo.id}`}
-          disabled={deleting} onClick={() => onDelete(photo.id)}
-          aria-label="Delete photo" title="Delete photo">
-          {deleting ? <Loader2 className="h-3 w-3 animate-spin" /> : <Trash2 className="h-3 w-3" />}
+          disabled={deleting} onClick={() => {
+            if (!armed) { setArmed(true); return; }
+            setArmed(false);
+            onDelete(photo.id);
+          }}
+          aria-label={armed ? "Tap again to delete this photo" : "Delete photo"}
+          title={armed ? "Tap again to delete" : "Delete photo"}>
+          {deleting ? <Loader2 className="h-3 w-3 animate-spin" />
+            : armed ? <span className="dr-flow-thumb-del-q">Delete?</span> : <Trash2 className="h-3.5 w-3.5" />}
         </button>
       )}
     </div>
@@ -6848,6 +6973,12 @@ function FlowPhotoTile({ photo, pinned, onTogglePin, onEnlarge, onDelete, deleti
 // Full-screen enlarge for one photo, with a delete control.
 function FlowLightbox({ photo, onClose, onDelete, canEdit, deleting }) {
   const [src, setSrc] = useState(null);
+  const [lbArmed, setLbArmed] = useState(false);
+  useEffect(() => {
+    if (!lbArmed) return undefined;
+    const t = setTimeout(() => setLbArmed(false), 4000);
+    return () => clearTimeout(t);
+  }, [lbArmed]);
   useEffect(() => {
     if (!photo) { setSrc(null); return undefined; }
     let cancelled = false; let blobUrl = null;
@@ -6864,8 +6995,13 @@ function FlowLightbox({ photo, onClose, onDelete, canEdit, deleting }) {
       <div className="dr-flow-lb-bar">
         {canEdit && (
           <button type="button" className="dr-flow-lb-del" data-testid="dr-flow-lightbox-del"
-            disabled={deleting} onClick={() => onDelete(photo.id)}>
-            {deleting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Trash2 className="h-4 w-4" />} Delete
+            disabled={deleting} onClick={() => {
+              if (!lbArmed) { setLbArmed(true); return; }
+              setLbArmed(false);
+              onDelete(photo.id);
+            }}>
+            {deleting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Trash2 className="h-4 w-4" />}
+            {lbArmed ? " Tap again to delete" : " Delete"}
           </button>
         )}
         <button type="button" className="dr-flow-lb-close" data-testid="dr-flow-lightbox-close"
@@ -7188,7 +7324,7 @@ function FlowNoWorkDialog({ noWorkModal, setNoWorkModal, submitNoWorkDay, busy }
 //     into every create as add_reason — the forms never re-prompt.
 function FlowSheets({
   sheet, setSheet, id, project, report, grid,
-  locked, reload, lockedReason, onRemoveCrew,
+  locked, reload, lockedReason, onRemoveCrew, setLockedReason, activities = [],
 }) {
   const kind = sheet?.kind;
   const activity = sheet?.activity;
@@ -7205,7 +7341,8 @@ function FlowSheets({
     delay: "Log delay", rfi: "Raise RFI", safety: "Safety event",
     qc: "QC issue", delivery: "Log delivery", coordination: "Coordination event",
   };
-  const forLine = activity ? (activity.activity_description || activity.activity_code) : null;
+  const forLine = activity ? (activity.activity_description || activity.activity_code)
+    : (kind === "crewEdit" ? "Not tied to an activity" : null);
   // The single reason typed once on the activity screen; carried into
   // every create call as add_reason so no form re-prompts (spec #5).
   const addReason = locked ? (lockedReason || "") : null;
@@ -7214,12 +7351,20 @@ function FlowSheets({
     <FlowSheet open onClose={close} title={titles[kind]} subtitle={forLine ? `on ${forLine}` : null} testid={`dr-flow-sheet-${kind}`}>
       {kind === "crew" && (
         <FlowCrewForm id={id} project={project} activity={activity} grid={grid}
-          addReason={addReason} onSaved={doneAndClose} onCancel={close} />
+          locked={locked} reason={lockedReason} setReason={setLockedReason} reportStatus={report?.status}
+          onSaved={doneAndClose} onCancel={close} />
       )}
       {kind === "crewEdit" && sheet.crew && (
         <FlowCrewForm id={id} project={project} activity={activity} grid={grid}
-          crew={sheet.crew} addReason={addReason} onSaved={doneAndClose} onCancel={close}
-          onRemove={onRemoveCrew ? () => { close(); onRemoveCrew(sheet.crew.id); } : null} />
+          crew={sheet.crew} locked={locked} reason={lockedReason} setReason={setLockedReason}
+          reportStatus={report?.status} activities={activities}
+          onSaved={doneAndClose} onCancel={close}
+          onRemove={onRemoveCrew ? async () => {
+            // Close only once the removal went through (or was queued
+            // offline); a refusal keeps the sheet open with the message.
+            const ok = await onRemoveCrew(sheet.crew);
+            if (ok) close();
+          } : null} />
       )}
       {kind === "unplanned" && (
         <FlowUnplannedForm id={id} locked={locked} lockedReason={addReason}
@@ -7246,7 +7391,7 @@ function FlowSheets({
           locked={locked} lockedReason={addReason} onSaved={doneAndClose} onCancel={close} />
       )}
       {kind === "coordination" && (
-        <FlowCoordForm id={id} project={project} activity={activity}
+        <FlowCoordForm id={id} project={project} activity={activity} reportDate={reportDate}
           locked={locked} lockedReason={addReason} onSaved={doneAndClose} onCancel={close} />
       )}
     </FlowSheet>
@@ -7738,16 +7883,26 @@ function FlowDeliveryForm({ id, project, activity, reportDate, locked, lockedRea
 // recalculates total hours); on a submitted / approved report the reason
 // typed on the activity screen goes with it as edit_reason. Removing is a
 // separate button at the bottom (`onRemove`), never the tap on the chip.
-function FlowCrewForm({ id, project, activity, grid, addReason, onSaved, onCancel, crew = null, onRemove = null }) {
+function FlowCrewForm({
+  id, project, activity, grid, locked = false, reason = "", setReason = null, reportStatus,
+  onSaved, onCancel, crew = null, onRemove = null, activities = [],
+}) {
   const editing = !!crew;
   const [subs, setSubs] = useState([]);
   const [company, setCompany] = useState(() => (crew ? (crew.company_name || crew.sub_name || "") : ""));
   const [trade, setTrade] = useState(() => (crew ? (crew.trade || "") : ""));
-  const [headcount, setHeadcount] = useState(() => (crew ? (Number(crew.headcount) || 0) : 3));
-  const [hours, setHours] = useState(() => (crew ? (Number(crew.hours_per_person) || 0) : 8));
+  // Workers / hours (12/09/2026): typed or stepped, decimals to 0.1 h, and
+  // "Workers worked different hours" rows (hour_groups).
+  const [size, setSize] = useState(() => (crew ? crewSizeFromRow(crew) : defaultCrewSize(3, 8)));
   const [notes, setNotes] = useState(() => (crew ? (crew.notes || "") : ""));
+  // A crew not tied to an activity on this report can be tied to one here.
+  const unlinked = editing && !activity;
+  const [linkTask, setLinkTask] = useState("");
   const [busy, setBusy] = useState(false);
+  const [removing, setRemoving] = useState(false);
   const tradeChoices = trade && !COMMON_TRADES.includes(trade) ? [trade, ...COMMON_TRADES] : COMMON_TRADES;
+  const reasonOk = !locked || isFlowReasonValid(reason);
+  const sizeCheck = validateCrewSize(size);
   useEffect(() => {
     if (!project?.id) return;
     Promise.all([
@@ -7760,17 +7915,20 @@ function FlowCrewForm({ id, project, activity, grid, addReason, onSaved, onCance
     });
   }, [project?.id]);
   const save = async () => {
-    if (!trade.trim()) return toast.error("Trade is required");
+    if (!trade.trim()) return toast.error("Pick the trade first.");
+    if (!sizeCheck.ok) return toast.error(sizeCheck.error);
+    if (!reasonOk) return toast.error(lockedReasonMissingText(reportStatus));
+    const reasonText = locked ? (reason || "").trim() : null;
     setBusy(true);
     if (editing) {
       try {
         const res = await api.patch(`/daily-presence/${crew.id}`, {
           trade: trade.trim(),
           company_name: company.trim(),
-          headcount: Number(headcount) || 0,
-          hours_per_person: Number(hours) || 0,
+          ...sizeCheck.payload,
           notes: notes.trim(),
-          ...(addReason ? { edit_reason: addReason.trim() } : {}),
+          ...(unlinked && linkTask ? { schedule_activity_id: linkTask } : {}),
+          ...(reasonText ? { edit_reason: reasonText } : {}),
         });
         flowSavedToast(res, "Crew updated");
         onSaved();
@@ -7783,14 +7941,13 @@ function FlowCrewForm({ id, project, activity, grid, addReason, onSaved, onCance
       const res = await api.post(`/daily-reports/${id}/presence`, {
         trade: trade.trim(),
         company_name: company.trim(),
-        headcount: Number(headcount) || 0,
-        hours_per_person: Number(hours) || 0,
+        ...sizeCheck.payload,
         notes: "",
         schedule_activity_id: activity?.schedule_activity_id || null,
         shift: "first",
         daily_report_id: id,
         // On a submitted or approved report the add carries the reason.
-        ...(addReason ? { add_reason: addReason.trim() } : {}),
+        ...(reasonText ? { add_reason: reasonText } : {}),
       });
       flowSavedToast(res, "Crew added");
       onSaved();
@@ -7798,8 +7955,20 @@ function FlowCrewForm({ id, project, activity, grid, addReason, onSaved, onCance
       toast.error(lockedSaveErrorText(e, "The crew"));
     } finally { setBusy(false); }
   };
+  const remove = async () => {
+    if (!reasonOk) { toast.error(lockedReasonMissingText(reportStatus)); return; }
+    setRemoving(true);
+    try { await onRemove(); } finally { setRemoving(false); }
+  };
+  const linkChoices = (activities || []).filter((r) => r.schedule_activity_id);
   return (
     <div className="dr-flow-form">
+      {/* Submitted / approved report: the reason is asked right here, before
+          anything can be saved (shared with the reason box on the activity
+          screen, so it is typed once). */}
+      {locked && setReason && (
+        <LockedReasonCard value={reason} onChange={setReason} status={reportStatus} />
+      )}
       <div className="dr-flow-fld">
         <label>Company</label>
         <div className="dr-flow-chipset">
@@ -7821,24 +7990,24 @@ function FlowCrewForm({ id, project, activity, grid, addReason, onSaved, onCance
           ))}
         </div>
       </div>
-      <div className="dr-flow-row2">
-        <div className="dr-flow-fld">
-          <label>Workers *</label>
-          <div className="dr-flow-stp">
-            <button type="button" onClick={() => setHeadcount((n) => Math.max(0, Number(n) - 1))}>−</button>
-            <span className="dr-flow-stp-val" data-testid="dr-flow-crew-headcount">{headcount}</span>
-            <button type="button" onClick={() => setHeadcount((n) => Number(n) + 1)}>+</button>
-          </div>
-        </div>
-        <div className="dr-flow-fld">
-          <label>Hours each *</label>
-          <div className="dr-flow-stp">
-            <button type="button" onClick={() => setHours((n) => Math.max(0, Number(n) - 0.5))}>−</button>
-            <span className="dr-flow-stp-val">{hours}</span>
-            <button type="button" onClick={() => setHours((n) => Number(n) + 0.5)}>+</button>
-          </div>
-        </div>
+      <div className="dr-flow-fld">
+        <label>Workers and hours *</label>
+        <CrewSizeInput value={size} onChange={setSize} testidPrefix="dr-flow-crew-size" />
       </div>
+      {unlinked && linkChoices.length > 0 && (
+        <div className="dr-flow-fld">
+          <label>Tie to an activity (optional)</label>
+          <div className="dr-flow-chipset" data-testid="dr-flow-crew-link">
+            {linkChoices.map((r) => (
+              <button key={r.id} type="button"
+                className={`dr-flow-chip${linkTask === r.schedule_activity_id ? " on" : ""}`}
+                onClick={() => setLinkTask(linkTask === r.schedule_activity_id ? "" : r.schedule_activity_id)}>
+                {r.activity_description || r.activity_code}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
       {editing && (
         <div className="dr-flow-fld">
           <label>Notes</label>
@@ -7846,16 +8015,22 @@ function FlowCrewForm({ id, project, activity, grid, addReason, onSaved, onCance
             placeholder="Optional" onChange={(e) => setNotes(e.target.value)} />
         </div>
       )}
+      {locked && !reasonOk && (
+        <div className="dr-flow-muted-note" data-testid="dr-flow-crew-reason-hint" style={{ color: "#f59e0b", marginBottom: 8 }}>
+          Type the reason above (at least 10 characters) to {editing ? "save or remove this crew" : "add this crew"}.
+        </div>
+      )}
       <div className="dr-flow-sheet-foot">
         <button className="dr-flow-sheet-cancel" onClick={onCancel}>Cancel</button>
-        <button className="dr-flow-sheet-save" data-testid="dr-flow-crew-save" disabled={busy} onClick={save}>
+        <button className="dr-flow-sheet-save" data-testid="dr-flow-crew-save"
+          disabled={busy || removing || !reasonOk || !sizeCheck.ok} onClick={save}>
           {editing ? (busy ? "Saving…" : "Save crew") : (busy ? "Adding…" : "Add crew")}
         </button>
       </div>
       {editing && onRemove && (
         <button type="button" className="dr-flow-sheet-remove" data-testid="dr-flow-crew-remove"
-          disabled={busy} onClick={onRemove}>
-          Remove this crew
+          disabled={busy || removing || !reasonOk} onClick={remove}>
+          {removing ? "Removing…" : "Remove this crew"}
         </button>
       )}
     </div>
@@ -8087,6 +8262,68 @@ function FlowWeatherSheet({ open, id, report, onClose, reload, locked, lockedRea
   );
 }
 
+// Phone daily notes (12/09/2026) — the report-level notes the desktop edits
+// from its "Daily notes" button (PATCH /daily-reports/{id} {notes}). On a
+// submitted or approved report the shared reason goes with the save.
+function FlowNotesSheet({ open, id, report, onClose, reload, locked, lockedReason, setLockedReason, readOnly }) {
+  const [text, setText] = useState(report?.notes || "");
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    if (open) setText(report?.notes || "");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
+  if (!open) return null;
+  const reasonOk = !locked || isFlowReasonValid(lockedReason);
+  const save = async () => {
+    if (!reasonOk) { toast.error(lockedReasonMissingText(report?.status)); return; }
+    setBusy(true);
+    try {
+      const res = await api.patch(`/daily-reports/${id}`, {
+        notes: text, ...(locked ? { edit_reason: (lockedReason || "").trim() } : {}),
+      });
+      if (res?.data?._offline) {
+        // Keep what was typed on screen until the queue syncs.
+        try {
+          const ctx = await readCachedGet(`/daily-reports/${id}/context`);
+          if (ctx && ctx.report) {
+            primeOfflineGet(`/daily-reports/${id}/context`, { ...ctx, report: { ...ctx.report, notes: text } });
+          }
+        } catch { /* best-effort */ }
+      }
+      flowSavedToast(res, "Daily notes saved.");
+      await reload();
+      onClose();
+    } catch (e) {
+      toast.error(lockedSaveErrorText(e, "The daily notes"));
+    } finally { setBusy(false); }
+  };
+  return (
+    <FlowSheet open onClose={onClose} title="Daily notes" subtitle="Goes on the printed report" testid="dr-flow-sheet-notes">
+      <div className="dr-flow-form">
+        {locked && !readOnly && (
+          <LockedReasonCard value={lockedReason} onChange={setLockedReason} status={report?.status} />
+        )}
+        <div className="dr-flow-fld">
+          <label>Notes for today</label>
+          <textarea value={text} readOnly={readOnly} data-testid="dr-flow-notes-text" rows={6}
+            style={{ minHeight: 140, fontSize: 16 }}
+            placeholder="Visitors, weather effects, crew changes, anything notable…"
+            onChange={(e) => setText(e.target.value)} />
+        </div>
+        <div className="dr-flow-sheet-foot">
+          <button className="dr-flow-sheet-cancel" onClick={onClose}>{readOnly ? "Close" : "Cancel"}</button>
+          {!readOnly && (
+            <button className="dr-flow-sheet-save" data-testid="dr-flow-notes-save"
+              disabled={busy || !reasonOk} onClick={save}>
+              {busy ? "Saving…" : "Save notes"}
+            </button>
+          )}
+        </div>
+      </div>
+    </FlowSheet>
+  );
+}
+
 // Clean mobile multi-task selector — replaces the desktop TaskPicker widget
 // inside the flow. Toggle chips; scrollable; search box appears once the
 // list is long. Used by Delivery + Coordination, which legitimately span
@@ -8153,7 +8390,7 @@ const FLOW_COORD_TOPICS = ["tenant_access", "building_coordination", "a_e_clarif
 const FLOW_COORD_OUTCOMES = ["agreement", "disagreement", "pending", "informational", "escalation_required"];
 const _flowTitleCase = (s) => String(s).replace(/_/g, " ").replace(/\b\w/, (c) => c.toUpperCase());
 
-function FlowCoordForm({ id, project, activity, locked, lockedReason, onSaved, onCancel }) {
+function FlowCoordForm({ id, project, activity, reportDate, locked, lockedReason, onSaved, onCancel }) {
   const [channel, setChannel] = useState("phone");
   const [direction, setDirection] = useState("inbound");
   const [party, setParty] = useState("");
@@ -8176,7 +8413,10 @@ function FlowCoordForm({ id, project, activity, locked, lockedReason, onSaved, o
     setBusy(true);
     try {
       const _now = new Date();
-      const occurred_at = `${localISODate(_now)}T${String(_now.getHours()).padStart(2, "0")}:${String(_now.getMinutes()).padStart(2, "0")}`;
+      // Dated on the report's own day (12/09/2026) — logging it on an older
+      // report used to stamp it with today's date. The time is the time now.
+      const day = /^\d{4}-\d{2}-\d{2}/.test(String(reportDate || "")) ? String(reportDate).slice(0, 10) : localISODate(_now);
+      const occurred_at = `${day}T${String(_now.getHours()).padStart(2, "0")}:${String(_now.getMinutes()).padStart(2, "0")}`;
       const res = await api.post(`/coordination-events`, {
         project_id: project.id,
         linked_daily_report_id: id,

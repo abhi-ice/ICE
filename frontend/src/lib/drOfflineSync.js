@@ -118,6 +118,33 @@ function writeQueue(arr) {
 const STATE_TRANSITION_RE =
   /\/daily-reports\/[^/?#]+\/(submit|approve|reopen|unlock|reject)\/?(?:[?#]|$)/;
 
+/**
+ * The url with axios-style `params` folded into its query string, so a
+ * queued request replays exactly what was asked for. Plain values only
+ * (string / number / boolean); null and undefined are left out, arrays
+ * repeat the key. Never throws.
+ */
+export function urlWithParams(url, params) {
+  if (!url || !params || typeof params !== "object") return url;
+  const parts = [];
+  const add = (k, v) => {
+    if (v === null || v === undefined) return;
+    if (typeof v === "object") return; // nested objects are not sent by the app
+    parts.push(`${encodeURIComponent(k)}=${encodeURIComponent(String(v))}`);
+  };
+  try {
+    for (const [k, v] of Object.entries(params)) {
+      if (Array.isArray(v)) v.forEach((x) => add(k, x));
+      else add(k, v);
+    }
+  } catch { return url; }
+  if (!parts.length) return url;
+  const hashAt = url.indexOf("#");
+  const base = hashAt >= 0 ? url.slice(0, hashAt) : url;
+  const hash = hashAt >= 0 ? url.slice(hashAt) : "";
+  return `${base}${base.includes("?") ? "&" : "?"}${parts.join("&")}${hash}`;
+}
+
 export function isQueueable(method, url) {
   const m = (method || "").toUpperCase();
   if (!["PATCH", "POST", "DELETE", "PUT"].includes(m)) return false;
@@ -210,6 +237,22 @@ export function announceRoleReadOnlyDrop(err) {
   try {
     window.dispatchEvent(new CustomEvent(ROLE_READ_ONLY_DROP_EVENT, {
       detail: { message: err.response.data.detail },
+    }));
+  } catch { /* non-window env */ }
+}
+
+// A save kept on this device was refused by the server for good (a
+// validation reply with a plain message). The page shows that message so the
+// loss is never silent (lib/api.js).
+export const REFUSED_DROP_EVENT = "ice-offline-save-refused";
+
+/** Tell the page a queued save was refused for good. Never throws. */
+export function announceRefusedDrop(err, req = null) {
+  try {
+    const d = err?.response?.data?.detail;
+    const message = typeof d === "string" && d.length < 300 && !/</.test(d) ? d : null;
+    window.dispatchEvent(new CustomEvent(REFUSED_DROP_EVENT, {
+      detail: { message, method: req?.method || null, url: req?.url || null },
     }));
   } catch { /* non-window env */ }
 }
@@ -767,8 +810,15 @@ async function _drainQueueOnce(api) {
         // everything referencing its temp id is unsyncable — mark it dead.
         deadTempIds.add(raw.offlineCreate.tempId);
       }
-      // other permanent 4xx (validation / 404 / 409) -- drop it.
-      if (action === "drop") announceRoleReadOnlyDrop(e);
+      // other permanent 4xx (validation / 404 / 409) -- drop it, and say so
+      // (12/09/2026: a refused save was dropped with no message at all).
+      if (action === "drop") {
+        if (isRoleReadOnlyRejection(e)) announceRoleReadOnlyDrop(e);
+        // A removal answered 404 means it is already gone: nothing was lost.
+        else if (!(String(req?.method || "").toUpperCase() === "DELETE" && e?.response?.status === 404)) {
+          announceRefusedDrop(e, req);
+        }
+      }
     }
   }
   // Skip the rewrite + event when the queue is byte-identical (e.g. every
@@ -824,7 +874,11 @@ export function installOfflineInterceptor(apiClient) {
         if (!isDrain && !isMultipart && isQueueable(cfg.method, cfg.url || "")) {
           const id = enqueueRequest({
             method: cfg.method,
-            url: cfg.url,
+            // Query params (e.g. ?reason= on a crew or photo removal from a
+            // submitted report) go INTO the queued url — the queue stores
+            // the url only, so they used to be dropped and the replay was
+            // refused (12/09/2026).
+            url: urlWithParams(cfg.url, cfg.params),
             data: cfg.data
               ? (typeof cfg.data === "string" ? JSON.parse(cfg.data) : cfg.data)
               : null,

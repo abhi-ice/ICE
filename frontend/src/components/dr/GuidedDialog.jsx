@@ -13,9 +13,15 @@
 //
 // Flow schema (identical to the mockup):
 //   {title, sub, save, saving?, steps:[{q, gloss?, optional?, when?(a),
-//     fields:[{k,label,t,opts?,req?,ph?,def?,min?,stp?,mini?,tasks?}]}],
+//     fields:[{k,label,t,opts?,req?,ph?,def?,min?,max?,int?,stp?,mini?,tasks?,
+//              check?(value) -> error text | null, fmt?(value) -> summary text}]}],
 //     onSave(answers) -> may return a Promise}
+// A stepper field only accepts a number (a comma works as the decimal
+// point), at least `min`, at most `max`, and a whole number when `int`.
+// "crewsize" is the crew workers/hours input (components/dr/CrewSizeInput).
 import { useEffect, useMemo, useRef, useState } from "react";
+import CrewSizeInput from "./CrewSizeInput";
+import { parseDecimal } from "../../lib/crewHours";
 
 function hasVal(v) {
   if (v === undefined || v === null) return false;
@@ -34,6 +40,22 @@ function dispVal(v) {
       .join(", ");
   if (v && typeof v === "object" && v.name) return v.name;
   return String(v);
+}
+
+// Plain error text for a field's current value, or null when it is fine.
+export function fieldError(fd, value) {
+  if (typeof fd.check === "function") {
+    const err = fd.check(value);
+    if (err) return err;
+  }
+  if (fd.t === "stepper" && hasVal(value)) {
+    const n = parseDecimal(value);
+    if (!Number.isFinite(n)) return `${fd.label} must be a number.`;
+    if (fd.int && !Number.isInteger(n)) return `${fd.label} must be a whole number.`;
+    if (fd.min !== undefined && n < fd.min) return `${fd.label} must be at least ${fd.min}.`;
+    if (fd.max !== undefined && n > fd.max) return `${fd.label} can't be more than ${fd.max}.`;
+  }
+  return null;
 }
 
 function FieldInput({ fd, value, showDone, onSet, onToggleDone, solo }) {
@@ -80,6 +102,8 @@ function FieldInput({ fd, value, showDone, onSet, onToggleDone, solo }) {
         </div>
       );
     }
+    case "crewsize":
+      return <CrewSizeInput value={value} onChange={(v) => onSet(fd.k, v)} testidPrefix={`gf-${fd.k}`} />;
     case "choice": {
       const short = fd.opts.every((o) => (o.label || o).length <= 22);
       const wrapCls = solo ? "opts" + (fd.opts.length >= 4 && short ? " two" : "") : "pillrow";
@@ -222,7 +246,8 @@ function FlowRunner({ flow, fromChooser, onClose, closeReq }) {
   const s = onSum ? null : vs[idx];
   const total = vs.length + 1;
 
-  const stepValid = (st) => !st || st.fields.every((fd) => !fd.req || hasVal(answers[fd.k]));
+  const stepValid = (st) => !st || st.fields.every((fd) => (!fd.req || hasVal(answers[fd.k]))
+    && !fieldError(fd, answers[fd.k]));
   const canNext = onSum || stepValid(s);
 
   const set = (k, v) => { dirtyRef.current = true; setAnswers((p) => ({ ...p, [k]: v })); };
@@ -330,7 +355,8 @@ function FlowRunner({ flow, fromChooser, onClose, closeReq }) {
       } else {
         filled.forEach((fd) => {
           let v = answers[fd.k];
-          if (fd.opts && fd.opts.length && typeof fd.opts[0] === "object") {
+          if (typeof fd.fmt === "function") v = fd.fmt(v);
+          else if (fd.opts && fd.opts.length && typeof fd.opts[0] === "object") {
             const toLabel = (val) => { const o = fd.opts.find((x) => x.value === val); return o ? o.label : val; };
             v = Array.isArray(v) ? v.map(toLabel) : toLabel(v);
           }
@@ -381,9 +407,15 @@ function FlowRunner({ flow, fromChooser, onClose, closeReq }) {
             {s.gloss && <div className="ggloss">{s.gloss}</div>}
             {s.fields.map((fd) => {
               const solo = s.fields.length === 1;
+              // crewsize shows its own message under the total.
+              const err = fd.t === "crewsize" ? null : fieldError(fd, answers[fd.k]);
               const input = (
-                <FieldInput key={fd.k} fd={fd} value={answers[fd.k]} solo={solo}
-                  showDone={showDone} onSet={set} onToggleDone={() => setShowDone((v) => !v)} />
+                <div key={fd.k}>
+                  <FieldInput fd={fd} value={answers[fd.k]} solo={solo}
+                    showDone={showDone} onSet={set} onToggleDone={() => setShowDone((v) => !v)} />
+                  {err && <div className="hint" role="alert" data-testid={`gf-${fd.k}-error`}
+                    style={{ color: "#b45309", marginTop: 6 }}>{err}</div>}
+                </div>
               );
               if (solo) return input;
               return (

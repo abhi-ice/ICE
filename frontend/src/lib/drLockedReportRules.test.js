@@ -158,12 +158,15 @@ describe("desktop and phone report screens send the reason", () => {
   });
   test("weather fill-in, weather and notes saves, crew add and crew / photo removal carry the reason", () => {
     expect(desk).toMatch(/weather-autofill`, locked \? editReasonPatch : null/);
-    expect(desk).toMatch(/daily-presence\/\$\{c\.id\}`,\s*locked \? \{ params: \{ reason/);
+    expect(desk).toMatch(/const reason = locked \? \(lockedReason \|\| ""\)\.trim\(\) : null;/);
+    expect(desk).toMatch(/daily-presence\/\$\{c\.id\}`, reason \? \{ params: \{ reason \} \}/);
     expect(desk).toMatch(/photo-tags\/\$\{photoId\}`,\s*locked \? \{ params: \{ reason/);
     expect(desk).toMatch(/notes: notesText, \.\.\.\(locked \? \{ edit_reason: lockedReason\.trim\(\) \} : \{\}\)/);
     expect(desk).toMatch(/daily-reports\/\$\{id\}\/presence`[\s\S]{0,400}\.\.\.addReasonPatch/);
-    expect(phone).toMatch(/daily-presence\/\$\{rid\}`,\s*locked \? \{ params: \{ reason/);
-    expect(phone).toMatch(/\.\.\.\(addReason \? \{ add_reason: addReason\.trim\(\) \} : \{\}\)/);
+    expect(phone).toMatch(/const reason = locked \? lockedReason\.trim\(\) : null;/);
+    expect(phone).toMatch(/daily-presence\/\$\{rid\}`, reason \? \{ params: \{ reason \} \}/);
+    expect(phone).toMatch(/const reasonText = locked \? \(reason \|\| ""\)\.trim\(\) : null;/);
+    expect(phone).toMatch(/\.\.\.\(reasonText \? \{ add_reason: reasonText \} : \{\}\)/);
     expect(phone).toMatch(/weather-autofill`, locked \? reasonBody : null/);
   });
   test("crews on a locked report are no longer 'can't be changed here'", () => {
@@ -275,7 +278,9 @@ describe("every writer can edit every report", () => {
     expect(phone).not.toMatch(/notAuthor|notSubmitter/);
     expect(phone).toMatch(/const WeatherCardTag = viewOnly \? "div" : "button";/);
     expect(phone).toMatch(/<FlowWeatherSheet open=\{weatherOpen && !viewOnly\}/);
-    expect(phone).toMatch(/\{!viewOnly && \(!locked \|\| lockedReasonOk\) && \(/);
+    // 12/09/2026: Add crew is always offered to a writer; the crew sheet
+    // asks for the reason on a submitted / approved report.
+    expect(phone).toMatch(/\{!viewOnly && \(\s*<button type="button" className="dr-flow-addc" data-testid="dr-flow-crew-add"/);
     expect(phone).toMatch(/if \(viewOnly\) \{ toast\.info\(drPerms\.bannerText/);
   });
   test("desktop: activity cards are disabled in view only and the reason box shows for the author", () => {
@@ -294,14 +299,49 @@ describe("crew edit", () => {
   test("desktop: clicking a crew opens the edit dialog and saves with PATCH and the reason", () => {
     expect(desk).toMatch(/const FLOW_crewEdit = \(m, c\)/);
     expect(desk).toMatch(/openFlow\(FLOW_crewEdit\(m, c\)\)/);
-    expect(desk).toMatch(/api\.patch\(`\/daily-presence\/\$\{c\.id\}`, \{[\s\S]{0,300}hours_per_person: Number\(a\.hr\)[\s\S]{0,120}\.\.\.editReasonPatch/);
+    expect(desk).toMatch(/api\.patch\(`\/daily-presence\/\$\{c\.id\}`, \{[\s\S]{0,200}\.\.\.size\.payload,[\s\S]{0,200}\.\.\.editReasonPatch/);
   });
   test("phone: tapping a crew opens the edit sheet, not removal; Remove is its own button", () => {
-    expect(phone).toMatch(/setSheet\(\{ kind: "crewEdit", activity: r, crew: p \}\)/);
+    expect(phone).toMatch(/setSheet\(\{ kind: "crewEdit", activity: activityRow, crew: p \}\)/);
     expect(phone).not.toMatch(/"Tap to remove"/);
     expect(phone).toMatch(/api\.patch\(`\/daily-presence\/\$\{crew\.id\}`/);
-    expect(phone).toMatch(/edit_reason: addReason\.trim\(\)/);
+    expect(phone).toMatch(/\.\.\.\(reasonText \? \{ edit_reason: reasonText \} : \{\}\)/);
     expect(phone).toMatch(/data-testid="dr-flow-crew-remove"/);
     expect(phone).toMatch(/onRemoveCrew=\{deletePresence\}/);
+  });
+});
+
+// 12/09/2026: a supervisor could not add a crew on an approved report from a
+// phone, and the admin could not remove crews on a phone. Mixed hours in one
+// crew (e.g. 1 worker 4.6 h + 2 workers 8 h).
+describe("crew add / remove on phone and desktop, mixed hours", () => {
+  const desk = read("components/dr/DrGuidedDesktop.jsx");
+  const phone = read("pages/DailyReports.jsx");
+  const dlg = read("components/dr/GuidedDialog.jsx");
+  test("phone crew sheet asks for the reason itself and keeps Save off until it is long enough", () => {
+    expect(phone).toMatch(/\{locked && setReason && \(\s*<LockedReasonCard value=\{reason\} onChange=\{setReason\}/);
+    expect(phone).toMatch(/disabled=\{busy \|\| removing \|\| !reasonOk \|\| !sizeCheck\.ok\}/);
+    expect(phone).toMatch(/toast\.error\(lockedSaveErrorText\(e, "The crew"\)\)/);
+  });
+  test("phone removal happens at once with an Undo that adds the crew back", () => {
+    expect(phone).not.toMatch(/deleteWithUndo\(\{\s*label: "Crew removed"/);
+    expect(phone).toMatch(/label: "Undo"[\s\S]{0,200}crewRecreatePayload\(\{ \.\.\.row, daily_report_id: id \}\)/);
+    expect(desk).toMatch(/label: "Undo"[\s\S]{0,200}crewRecreatePayload\(\{ \.\.\.c, daily_report_id: id \}\)/);
+  });
+  test("crews not tied to an activity are listed on both screens", () => {
+    expect(phone).toMatch(/data-testid="dr-flow-unlinked-crew"/);
+    expect(desk).toMatch(/data-testid="drgx-unlinked-crew"/);
+  });
+  test("crew size uses the shared input with mixed hours on both screens", () => {
+    expect(phone).toMatch(/<CrewSizeInput value=\{size\} onChange=\{setSize\}/);
+    expect(desk).toMatch(/t: "crewsize"/);
+    expect(dlg).toMatch(/case "crewsize":/);
+    expect(dlg).toMatch(/&& !fieldError\(fd, answers\[fd\.k\]\)/);
+  });
+  test("chips and totals read total hours, never workers × hours each", () => {
+    expect(phone).toMatch(/crewHoursLabel\(p\)/);
+    expect(desk).toMatch(/crewHoursLabel\(c\)/);
+    expect(phone).not.toMatch(/\(p\.headcount \|\| 0\) \* \(p\.hours_per_person \|\| 0\)/);
+    expect(phone).not.toMatch(/\(r\.headcount \|\| 0\) \* \(r\.hours_per_person \|\| 0\), 0\)/);
   });
 });

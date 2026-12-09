@@ -5285,3 +5285,89 @@ html[data-theme="dark"] .copilot-artifact-preview {
     50% { box-shadow: 0 0 0 4px rgba(52, 211, 153, 0.25); }
   }
 }
+
+/* ---- Crew size input (12/09/2026) — components/dr/CrewSizeInput.jsx ----
+   Shared by the phone crew sheet and the desktop guided crew dialog. Every
+   control is at least 44 px tall. */
+.crewsz { display: flex; flex-direction: column; gap: 12px; }
+.crewsz-mode { display: flex; gap: 8px; flex-wrap: wrap; }
+.crewsz-mode button {
+  flex: 1 1 160px; min-height: 44px; padding: 8px 12px; border-radius: 10px;
+  border: 1px solid var(--v4-border); background: var(--v4-bg-input);
+  color: var(--v4-fg-secondary); font: inherit; font-size: 14px; cursor: pointer; text-align: center;
+}
+.crewsz-mode button.on { border-color: #10b981; background: rgba(16,185,129,.14); color: #10b981; font-weight: 600; }
+.crewsz-simple { display: flex; gap: 14px; flex-wrap: wrap; }
+.crewsz-fld { display: flex; flex-direction: column; gap: 6px; }
+.crewsz-lbl { font-size: 13px; color: var(--v4-fg-secondary); font-weight: 600; }
+.crewsz-num {
+  display: inline-flex; align-items: stretch; border: 1px solid var(--v4-border);
+  border-radius: 10px; overflow: hidden; background: var(--v4-bg-input);
+}
+.crewsz-stp {
+  width: 44px; min-height: 44px; border: 0; background: transparent; color: var(--v4-fg-primary);
+  font-size: 20px; cursor: pointer; flex: none;
+}
+.crewsz-in {
+  width: 64px; min-height: 44px; border: 0; border-left: 1px solid var(--v4-border);
+  border-right: 1px solid var(--v4-border); background: transparent; color: var(--v4-fg-primary);
+  text-align: center; font: inherit; font-size: 16px; font-weight: 600;
+}
+.crewsz-in:focus { outline: 2px solid #10b981; outline-offset: -2px; }
+/* Beat the phone sheet's full-width text-input rule (.dr-flow-fld input). */
+.crewsz .crewsz-num .crewsz-in[type=text] {
+  width: 64px; min-height: 44px; padding: 0 4px; border-radius: 0; background: transparent;
+  border-top: 0; border-bottom: 0; font-size: 16px; flex: none;
+}
+.crewsz .crewsz-num { flex: none; }
+.crewsz-rows { display: flex; flex-direction: column; gap: 8px; }
+.crewsz-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.crewsz-x { font-size: 13px; color: var(--v4-fg-muted); white-space: nowrap; }
+.crewsz-row .crewsz-num + .crewsz-x { min-width: 64px; }
+.crewsz-del {
+  width: 44px; height: 44px; border-radius: 10px; border: 1px solid rgba(240,115,106,.55);
+  background: transparent; color: #f0736a; font-size: 22px; line-height: 1; cursor: pointer; margin-left: auto;
+}
+.crewsz-del:disabled { opacity: .35; cursor: default; }
+.crewsz-add {
+  min-height: 44px; border-radius: 10px; border: 1px dashed var(--v4-border-strong, var(--v4-border));
+  background: transparent; color: var(--v4-fg-secondary); font: inherit; font-size: 14px; cursor: pointer;
+}
+.crewsz-total { font-size: 14px; font-weight: 600; color: #10b981; }
+.crewsz-total.bad { color: #f59e0b; font-weight: 500; }
+@media (max-width: 767.98px) {
+  .crewsz-in { width: 56px; }
+  /* Phone rows type straight into the boxes so a row fits on one line. */
+  .crewsz-row .crewsz-stp { display: none; }
+  .crewsz .crewsz-row .crewsz-num .crewsz-in[type=text] { width: 64px; border: 0; }
+  .crewsz-row { flex-wrap: nowrap; }
+}
+
+/* ---- Phone touch sizes (12/09/2026) — every guided-flow control is at
+   least 44 px tall / wide on a phone. ---- */
+@media (max-width: 767.98px) {
+  .dr-flow-steps-x { min-width: 44px; min-height: 44px; }
+  .dr-flow [data-testid="dr-flow-back-list"] { min-width: 44px; min-height: 44px; }
+  .dr-flow [data-testid$="-toggle"] { min-height: 44px; }
+  .dr-flow-addc { min-height: 44px; padding: 8px 14px; }
+  .dr-flow-qa { min-height: 44px; padding: 8px 12px; font-size: 12.5px; }
+  .dr-flow-ai-run, .dr-flow-ai-row .dr-flow-ai-run { min-height: 44px; }
+  .dr-flow-chip { min-height: 44px; padding: 8px 13px; font-size: 13px; }
+  .dr-flow-rev-edit { min-width: 44px; min-height: 44px; }
+  .dr-flow-lb-del, .dr-flow-lb-close { min-height: 44px; }
+  .dr-flow-crewchip.queued { opacity: .75; border-style: dashed; cursor: default; }
+  /* Photo thumbs grow so the pin and delete buttons can each be 44 px
+     without covering the whole picture; the visible dot stays small. */
+  .dr-flow-thumb, .dr-flow-thumb-add { width: 96px; height: 96px; }
+  .dr-flow-thumb-pin, .dr-flow-thumb-del {
+    width: 44px; height: 44px; top: 0; border-radius: 0;
+    background: transparent; color: #e2e8f0;
+  }
+  .dr-flow-thumb-pin { left: 0; background: radial-gradient(circle at 50% 50%, rgba(15,23,42,.78) 14px, transparent 15px); }
+  .dr-flow-thumb-pin.on { background: radial-gradient(circle at 50% 50%, #10b981 14px, transparent 15px); color: #04121c; }
+  .dr-flow-thumb-del { right: 0; background: radial-gradient(circle at 50% 50%, rgba(190,18,60,.86) 14px, transparent 15px); color: #fff; }
+  .dr-flow-thumb-del.armed {
+    width: 96px; right: 0; background: rgba(190,18,60,.92); border-radius: 0 11px 0 0;
+  }
+  .dr-flow-thumb-del-q { font-size: 12px; font-weight: 700; }
+}
