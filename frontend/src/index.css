@@ -4887,7 +4887,7 @@ html[data-theme="dark"] .copilot-artifact-preview {
     display: inline-flex; align-items: center; gap: 6px;
     background: var(--v4-bg-surface-2); border: 1px solid var(--v4-border);
     border-radius: 999px; padding: 8px 12px; font-size: 12.5px; cursor: pointer;
-    color: var(--v4-fg-primary); min-height: 40px;
+    color: var(--v4-fg-primary); min-height: 44px;
   }
   .dr-flow-ck { color: #10b981; }
   .dr-flow-addc {
@@ -5089,6 +5089,11 @@ html[data-theme="dark"] .copilot-artifact-preview {
     border: 0; border-radius: 10px; font-size: 14px; font-weight: 600; cursor: pointer;
   }
   .dr-flow-sheet-save:disabled { opacity: 0.55; }
+  .dr-flow-sheet-remove {
+    width: 100%; margin-top: 10px; padding: 13px; min-height: 44px; background: transparent;
+    border: 1px solid rgba(240, 115, 106, 0.55); color: #f0736a; border-radius: 10px;
+    font-size: 14px; cursor: pointer;
+  }
 
   /* ---- voice notes ---- */
   .dr-flow-voice {

@@ -5743,9 +5743,9 @@ function GuidedDrFlow({
   // reason, and the add/submit controls are hidden. The server refuses
   // their saves anyway (403 role_read_only). lockedStatus stays the real
   // "submitted/approved" state for the labels.
-  // 2026-11-16: also view-only on a draft someone else started (only its
-  // author, an admin or a project manager may change it; the server
-  // refuses everyone else), with a banner that says who started it.
+  // 12/09/2026: authorship never makes a report view only — every writer
+  // role may change any draft, submitted or approved report (a reason is
+  // asked on submitted / approved ones).
   const drPerms = useDailyReportPermissions(report);
   const viewOnly = drPerms.viewOnly;
   const locked = lockedStatus || viewOnly;
@@ -6393,6 +6393,7 @@ function GuidedDrFlow({
           sheet={sheet} setSheet={setSheet}
           id={id} project={project} report={report} grid={grid}
           locked={locked} reload={reload} lockedReason={lockedReason}
+          onRemoveCrew={deletePresence}
         />
         {weatherSheet}
         {/* No-work-day dialog (reuses the parent's state + handler) */}
@@ -6493,10 +6494,10 @@ function GuidedDrFlow({
                   onClick={() => {
                     if (pendingOffIds.has(p.id)) return;
                     if (viewOnly) { toast.info(drPerms.bannerText || "You can only view this report."); return; }
-                    if (locked && !lockedReasonOk) { toast.info("Type the reason at the top of the screen first, then tap the crew to remove it."); return; }
-                    deletePresence(p.id);
+                    if (locked && !lockedReasonOk) { toast.info("Type the reason at the top of the screen first, then tap the crew to change it."); return; }
+                    setSheet({ kind: "crewEdit", activity: r, crew: p });
                   }}
-                  title={viewOnly ? "View only" : (locked && !lockedReasonOk) ? "Type the reason at the top of the screen first" : "Tap to remove"}>
+                  title={viewOnly ? "View only" : (locked && !lockedReasonOk) ? "Type the reason at the top of the screen first" : "Tap to edit"}>
                   <CheckCircle2 className="h-3.5 w-3.5 dr-flow-ck" />
                   {(p.company_name || p.trade)}{p.headcount ? ` · ${p.headcount}×${p.hours_per_person || 0}h` : ""}
                 </button>
@@ -6586,6 +6587,7 @@ function GuidedDrFlow({
           sheet={sheet} setSheet={setSheet}
           id={id} project={project} report={report} grid={grid}
           locked={locked} reload={reload} lockedReason={lockedReason}
+          onRemoveCrew={deletePresence}
         />
       </div>
     );
@@ -6625,6 +6627,7 @@ function GuidedDrFlow({
           sheet={sheet} setSheet={setSheet}
           id={id} project={project} report={report} grid={grid}
           locked={locked} reload={reload} lockedReason={lockedReason}
+          onRemoveCrew={deletePresence}
         />
       </div>
     );
@@ -7185,7 +7188,7 @@ function FlowNoWorkDialog({ noWorkModal, setNoWorkModal, submitNoWorkDay, busy }
 //     into every create as add_reason — the forms never re-prompt.
 function FlowSheets({
   sheet, setSheet, id, project, report, grid,
-  locked, reload, lockedReason,
+  locked, reload, lockedReason, onRemoveCrew,
 }) {
   const kind = sheet?.kind;
   const activity = sheet?.activity;
@@ -7198,7 +7201,7 @@ function FlowSheets({
   const doneAndClose = () => { reload(); close(); };
 
   const titles = {
-    crew: "Add crew", unplanned: "Add unplanned activity",
+    crew: "Add crew", crewEdit: "Edit crew", unplanned: "Add unplanned activity",
     delay: "Log delay", rfi: "Raise RFI", safety: "Safety event",
     qc: "QC issue", delivery: "Log delivery", coordination: "Coordination event",
   };
@@ -7212,6 +7215,11 @@ function FlowSheets({
       {kind === "crew" && (
         <FlowCrewForm id={id} project={project} activity={activity} grid={grid}
           addReason={addReason} onSaved={doneAndClose} onCancel={close} />
+      )}
+      {kind === "crewEdit" && sheet.crew && (
+        <FlowCrewForm id={id} project={project} activity={activity} grid={grid}
+          crew={sheet.crew} addReason={addReason} onSaved={doneAndClose} onCancel={close}
+          onRemove={onRemoveCrew ? () => { close(); onRemoveCrew(sheet.crew.id); } : null} />
       )}
       {kind === "unplanned" && (
         <FlowUnplannedForm id={id} locked={locked} lockedReason={addReason}
@@ -7725,13 +7733,21 @@ function FlowDeliveryForm({ id, project, activity, reportDate, locked, lockedRea
 
 // Crew add — reuses the SAME POST /daily-reports/{id}/presence contract
 // PresencePanel.saveDraft uses. Pre-links this activity's task.
-function FlowCrewForm({ id, project, activity, grid, addReason, onSaved, onCancel }) {
+// With `crew` (12/09/2026) it edits that saved crew instead: company, trade,
+// workers, hours each and notes go to PATCH /daily-presence/{id} (the server
+// recalculates total hours); on a submitted / approved report the reason
+// typed on the activity screen goes with it as edit_reason. Removing is a
+// separate button at the bottom (`onRemove`), never the tap on the chip.
+function FlowCrewForm({ id, project, activity, grid, addReason, onSaved, onCancel, crew = null, onRemove = null }) {
+  const editing = !!crew;
   const [subs, setSubs] = useState([]);
-  const [company, setCompany] = useState("");
-  const [trade, setTrade] = useState("");
-  const [headcount, setHeadcount] = useState(3);
-  const [hours, setHours] = useState(8);
+  const [company, setCompany] = useState(() => (crew ? (crew.company_name || crew.sub_name || "") : ""));
+  const [trade, setTrade] = useState(() => (crew ? (crew.trade || "") : ""));
+  const [headcount, setHeadcount] = useState(() => (crew ? (Number(crew.headcount) || 0) : 3));
+  const [hours, setHours] = useState(() => (crew ? (Number(crew.hours_per_person) || 0) : 8));
+  const [notes, setNotes] = useState(() => (crew ? (crew.notes || "") : ""));
   const [busy, setBusy] = useState(false);
+  const tradeChoices = trade && !COMMON_TRADES.includes(trade) ? [trade, ...COMMON_TRADES] : COMMON_TRADES;
   useEffect(() => {
     if (!project?.id) return;
     Promise.all([
@@ -7746,6 +7762,23 @@ function FlowCrewForm({ id, project, activity, grid, addReason, onSaved, onCance
   const save = async () => {
     if (!trade.trim()) return toast.error("Trade is required");
     setBusy(true);
+    if (editing) {
+      try {
+        const res = await api.patch(`/daily-presence/${crew.id}`, {
+          trade: trade.trim(),
+          company_name: company.trim(),
+          headcount: Number(headcount) || 0,
+          hours_per_person: Number(hours) || 0,
+          notes: notes.trim(),
+          ...(addReason ? { edit_reason: addReason.trim() } : {}),
+        });
+        flowSavedToast(res, "Crew updated");
+        onSaved();
+      } catch (e) {
+        toast.error(lockedSaveErrorText(e, "The crew change"));
+      } finally { setBusy(false); }
+      return;
+    }
     try {
       const res = await api.post(`/daily-reports/${id}/presence`, {
         trade: trade.trim(),
@@ -7782,7 +7815,7 @@ function FlowCrewForm({ id, project, activity, grid, addReason, onSaved, onCance
       <div className="dr-flow-fld">
         <label>Trade *</label>
         <div className="dr-flow-chipset">
-          {COMMON_TRADES.map((t) => (
+          {tradeChoices.map((t) => (
             <button key={t} type="button" className={`dr-flow-chip${trade === t ? " on" : ""}`}
               onClick={() => setTrade(t)}>{t}</button>
           ))}
@@ -7806,12 +7839,25 @@ function FlowCrewForm({ id, project, activity, grid, addReason, onSaved, onCance
           </div>
         </div>
       </div>
+      {editing && (
+        <div className="dr-flow-fld">
+          <label>Notes</label>
+          <input type="text" value={notes} data-testid="dr-flow-crew-notes"
+            placeholder="Optional" onChange={(e) => setNotes(e.target.value)} />
+        </div>
+      )}
       <div className="dr-flow-sheet-foot">
         <button className="dr-flow-sheet-cancel" onClick={onCancel}>Cancel</button>
         <button className="dr-flow-sheet-save" data-testid="dr-flow-crew-save" disabled={busy} onClick={save}>
-          {busy ? "Adding…" : "Add crew"}
+          {editing ? (busy ? "Saving…" : "Save crew") : (busy ? "Adding…" : "Add crew")}
         </button>
       </div>
+      {editing && onRemove && (
+        <button type="button" className="dr-flow-sheet-remove" data-testid="dr-flow-crew-remove"
+          disabled={busy} onClick={onRemove}>
+          Remove this crew
+        </button>
+      )}
     </div>
   );
 }
