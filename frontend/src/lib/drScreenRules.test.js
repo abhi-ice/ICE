@@ -9,7 +9,8 @@ import { weatherSummary } from "./weather";
 import { canApproveReports } from "./drPermissions";
 
 const SRC = path.join(__dirname, "..");
-const read = (rel) => fs.readFileSync(path.join(SRC, rel), "utf8");
+// Line endings are made "\n" so the checks pass on Windows checkouts too.
+const read = (rel) => fs.readFileSync(path.join(SRC, rel), "utf8").replace(/\r\n/g, "\n");
 const desk = read("components/dr/DrGuidedDesktop.jsx");
 const phone = read("pages/DailyReports.jsx");
 

@@ -29,6 +29,7 @@ import asyncio
 import json
 import math
 import os
+import sys
 import uuid
 from datetime import date, timedelta
 
@@ -83,7 +84,8 @@ def test_non_finite_numbers_refused_on_save(bad):
     c = TestClient(_nan_app())
     r = _raw(c, "PATCH", "/activity", '{"hours_worked": %s}' % bad)
     assert r.status_code == 422, r.text
-    assert "hours_worked" in r.json()["detail"]
+    # The site's 422 handler names the field in plain words.
+    assert "hours worked" in r.json()["detail"].lower()
     assert any("hours_worked" in e["loc"] for e in r.json()["errors"])
     r = _raw(c, "PATCH", "/report", '{"weather_temp_high_f": %s}' % bad)
     assert r.status_code == 422, r.text
@@ -257,14 +259,46 @@ def test_weather_recent_date_still_uses_forecast(monkeypatch):
 
 
 # ===================================================================== database
-import database  # noqa: E402
 
 COLLS = ["tasks", "projects", "daily_reports", "daily_report_activities", "audit_log",
          "delays", "daily_presence", "audit_chain_heads"]
 
 
+def _real_database():
+    """The database module the routers really use. Some test files put a
+    stand-in "database" module in sys.modules while they are collected, so a
+    plain `import database` here can get that stand-in when the whole suite
+    runs; the routers keep the real one."""
+    from routers import daily_reports_router as drr
+    g = drr.get_db.__globals__
+    mod = sys.modules.get(g.get("__name__"))
+    if mod is not None and getattr(mod, "__dict__", None) is g:
+        return mod
+    return _ModuleView(g)
+
+
+class _ModuleView:
+    """Attribute access onto a module's globals (used when the real module
+    is no longer listed in sys.modules)."""
+
+    def __init__(self, g):
+        object.__setattr__(self, "_g", g)
+
+    def __getattr__(self, name):
+        return self._g[name]
+
+    def __setattr__(self, name, value):
+        self._g[name] = value
+
+
+def _real_audit():
+    from routers import daily_reports_router as drr
+    return drr.write_audit.__globals__
+
+
 def _run(coro_fn):
     async def wrapper():
+        database = _real_database()
         database._client, database._db = None, None
         tenant = "t-reg1208a-" + uuid.uuid4().hex[:8]
         db = database.get_db()
@@ -303,9 +337,29 @@ async def _report(db, tenant, pid, rdate, status="draft"):
 
 
 @needs_db
-def test_audit_entry_with_nan_is_stored_as_null_and_list_reads():
-    from audit import write_audit
+def test_generic_edit_route_refuses_non_finite_numbers():
+    """The generic /crud/{entity}/{id} edit takes a plain dictionary, so it
+    checks for NaN / Infinity itself (422, nothing saved)."""
+    from fastapi import BackgroundTasks
+    from routers.iter8_router import crud_patch
+
+    async def body(db, tenant):
+        for bad in (float("nan"), float("inf"), [1, {"x": float("-inf")}]):
+            with pytest.raises(HTTPException) as exc:
+                await crud_patch("deliveries", "missing-id", {"quantity": bad},
+                                 BackgroundTasks(), _ctx(tenant))
+            assert exc.value.status_code == 422
+    _run(body)
+
+
+@needs_db
+def test_audit_entry_with_nan_is_stored_as_null_and_list_reads(monkeypatch):
     from routers import system_router
+    # Same real database the rest of these tests use (see _real_database).
+    _real = _real_database()
+    monkeypatch.setattr(system_router, "get_db", lambda: _real.get_db())
+    write_audit = _real_audit()["write_audit"]
+    verify_chain = _real_audit()["verify_chain"]
 
     async def body(db, tenant):
         # An old entry saved before the fix (raw NaN in the database).
@@ -324,7 +378,6 @@ def test_audit_entry_with_nan_is_stored_as_null_and_list_reads():
         new = await db.audit_log.find_one({"tenant_id": tenant, "record_id": "d1"}, {"_id": 0})
         assert new["after_data"] == {"delay_days": None, "nested": [None]}
         assert new.get("unchained") is not True
-        from audit import verify_chain
         res = await verify_chain(tenant)
         assert res["valid"] is True, res
 

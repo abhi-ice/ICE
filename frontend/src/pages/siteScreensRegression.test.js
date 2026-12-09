@@ -14,7 +14,7 @@ import {
   lockedReasonText, STATUS_ONLY_NO_REASON, OUTCOME_ONLY_NO_REASON, LOCKED_EDIT_BANNER,
   EDIT_REQUESTS_PAGE_TEXT, EDIT_REQUEST_APPROVED_TEXT,
 } from "../lib/lockedReportText";
-import { errorToastOptions, PHONE_ERROR_DURATION_MS } from "../components/ui/sonner";
+import { errorToastOptions } from "../components/ui/sonner";
 import { followProjectOf, consumeFollowSwitch, getActiveProjectId } from "../lib/projects";
 
 jest.mock("../lib/auth", () => ({
@@ -229,10 +229,8 @@ describe("#17 #31 #86 #97 wording matches the 12/09 open-editing rule", () => {
 });
 
 describe("#42 pop-up messages on phones", () => {
-  test("phone errors close by themselves and keep the X", () => {
-    expect(errorToastOptions({}, true)).toEqual({ duration: PHONE_ERROR_DURATION_MS, closeButton: true });
-    expect(PHONE_ERROR_DURATION_MS).toBeGreaterThanOrEqual(6000);
-    expect(PHONE_ERROR_DURATION_MS).toBeLessThanOrEqual(10000);
+  test("phone errors stay until closed and keep the X", () => {
+    expect(errorToastOptions({}, true)).toEqual({ duration: Infinity, closeButton: true });
   });
   test("desktop errors still stay until closed; caller options win", () => {
     expect(errorToastOptions({}, false).duration).toBe(Infinity);

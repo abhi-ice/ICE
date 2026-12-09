@@ -228,6 +228,11 @@ async def crud_patch(entity: str, id: str, payload: dict,
     # Refuse field names the database would misread; drop server-owned
     # fields (ids, company, file keys, lock state, hashes).
     payload = _clean_crud_payload(payload)
+    # Regression 12/08/2026 (#1, #50): this route takes a plain dictionary,
+    # so the form models' NaN / Infinity refusal doesn't cover it.
+    from services.safe_json import has_non_finite
+    if has_non_finite(payload):
+        raise HTTPException(422, "One of the numbers isn't a real number. Check the values and try again.")
     # Field issues, change orders and deliveries: read-only roles may not
     # change them; change orders only an admin or project manager
     # (services/record_roles.py).

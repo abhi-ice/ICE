@@ -14,12 +14,11 @@ import { Toaster as Sonner, toast } from "sonner"
 //   * messages appear at the top but BELOW the header area
 //     (PHONE_TOP_OFFSET), clear of the top bars of full-screen views and of
 //     the Submit / Export bars at the bottom;
-//   * an error closes by itself after PHONE_ERROR_DURATION_MS (long enough
-//     to read a one-line message) and can still be closed with X or swiped.
-// On desktop, errors still stay until closed (bottom-right, where they cover
+//   * errors still stay until closed (X or swipe), as the field-tested
+//     round 4 rule says, so a failed save is never missed.
+// On desktop, errors stay until closed too (bottom-right, where they cover
 // no page controls; the daily-report bottom bar lifts them, see index.css).
 export const PHONE_QUERY = "(max-width: 767.98px)";
-export const PHONE_ERROR_DURATION_MS = 8000;
 export const PHONE_TOP_OFFSET = "calc(env(safe-area-inset-top, 0px) + 76px)";
 
 export function isPhoneScreen() {
@@ -29,9 +28,10 @@ export function isPhoneScreen() {
 }
 
 /** Options every error toast gets (the caller's own options win). */
+// eslint-disable-next-line no-unused-vars
 export function errorToastOptions(opts = {}, phone = isPhoneScreen()) {
   return {
-    duration: phone ? PHONE_ERROR_DURATION_MS : Infinity,
+    duration: Infinity,
     closeButton: true,
     ...opts,
   };
