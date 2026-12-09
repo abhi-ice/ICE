@@ -1,5 +1,5 @@
 // Daily report screen fixes from the 11/30/2026 staging check.
-import { reportPermissions, canChangeLockedReport, canApproveReports, notSubmitterText } from "./drPermissions";
+import { reportPermissions, canChangeLockedReport, canApproveReports } from "./drPermissions";
 import { laterDraftWarning, progressLimitNote } from "./progressLimits";
 import { weatherProblem, weatherHint, weatherIsAutomatic, weatherKind } from "./weather";
 import { formatDateTimeDisplay, whenOnReportDay, localTomorrowISO, localTodayISO } from "./dateUtil";
@@ -23,17 +23,17 @@ describe("who may approve or change a submitted report", () => {
     expect(canApproveReports(sam)).toBe(false);
     expect(reportPermissions(submitted, sam).canApprove).toBe(false);
   });
-  test("someone else's submitted report is view only, with the submitter named", () => {
+  test("someone else's submitted report is editable by every writer role (12/09/2026)", () => {
     const p = reportPermissions(submitted, jo);
-    expect(p.viewOnly).toBe(true);
-    expect(p.notSubmitter).toBe(true);
-    expect(p.bannerText).toBe(notSubmitterText("Sam Lee", "submitted"));
-    expect(p.bannerText).toContain("Sam Lee");
+    expect(p.viewOnly).toBe(false);
+    expect(p.notSubmitter).toBe(false);
+    expect(p.bannerText).toBeNull();
+    expect(reportPermissions(submitted, viewer).viewOnly).toBe(true);
   });
   test("the submitter and a project manager may still change it", () => {
     expect(reportPermissions(submitted, sam).viewOnly).toBe(false);
     expect(reportPermissions(submitted, pm).viewOnly).toBe(false);
-    expect(canChangeLockedReport({ status: "approved", submitted_by: "sam" }, jo)).toBe(false);
+    expect(canChangeLockedReport({ status: "approved", submitted_by: "sam" }, jo)).toBe(true);
     expect(canChangeLockedReport({ status: "draft", prepared_by: "sam" }, jo)).toBe(true);
   });
   test("the author may change their own approved report, however old (12/07/2026)", () => {
@@ -41,15 +41,16 @@ describe("who may approve or change a submitted report", () => {
     expect(canChangeLockedReport(old, sam)).toBe(true);
     expect(reportPermissions(old, sam).viewOnly).toBe(false);
     expect(canChangeLockedReport({ status: "approved", prepared_by: "sam" }, sam)).toBe(true);
-    expect(canChangeLockedReport(old, jo)).toBe(false);
+    expect(canChangeLockedReport(old, jo)).toBe(true);
   });
   test("read-only roles keep the role message", () => {
     expect(reportPermissions(submitted, viewer).bannerText).toMatch(/your role/);
   });
-  test("someone else's draft names who started it", () => {
+  test("someone else's draft is editable by every writer role (12/09/2026)", () => {
     const p = reportPermissions({ status: "draft", prepared_by: "sam", prepared_by_name: "Sam Lee" }, jo);
-    expect(p.notAuthor).toBe(true);
-    expect(p.bannerText).toMatch(/^Started by Sam Lee/);
+    expect(p.notAuthor).toBe(false);
+    expect(p.viewOnly).toBe(false);
+    expect(p.bannerText).toBeNull();
   });
 });
 

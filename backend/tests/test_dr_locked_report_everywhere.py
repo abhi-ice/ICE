@@ -24,6 +24,12 @@ approved. The 12/08/2026 regression run found the gaps closed here:
    manager or the author how often an approved report was changed after
    approval, when, by whom and why; other users do not get it.
 
+12/09/2026: the author-only part is gone. Every role that may write daily
+reports (admin, pm, px, super, pe, foreman) may change any submitted or
+approved report on its project, with the same reason rule; read-only roles
+are still refused (403). The tests below say "another superintendent" where
+that used to be refused and now succeeds.
+
 Offline: the in-memory fake database and real-router harness of
 test_dr_report_ownership (loaded from its file).
 """
@@ -220,11 +226,23 @@ def test_admin_and_pm_change_report_fields_with_reason(client, db, uid):
     _still_approved(db)
 
 
-@pytest.mark.parametrize("uid", ["super2", "foreman1", "viewer1"])
-def test_others_cannot_change_report_fields(client, db, uid):
+@pytest.mark.parametrize("uid", ["super2", "foreman1"])
+def test_other_writers_change_report_fields_with_reason(client, db, uid):
+    r = client.patch("/api/daily-reports/drAp", json={"notes": "x"}, headers=_h(uid))
+    assert r.status_code == 422, r.text[:200]
     r = client.patch("/api/daily-reports/drAp", json={"notes": "x", "edit_reason": REASON},
                      headers=_h(uid))
-    _forbidden(r, uid)
+    assert r.status_code == 200, r.text[:300]
+    assert _report(db)["notes"] == "x"
+    _still_approved(db)
+    au = _audits(db, "REPORT_EDITED_POST_SUBMIT")
+    assert au[-1]["actor_id"] == uid and au[-1]["after_data"]["edit_reason"] == REASON
+
+
+def test_viewer_cannot_change_report_fields(client, db):
+    r = client.patch("/api/daily-reports/drAp", json={"notes": "x", "edit_reason": REASON},
+                     headers=_h("viewer1"))
+    _forbidden(r)
     assert _report(db)["notes"] == "original"
 
 
@@ -235,12 +253,12 @@ def test_weather_fill_in_on_locked_report(client, db, monkeypatch):
         "weather_conditions": "cloudy", "weather_temp_high_f": 50.0})
     proj = next(p for p in db.projects.docs if p["id"] == P1)
     proj.update({"city": "Bronx", "state": "NY"})
-    r = client.post("/api/daily-reports/drAp/weather-autofill", headers=_h("super2"),
+    r = client.post("/api/daily-reports/drAp/weather-autofill", headers=_h("viewer1"),
                     json={"edit_reason": REASON})
     _forbidden(r)
-    r = client.post("/api/daily-reports/drAp/weather-autofill", headers=_h("super1"))
+    r = client.post("/api/daily-reports/drAp/weather-autofill", headers=_h("super2"))
     assert r.status_code == 422, r.text[:200]
-    r = client.post("/api/daily-reports/drAp/weather-autofill", headers=_h("super1"),
+    r = client.post("/api/daily-reports/drAp/weather-autofill", headers=_h("super2"),
                     json={"edit_reason": REASON})
     assert r.status_code == 200, r.text[:300]
     assert _report(db)["weather_conditions"] == "cloudy"
@@ -251,32 +269,32 @@ def test_weather_fill_in_on_locked_report(client, db, monkeypatch):
 
 def test_crew_sign_ins_on_locked_report(client, db):
     body = {"daily_report_id": "drAp", "trade": "Plumbing", "headcount": 2}
-    # Others refused on add, change and remove.
+    # A read-only role is refused on add, change and remove.
     _forbidden(client.post("/api/daily-reports/drAp/presence",
-                           json={**body, "add_reason": REASON}, headers=_h("super2")))
+                           json={**body, "add_reason": REASON}, headers=_h("viewer1")))
     _forbidden(client.patch("/api/daily-presence/prAp",
-                            json={"headcount": 5, "edit_reason": REASON}, headers=_h("super2")))
+                            json={"headcount": 5, "edit_reason": REASON}, headers=_h("viewer1")))
     _forbidden(client.delete("/api/daily-presence/prAp", params={"reason": REASON},
-                             headers=_h("super2")))
+                             headers=_h("viewer1")))
     _forbidden(client.post("/api/daily-presence", json={**body, "add_reason": REASON},
                            headers=_h("viewer1")))
-    # The author needs a reason for each.
+    # Any writer (here another superintendent) needs a reason for each.
     assert client.post("/api/daily-reports/drAp/presence", json=body,
-                       headers=_h("super1")).status_code == 422
+                       headers=_h("super2")).status_code == 422
     assert client.patch("/api/daily-presence/prAp", json={"headcount": 5},
-                        headers=_h("super1")).status_code == 422
-    assert client.delete("/api/daily-presence/prAp", headers=_h("super1")).status_code == 422
+                        headers=_h("super2")).status_code == 422
+    assert client.delete("/api/daily-presence/prAp", headers=_h("super2")).status_code == 422
     # ... and with one it works, the report stays approved.
     r = client.post("/api/daily-reports/drAp/presence", json={**body, "add_reason": REASON},
-                    headers=_h("super1"))
+                    headers=_h("super2"))
     assert r.status_code == 200, r.text[:300]
     new_id = r.json()["id"]
     assert "add_reason" not in _doc(db.daily_presence, new_id) or \
         _doc(db.daily_presence, new_id)["add_reason"] == REASON  # stamped, not a crew field
     r = client.patch("/api/daily-presence/prAp", json={"headcount": 5, "edit_reason": REASON},
-                     headers=_h("super1"))
+                     headers=_h("super2"))
     assert r.status_code == 200 and _doc(db.daily_presence, "prAp")["headcount"] == 5
-    r = client.delete("/api/daily-presence/prAp", params={"reason": REASON}, headers=_h("super1"))
+    r = client.delete("/api/daily-presence/prAp", params={"reason": REASON}, headers=_h("super2"))
     assert r.status_code == 200 and _doc(db.daily_presence, "prAp") is None
     _still_approved(db)
     assert _audits(db, "EVENT_ADDED_POST_SUBMIT")[-1]["after_data"]["add_reason"] == REASON
@@ -330,40 +348,52 @@ SUPPLEMENTS = [
 
 
 @pytest.mark.parametrize("uid", ["super2", "foreman1"])
-def test_side_routes_refuse_another_superintendent(client, db, uid):
-    names = ("delays", "safety_events", "deliveries", "photos", "photo_tray",
-             "daily_report_attendance")
-    before = {n: [dict(x) for x in getattr(db, n).docs] for n in names}
+def test_side_routes_open_to_another_superintendent(client, db, uid):
+    """12/09/2026: every side route accepts a change to someone else's
+    approved report from any daily-report writer, with a reason. (The fake
+    rows lack fields some routes need after the checks, so a later 500 is
+    not a refusal.)"""
+    client = TestClient(client.app, raise_server_exceptions=False)
     for method, url, kw in SIDE_ROUTES_OTHER_SUPER:
         r = getattr(client, method)(url, headers=_h(uid), **kw)
-        _forbidden(r, (uid, method, url))
+        assert r.status_code not in (401, 403), (uid, method, url, r.status_code, r.text[:300])
     for url, body in SUPPLEMENTS:
         r = client.post(url, headers=_h(uid), json={
             **body, "project_id": P1, "daily_report_id": "drAp",
             "parent_daily_report_id": "drAp", "is_supplement": True,
             "supplement_reason": REASON, "linked_task_ids": ["t1"]})
-        _forbidden(r, (uid, "supplement", url))
-        # Supplement on today's own draft, pointing at the approved report.
+        assert r.status_code not in (401, 403), (uid, "supplement", url, r.text[:300])
+        # Supplement on today's draft (someone else's), pointing at the
+        # approved report.
         r = client.post(url, headers=_h(uid), json={
             **body, "project_id": P1, "daily_report_id": f"drToday-{uid}",
             "parent_daily_report_id": "drAp", "is_supplement": True,
             "supplement_reason": REASON, "linked_task_ids": ["t1"]})
-        _forbidden(r, (uid, "supplement on draft", url))
-        assert r.json().get("code") == "not_report_author", r.text[:200]
+        assert r.status_code not in (401, 403), (uid, "supplement on draft", url, r.text[:300])
+    _still_approved(db)
+
+
+def test_side_routes_refuse_a_viewer(client, db):
+    names = ("delays", "safety_events", "deliveries", "photos", "photo_tray",
+             "daily_report_attendance")
+    before = {n: [dict(x) for x in getattr(db, n).docs] for n in names}
+    for method, url, kw in SIDE_ROUTES_OTHER_SUPER:
+        r = getattr(client, method)(url, headers=_h("viewer1"), **kw)
+        _forbidden(r, ("viewer1", method, url))
     after = {n: [dict(x) for x in getattr(db, n).docs] for n in names}
     assert after == before
     _still_approved(db)
 
 
-def test_photo_upload_route_refuses_another_superintendent(client, db, monkeypatch):
+def test_photo_upload_route_on_someone_elses_approved_report(client, db, monkeypatch):
     up = {"file": ("p.jpg", b"\xff\xd8\xff\xe0abc", "image/jpeg")}
     form = {"project_id": P1, "daily_report_id": "drAp", "add_reason": REASON}
     n = len(db.photos.docs)
-    r = client.post("/api/photos/upload", data=form, files=up, headers=_h("super2"))
+    r = client.post("/api/photos/upload", data=form, files=up, headers=_h("viewer1"))
     _forbidden(r)
     r = client.post("/api/photos/upload", data={"project_id": P1, "daily_report_id": "drAp"},
-                    files=up, headers=_h("super1"))
-    assert r.status_code == 422, r.text[:200]  # the author needs a reason
+                    files=up, headers=_h("super2"))
+    assert r.status_code == 422, r.text[:200]  # a reason is needed
     assert len(db.photos.docs) == n
 
 
@@ -434,10 +464,15 @@ def test_activity_row_edit_reason_is_kept(client, db):
     _still_approved(db)
 
 
-def test_activity_row_other_super_refused_before_reason(client, db):
+def test_activity_row_other_super_needs_only_a_reason(client, db):
     r = client.patch("/api/daily-report-activities/rowAp", json={"notes": "x"},
                      headers=_h("super2"))
-    assert r.status_code == 403 and r.json().get("code") == "not_report_author"
+    assert r.status_code == 422, r.text[:300]
+    r = client.patch("/api/daily-report-activities/rowAp",
+                     json={"notes": "x", "edit_reason": REASON}, headers=_h("super2"))
+    assert r.status_code == 200, r.text[:300]
+    assert _doc(db.daily_report_activities, "rowAp")["notes"] == "x"
+    _still_approved(db)
 
 
 # ---------------------------------------------------------------- 4. photo caption
@@ -458,15 +493,14 @@ def test_changed_after_approval_summary(client, db):
     last = "second change reason here"
     client.patch("/api/daily-report-activities/rowAp", json={"notes": "z", "edit_reason": last},
                  headers=_h("super1"))
-    for uid in ("pm1", "admin1", "super1"):
+    for uid in ("pm1", "admin1", "super1", "super2"):
         cap = client.get("/api/daily-reports/drAp/context", headers=_h(uid)).json()[
             "changed_after_approval"]
         assert cap and cap["count"] == 2, (uid, cap)
         assert cap["last_reason"] == last and cap["last_changed_by"] == "super1"
         assert cap["last_changed_by_name"] == "Super1"
-    for uid in ("super2", "viewer1"):
-        body = client.get("/api/daily-reports/drAp/context", headers=_h(uid)).json()
-        assert body["changed_after_approval"] is None, uid
+    body = client.get("/api/daily-reports/drAp/context", headers=_h("viewer1")).json()
+    assert body["changed_after_approval"] is None
 
 
 def test_post_approval_summary_ignores_changes_before_approval(world):
