@@ -1869,8 +1869,18 @@ async def _tool_create_daily_report(ctx: dict, args: dict) -> dict:
         "notes": None,
         "submitted_at": None, "submitted_by": None,
         "created_at": utc_now().isoformat(),
-        "created_by": ctx["user"]["id"],
     }
+    # Same rule as the normal create route (POST /daily-reports): an admin
+    # or project manager who opens the day is not counted as its author
+    # (prepared_by stays empty, opened_by records them); a field writer
+    # is. No created_by author stamp (12/09/2026).
+    from services.edit_permissions import is_privileged
+    if is_privileged(ctx):
+        doc["prepared_by"] = None
+        doc["opened_by"] = ctx["user"]["id"]
+    else:
+        doc["prepared_by"] = ctx["user"]["id"]
+        doc["opened_by"] = None
     await db.daily_reports.insert_one(doc.copy())
     return {"created": {"resource": "daily_report", "id": doc["id"], "report_date": rd}}
 

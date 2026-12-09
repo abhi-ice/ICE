@@ -33,12 +33,15 @@ Spec rules (see CLAUDE.md / Addition 4.1 + Addition 5):
 - Admin / PM: always allowed (any DR, any event, no approval flow).
   A reason is required for changes and removals; adds by an admin or
   project manager may leave it out.
-- On YOUR OWN DR (you wrote or submitted it), submitted or approved:
-  allowed at any time, reason required (min EDIT_REASON_MIN_LEN chars);
-  the report keeps its status. (Until 2026-12-07 this was limited to 24h
-  after submit, then needed an approved edit_request.)
-- Editing/adding on ANYONE ELSE'S DR (not original submitter):
-  forbidden unless Admin/PM.
+- Since 2026-12-09: EVERY role that may write daily reports (admin, pm,
+  px, super, pe, foreman) may change ANY report on a project it can reach
+  -- draft, submitted or approved, any age, whoever wrote it. On a
+  submitted or approved report a reason is required (min
+  EDIT_REASON_MIN_LEN chars), every change goes to the edit history and
+  the audit log, and the report keeps its status. (Before: only the
+  author, an admin or a project manager; until 2026-12-07 the author also
+  had only 24h after submit, then needed an approved edit_request.)
+- Read-only roles: forbidden.
 
 The edit_request workflow approves BOTH editing existing events AND
 adding new events on the same DR -- the 1-hour window opens both
@@ -80,8 +83,7 @@ REASON_REQUIRED_DELETE = (
     "from a report that was already submitted."
 )
 LOCKED_CHANGE_FORBIDDEN = (
-    "Only the person who wrote this report, an admin or a project manager "
-    "can change it after it was submitted."
+    "Your role can view daily reports but not change them."
 )
 # No longer sent (the author may change their own report at any time since
 # 12/07/2026); kept for the edit-request screens.
@@ -400,6 +402,17 @@ async def check_edit_permission(
 
     # Admin / PM -- always allowed.
     if role in PRIVILEGED_ROLES:
+        return "allowed"
+
+    # 12/09/2026: every role that may write daily reports (admin, project
+    # manager, project executive, superintendent, engineer, foreman) may
+    # change ANY report on a project they can reach -- draft, submitted or
+    # approved, any age, whoever wrote it. A reason is still required on a
+    # submitted or approved report (callers check it) and every change goes
+    # to the edit history; the report keeps its status. Project access is
+    # checked separately on every route. Only read-only roles end up below.
+    from auth import role_can_write_field_events
+    if role_can_write_field_events(role):
         return "allowed"
 
     # If the DR isn't locked yet, the regular PATCH path applies (no
@@ -851,8 +864,7 @@ async def enforce_locked_dr_add_policy(
 # crew count on someone else's draft, so they cannot delete the delay filed
 # on it either.
 DRAFT_CHANGE_FORBIDDEN = (
-    "Only the person who started this report, an admin or a project manager "
-    "can change it."
+    "Your role can view daily reports but not change them."
 )
 DRAFT_DELETE_FORBIDDEN = (
     "Only the person who started this report, an admin or a project manager "
@@ -899,21 +911,6 @@ async def not_report_author_handler(request, exc):
         status_code=exc.status_code,
         content={"detail": exc.detail, "code": exc.code},
     )
-    from fastapi import HTTPException
-
-    class _NotReportAuthorError(HTTPException):
-        """403 for someone who may not change or delete this report because
-        they did not start it (see the module note above)."""
-
-        code = NOT_REPORT_AUTHOR_CODE
-
-        def __init__(self, message: str):
-            super().__init__(403, message)
-
-    _NotReportAuthorError.__name__ = "NotReportAuthorError"
-    _NotReportAuthorError.__qualname__ = "NotReportAuthorError"
-    NotReportAuthorError = _NotReportAuthorError
-    return NotReportAuthorError
 
 
 def is_privileged(ctx: dict) -> bool:
@@ -930,14 +927,27 @@ def report_author_ids(daily_report: Optional[dict]) -> set:
     return {v for v in (dr.get("prepared_by"), dr.get("created_by")) if v}
 
 
+def is_report_writer(ctx: dict) -> bool:
+    """True for every role that may write daily reports (admin, project
+    manager, project executive, superintendent, engineer, foreman)."""
+    from auth import role_can_write_field_events
+    role = (((ctx or {}).get("user") or {}).get("role") or "").strip().lower()
+    return role_can_write_field_events(role)
+
+
 def can_change_draft(ctx: dict, daily_report: Optional[dict]) -> bool:
     """May the caller change this report while it is still a draft?
     Always True for a submitted/approved report (the locked-report rules
-    decide those) and for an older report with no author recorded."""
+    decide those) and for an older report with no author recorded.
+
+    12/09/2026: any role that may write daily reports may change any draft
+    on a project it can reach, not only the draft's author (superintendents
+    must be able to finish and correct each other's reports). Read-only
+    roles are refused separately (auth.ensure_daily_report_writer)."""
     dr = daily_report or {}
     if dr.get("status") in _LOCKED_STATUSES:
         return True
-    if is_privileged(ctx):
+    if is_privileged(ctx) or is_report_writer(ctx):
         return True
     authors = report_author_ids(dr)
     if not authors:
@@ -958,7 +968,13 @@ def ensure_can_delete_report(ctx: dict, daily_report: dict) -> None:
         if not is_privileged(ctx):
             raise NotReportAuthorError(LOCKED_DELETE_FORBIDDEN)
         return
-    if not can_change_draft(ctx, daily_report):
+    # Deleting a whole draft (not changing it) stays with its author, an
+    # admin or a project manager: changing a report is open to every writer
+    # since 12/09/2026, throwing someone else's report away is not.
+    if is_privileged(ctx):
+        return
+    authors = report_author_ids(daily_report)
+    if authors and ((ctx or {}).get("user") or {}).get("id") not in authors:
         raise NotReportAuthorError(DRAFT_DELETE_FORBIDDEN)
 
 
@@ -968,9 +984,9 @@ async def ensure_can_change_linked_report(ctx: dict, *records) -> None:
     daily report,
       1. a read-only role is refused (auth.ensure_daily_report_writer, code
          "role_read_only"), and
-      2. while that report is still a draft, only its author, an admin or a
-         project manager may add, change or remove the record
-         (ensure_can_change_draft, code "not_report_author").
+      2. while that report is still a draft, any role that may write daily
+         reports may add, change or remove the record (12/09/2026; before,
+         only its author, an admin or a project manager).
     A submitted or approved report is left to the locked-report rules
     (enforce_locked_dr_edit_policy / enforce_locked_dr_add_policy, or
     enforce_locked_report_rules on the side routes). Each record may be a dict or a pydantic model;
@@ -1001,10 +1017,9 @@ async def ensure_may_refresh_derived_data(ctx: dict, *records) -> None:
     """For data the app works out from a record rather than what was
     logged (for example the AI narrative stored on a delay): the daily
     report rules decide who may refresh it, without asking for a reason
-    (12/08/2026). A read-only role is refused, a draft is changed only by
-    its author, an admin or a project manager, and on a submitted or
-    approved report only its author, an admin or a project manager may
-    refresh it (anyone else gets 403)."""
+    (12/08/2026). A read-only role is refused; since 12/09/2026 every role
+    that may write daily reports may refresh it on any report, draft,
+    submitted or approved."""
     from auth import report_link_ids
     await ensure_can_change_linked_report(ctx, *records)
     for rid in report_link_ids(*records):

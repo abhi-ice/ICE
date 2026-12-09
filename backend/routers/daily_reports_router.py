@@ -2826,6 +2826,11 @@ async def patch_presence(presence_id: str, payload: DailyPresenceUpdate, ctx: di
     dr = await db.daily_reports.find_one(tenant_filter(ctx["tenant_id"], {"id": doc["daily_report_id"]}), {"_id": 0, "status": 1, "project_id": 1, "prepared_by": 1, "created_by": 1})
     raw = payload.model_dump(mode="json", exclude_unset=True)
     edit_reason = raw.pop("edit_reason", None)
+    alt_reason = raw.pop("reason", None)
+    edit_reason = edit_reason or alt_reason
+    if dr:
+        # The crew row's report must be on a project the caller may change.
+        await check_project_access(ctx, dr.get("project_id"), write=True)
     from services.edit_permissions import enforce_locked_report_rules, record_locked_change
     locked_change = await enforce_locked_report_rules(
         ctx, doc, action="edit", reason=edit_reason,
@@ -2834,6 +2839,14 @@ async def patch_presence(presence_id: str, payload: DailyPresenceUpdate, ctx: di
     if not locked_change:
         ensure_can_change_draft(ctx, dr)
     updates = {k: v for k, v in raw.items() if v is not None}
+    # The crew edit sheet (12/09/2026) clears the notes by sending null.
+    if "notes" in raw and raw["notes"] is None:
+        updates["notes"] = None
+    for _k in ("headcount", "hours_per_person"):
+        if _k in updates and float(updates[_k]) < 0:
+            raise HTTPException(422, "Workers and hours can't be negative.")
+    if updates.get("trade") is not None and not str(updates["trade"]).strip():
+        raise HTTPException(422, "Please enter the trade.")
     if updates:
         # Recompute total_hours when headcount or hours_per_person moves.
         if "headcount" in updates or "hours_per_person" in updates:

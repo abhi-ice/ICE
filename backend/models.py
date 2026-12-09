@@ -1489,8 +1489,10 @@ class DailyPresenceUpdate(StrictModel):
     schedule_activity_id: Optional[str] = None
     sub_name: Optional[str] = None
     # Required (10-500 characters) when the report is already submitted or
-    # approved (12/08/2026). Not saved on the crew row.
+    # approved (12/08/2026). Not saved on the crew row. `reason` is accepted
+    # as another name for it (12/09/2026, the crew edit sheet).
     edit_reason: Optional[str] = Field(default=None, max_length=500)
+    reason: Optional[str] = Field(default=None, max_length=500)
 
 
 class DailyPresence(ReadModel):
