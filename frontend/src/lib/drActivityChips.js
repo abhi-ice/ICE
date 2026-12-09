@@ -39,6 +39,39 @@ export function useDrActivityChips(projectId, activityIds) {
 // gallery columns render chips.
 const _taskCache = new Map();   // projectId -> {ts, list}
 const _CACHE_TTL_MS = 30_000;
+// Requests still on their way (12/09/2026). The cache above only helped
+// after the first answer arrived: a list page mounts one chip row per card at
+// the same moment, so each row started its own request (8 to 13 copies of the
+// full task list per page load). Callers that ask while a request is on its
+// way now share it. Removed when it settles, so a failure is asked again.
+const _inFlight = new Map();     // projectId -> Promise<list>
+
+// The project's task list (unplanned field work included), from the cache
+// when fresh, otherwise one shared request.
+export function loadProjectTasks(projectId) {
+  const cached = _taskCache.get(projectId);
+  if (cached && (Date.now() - cached.ts) < _CACHE_TTL_MS) {
+    return Promise.resolve(cached.list);
+  }
+  const pending = _inFlight.get(projectId);
+  if (pending) return pending;
+  // Chips resolve ids from daily report rows, which may be unplanned field
+  // work; the list hides it unless asked (2026-11-18).
+  const p = api.get(`/projects/${projectId}/tasks`, { params: { include_unplanned: true } })
+    .then(({ data }) => {
+      const list = Array.isArray(data) ? data : [];
+      _taskCache.set(projectId, { ts: Date.now(), list });
+      return list;
+    })
+    .finally(() => { _inFlight.delete(projectId); });
+  _inFlight.set(projectId, p);
+  return p;
+}
+
+export function _resetTaskCacheForTests() {
+  _taskCache.clear();
+  _inFlight.clear();
+}
 
 export function useTaskChips(projectId, taskIds) {
   const [chips, setChips] = useState({});
@@ -69,16 +102,15 @@ export function useTaskChips(projectId, taskIds) {
       setChips(buildMap(cached.list));
       return;
     }
-    // Chips resolve ids from daily report rows, which may be unplanned field
-    // work; the list hides it unless asked (2026-11-18).
-    api.get(`/projects/${projectId}/tasks`, { params: { include_unplanned: true } })
-      .then(({ data }) => {
-        const list = Array.isArray(data) ? data : [];
-        _taskCache.set(projectId, { ts: Date.now(), list });
+    let live = true;
+    loadProjectTasks(projectId)
+      .then((list) => {
+        if (!live) return;
         setChips(buildMap(list));
         setTick((t) => t + 1);
       })
-      .catch(() => setChips({}));
+      .catch(() => { if (live) setChips({}); });
+    return () => { live = false; };
   }, [projectId, idsKey]);
   return chips;
 }
