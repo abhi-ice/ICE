@@ -43,6 +43,8 @@ SYSTEM_ENTRIES: list[Entry] = [
     _x("team_invites", "Holds invite codes that let someone join a company."),
     _x("copilot_messages", "The assistant's own past answers, private to each user."),
     _x("backup_runs", "Backup bookkeeping, no project content."),
+    _x("idempotency_keys", "Copies of save answers kept 24 hours to stop duplicate "
+                           "saves; private to each user, never searched."),
     _x("cron_runs", "Scheduled job bookkeeping, no project content."),
     _x("digest_runs", "Email digest bookkeeping, no project content."),
     _x("migrations", "Database upgrade bookkeeping, no project content."),
