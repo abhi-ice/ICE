@@ -9,9 +9,10 @@ On live's code, before this fix:
   ("edit_reason: Extra inputs are not permitted") or the crews of a
   submitted or approved report.
 
-Now: the report's author, an admin or a project manager may do these with a
-reason (10-500 characters); the report stays approved; the audit entry
-carries the reason given with that request; anyone else gets 403.
+Now (12/09/2026): every role that may write daily reports (not only the
+report's author, an admin or a project manager) may do these with a reason
+(10-500 characters); the report stays approved; the audit entry carries the
+reason given with that request; a read-only role gets 403.
 
 Offline: the harness of test_dr_locked_report_everywhere (loaded from its
 file).
@@ -41,17 +42,16 @@ def _forbidden(r, label=""):
     assert r.status_code == 403, (label, r.status_code, r.text[:300])
 
 
-def test_other_super_cannot_delete_delay_on_approved_report(client, db):
-    _forbidden(client.delete("/api/delays/dlAp", params={"reason": REASON}, headers=_h("super2")))
-    _forbidden(client.delete("/api/delays/dlAp", headers=_h("super2")))
+def test_other_super_deletes_delay_on_approved_report_with_reason(client, db):
+    _forbidden(client.delete("/api/delays/dlAp", params={"reason": REASON}, headers=_h("viewer1")))
     assert _doc(db.delays, "dlAp") is not None
-    # The author needs a reason; with one the delay goes and the removal is
-    # recorded with that reason. The report stays approved.
-    r = client.delete("/api/delays/dlAp", headers=_h("super1"))
+    # Another superintendent needs a reason; with one the delay goes and the
+    # removal is recorded with that reason. The report stays approved.
+    r = client.delete("/api/delays/dlAp", headers=_h("super2"))
     assert r.status_code == 422, r.text[:200]
     assert _doc(db.delays, "dlAp") is not None
     reason = "logged twice by mistake on this day"
-    r = client.delete("/api/delays/dlAp", params={"reason": reason}, headers=_h("super1"))
+    r = client.delete("/api/delays/dlAp", params={"reason": reason}, headers=_h("super2"))
     assert r.status_code == 200, r.text[:300]
     assert _doc(db.delays, "dlAp") is None
     entry = _audits(db, "EVENT_DELETED_POST_SUBMIT")[-1]
@@ -59,26 +59,29 @@ def test_other_super_cannot_delete_delay_on_approved_report(client, db):
     _still_approved(db)
 
 
-def test_other_super_cannot_remove_photo_on_approved_report(client, db):
+def test_other_super_removes_photo_on_approved_report_with_reason(client, db):
     for url in ("/api/photo-tags/phAp", "/api/crud/photos/phAp2"):
-        _forbidden(client.delete(url, params={"reason": REASON}, headers=_h("super2")), url)
         _forbidden(client.delete(url, params={"reason": REASON}, headers=_h("viewer1")), url)
     assert _doc(db.photos, "phAp") is not None and _doc(db.photos, "phAp2") is not None
+    for url in ("/api/photo-tags/phAp", "/api/crud/photos/phAp2"):
+        r = client.delete(url, params={"reason": REASON}, headers=_h("super2"))
+        assert r.status_code == 200, (url, r.text[:300])
     _still_approved(db)
 
 
 def test_coordination_delete_on_approved_report(client, db):
-    # Logged by super2 on super1's approved report: logging it is not enough.
+    # Logged by super1 on super1's approved report; another superintendent
+    # may remove it with a reason (12/09/2026), a viewer may not.
     db.coordination_events.docs.append({
-        "id": "ceAp", "tenant_id": A, "project_id": P1, "created_by_user_id": "super2",
+        "id": "ceAp", "tenant_id": A, "project_id": P1, "created_by_user_id": "super1",
         "summary": "call", "linked_daily_report_id": "drAp", "deleted_at": None})
     _forbidden(client.delete("/api/coordination-events/ceAp", params={"reason": REASON},
-                             headers=_h("super2")))
+                             headers=_h("viewer1")))
     assert _doc(db.coordination_events, "ceAp").get("deleted_at") is None
-    r = client.delete("/api/coordination-events/ceAp", headers=_h("admin1"))
+    r = client.delete("/api/coordination-events/ceAp", headers=_h("super2"))
     assert r.status_code == 422, r.text[:200]
     r = client.delete("/api/coordination-events/ceAp", params={"reason": REASON},
-                      headers=_h("admin1"))
+                      headers=_h("super2"))
     assert r.status_code == 200, r.text[:300]
     assert _doc(db.coordination_events, "ceAp").get("deleted_at")
     assert _audits(db, "EVENT_DELETED_POST_SUBMIT")[-1]["after_data"]["reason"] == REASON
@@ -102,14 +105,20 @@ def test_author_changes_weather_and_notes_on_approved_report(client, db, body):
     _still_approved(db)
     entry = _audits(db, "REPORT_EDITED_POST_SUBMIT")[-1]
     assert entry["after_data"]["edit_reason"] == REASON
+    r = client.patch("/api/daily-reports/drAp", json={**body, "edit_reason": REASON},
+                     headers=_h("super2"))
+    assert r.status_code == 200, r.text[:300]
+    _still_approved(db)
     _forbidden(client.patch("/api/daily-reports/drAp", json={**body, "edit_reason": REASON},
-                            headers=_h("super2")))
+                            headers=_h("viewer1")))
 
 
-def test_other_super_sees_no_changed_after_approval_note(client, db):
+def test_other_super_sees_the_changed_after_approval_note(client, db):
     client.patch("/api/daily-reports/drAp", json={"notes": "n2", "edit_reason": REASON},
                  headers=_h("super1"))
     cap = client.get("/api/daily-reports/drAp/context", headers=_h("super2")).json()
+    assert cap["changed_after_approval"]["count"] == 1
+    cap = client.get("/api/daily-reports/drAp/context", headers=_h("viewer1")).json()
     assert cap["changed_after_approval"] is None
     cap = client.get("/api/daily-reports/drAp/context", headers=_h("pm1")).json()
     assert cap["changed_after_approval"]["count"] == 1

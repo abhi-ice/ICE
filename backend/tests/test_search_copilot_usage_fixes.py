@@ -187,10 +187,12 @@ def test_delete_task_by_code_stays_in_selected_project(db):  # noqa: F811
 
 
 def test_guard_checks_the_record_the_delete_will_hit(db, monkeypatch):  # noqa: F811
-    # r1 (P1, RFI-1) is filed on a draft report someone else started; r3
-    # (P2, RFI-1) is on no report. A superintendent who is not the author
-    # may delete r3 but not r1, so the guard's answer depends on which RFI-1
-    # it looks at. (The old company-wide lookup found r1 first.)
+    # r1 (P1, RFI-1) is filed on an approved report (the assistant cannot
+    # collect a reason, so it never changes one); r3 (P2, RFI-1) is on no
+    # report. The assistant may delete r3 but not r1, so the guard's answer
+    # depends on which RFI-1 it looks at. (The old company-wide lookup found
+    # r1 first.) Since 12/09/2026 a draft written by someone else would not
+    # be refused, so the report here is approved.
     ep = importlib.import_module("services.edit_permissions")
     monkeypatch.setattr(ep, "get_db", lambda: db)
     _same_number_on_two_projects(db)
@@ -198,6 +200,7 @@ def test_guard_checks_the_record_the_delete_will_hit(db, monkeypatch):  # noqa: 
     for d in db.daily_reports.docs:
         if d["id"] == "dr1":
             d["prepared_by"] = "pm1"
+            d["status"] = "approved"
     db.project_members.docs.append({"id": "pm-super1-p2", "tenant_id": A, "project_id": P2,
                                     "user_id": "super1", "role_on_project": "super",
                                     "added_at": "2026-11-01T00:00:00+00:00"})
@@ -209,7 +212,7 @@ def test_guard_checks_the_record_the_delete_will_hit(db, monkeypatch):  # noqa: 
     out = run(ct._tool_delete_entity(ctx, args))
     assert out == {"deleted": {"resource": "rfi", "id": "r3"}}
     assert _rfi(db, "r1")["status"] == "sent"
-    # With P1 selected the guard looks at r1 and refuses (not the author).
+    # With P1 selected the guard looks at r1 and refuses (approved report).
     ctx = {**_ctx("super1"), "project_id": P1}
     out = run(ct._daily_report_guard(ctx, "delete_entity", args))
     assert out and "error" in out

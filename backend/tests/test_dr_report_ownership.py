@@ -4,13 +4,13 @@
     admin or project manager only; everyone else gets 403 "Only an admin or
     project manager can delete a submitted report.". A draft may also be
     deleted by the person who started it (prepared_by / created_by).
-(b) A draft is changed (report fields, grid rows, crew, attendance, submit,
-    weather, refresh) only by its author, an admin or a project manager.
-    Another superintendent on the same project gets 403 "Only the person who
-    started this report, an admin or a project manager can change it.".
+(b) 12/09/2026: a draft is changed (report fields, grid rows, crew,
+    attendance, submit, weather, refresh) by ANY role that may write daily
+    reports on the project, not only its author. Read-only roles are
+    refused (403 role_read_only).
 (c) Removing one grid row from a submitted or approved report follows the
-    rules for editing a row: a reason is required, and on someone else's
-    report only an admin or project manager may do it.
+    rules for editing a row: a reason is required; since 12/09/2026 every
+    daily-report writer may do it on anyone's report, at any age.
 
 Offline: reuses the in-memory fake database and real-router harness from
 test_project_access_dr_routes (loaded from its file, not registered in
@@ -37,8 +37,7 @@ D = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(D)  # not added to sys.modules
 
 A, P1, P2 = D.A, D.P1, D.P2
-DRAFT_MSG = ("Only the person who started this report, an admin or a project manager "
-             "can change it.")
+READ_ONLY_MSG = "Your role can view daily reports but not change them."
 DRAFT_DELETE_MSG = ("Only the person who started this report, an admin or a project "
                     "manager can delete it.")
 LOCKED_DELETE_MSG = "Only an admin or project manager can delete a submitted report."
@@ -90,7 +89,8 @@ def world(db, monkeypatch):
     ]
     d.daily_presence.docs += [
         {"id": "prA", "tenant_id": A, "daily_report_id": "drA", "project_id": P1,
-         "trade": "Electric", "headcount": 2, "hours_per_person": 8},
+         "trade": "Electric", "headcount": 2, "hours_per_person": 8,
+         "created_at": "2026-11-05T00:00:00+00:00"},
     ]
     d.daily_report_attendance.docs += [
         {"id": "atA", "tenant_id": A, "daily_report_id": "drA", "name": "Pat"},
@@ -125,6 +125,13 @@ def client(world):
     return TestClient(_app())
 
 
+@pytest.fixture
+def lenient_client(world):
+    """For "is this allowed" checks: the fake rows lack fields some routes
+    need after the permission checks, so a later 500 is not a refusal."""
+    return TestClient(_app(), raise_server_exceptions=False)
+
+
 def _h(uid):
     return D._h(uid)
 
@@ -152,15 +159,15 @@ def test_rules_unit():
     # draft changes
     assert ep.can_change_draft(_ctx("u1", "super"), draft)
     assert ep.can_change_draft(_ctx("u1", "foreman"), legacy)
-    assert not ep.can_change_draft(_ctx("u2", "super"), draft)
-    assert not ep.can_change_draft(_ctx("u2", "super"), legacy)
-    assert ep.can_change_draft(_ctx("u2", "pm"), draft)
-    assert ep.can_change_draft(_ctx("u2", "Admin"), draft)
+    # 12/09/2026: every daily-report writer may change anyone's draft.
+    for role in ("super", "foreman", "pe", "px", "pm", "Admin"):
+        assert ep.can_change_draft(_ctx("u2", role), draft), role
+        assert ep.can_change_draft(_ctx("u2", role), legacy), role
+        ep.ensure_can_change_draft(_ctx("u2", role), draft)
     assert ep.can_change_draft(_ctx("u2", "super"), no_author)  # older row, no author
     assert ep.can_change_draft(_ctx("u2", "super"), locked)  # locked rules decide
-    with pytest.raises(HTTPException) as e:
-        ep.ensure_can_change_draft(_ctx("u2", "foreman"), draft)
-    assert e.value.status_code == 403 and e.value.detail == DRAFT_MSG
+    # A read-only role is still not a writer of someone else's draft.
+    assert not ep.can_change_draft(_ctx("u2", "viewer"), draft)
     # delete
     ep.ensure_can_delete_report(_ctx("u1", "super"), draft)
     ep.ensure_can_delete_report(_ctx("u2", "pm"), draft)
@@ -242,13 +249,24 @@ OTHER_EDITS = [
 
 
 @pytest.mark.parametrize("uid", ["super2", "foreman1", "pe1"])
-def test_other_field_users_cannot_change_a_draft(client, db, uid):
+def test_other_field_users_can_change_a_draft(lenient_client, db, uid):
+    client = lenient_client
+    """12/09/2026: another superintendent, foreman or engineer on the
+    project may change someone else's draft (none of these is refused)."""
+    for method, url, kw in OTHER_EDITS:
+        if url.endswith("weather-autofill"):
+            continue  # calls the weather service; covered elsewhere
+        r = getattr(client, method)(url, headers=_h(uid), **kw)
+        assert r.status_code not in (401, 403), (uid, method, url, r.status_code, r.text[:300])
+
+
+def test_viewer_still_cannot_change_a_draft(client, db):
     snap = {n: [dict(x) for x in getattr(db, n).docs] for n in (
         "daily_reports", "daily_report_activities", "daily_presence",
         "daily_report_attendance", "tasks")}
     for method, url, kw in OTHER_EDITS:
-        r = getattr(client, method)(url, headers=_h(uid), **kw)
-        _refused(r, DRAFT_MSG, (uid, method, url))
+        r = getattr(client, method)(url, headers=_h("viewer1"), **kw)
+        assert r.status_code == 403, (method, url, r.status_code, r.text[:300])
     for n, docs in snap.items():
         assert getattr(db, n).docs == docs, n
 
@@ -322,11 +340,15 @@ def test_locked_row_delete_by_owner_within_window(client, db):
 
 
 @pytest.mark.parametrize("uid", ["super1", "foreman1", "pe1"])
-def test_locked_row_delete_on_someone_elses_report_refused(client, db, uid):
+def test_locked_row_delete_on_someone_elses_report_allowed_with_reason(client, db, uid):
+    r = client.delete("/api/daily-report-activities/rowO", headers=_h(uid))
+    assert r.status_code == 422, r.text[:300]  # a reason is still required
+    assert "rowO" in _ids(db.daily_report_activities)
     r = client.delete("/api/daily-report-activities/rowO", params={"reason": REASON},
                       headers=_h(uid))
-    assert r.status_code == 403, r.text[:300]
-    assert "rowO" in _ids(db.daily_report_activities)
+    assert r.status_code == 200, r.text[:300]
+    assert "rowO" not in _ids(db.daily_report_activities)
+    assert "ACTIVITY_GRID_DELETED_POST_SUBMIT" in [a["op"] for a in db.audit_log.docs]
 
 
 @pytest.mark.parametrize("uid", ["pm1", "admin1"])
@@ -364,20 +386,30 @@ def test_author_still_needs_a_reason_on_old_approved_report(client, db):
 
 
 @pytest.mark.parametrize("uid", ["super2", "foreman1"])
-def test_old_approved_report_of_someone_else_still_refused(client, db, uid):
+def test_old_approved_report_of_someone_else_changed_with_reason(client, db, uid):
     rep = next(d for d in db.daily_reports.docs if d["id"] == "drL")
     rep["submitted_at"] = "2026-01-01T00:00:00+00:00"
     rep["status"] = "approved"
     r = client.delete("/api/daily-report-activities/rowL", params={"reason": REASON},
                       headers=_h(uid))
+    assert r.status_code == 200, r.text[:300]
+    assert "rowL" not in _ids(db.daily_report_activities)
+    assert rep["status"] == "approved"
+
+
+def test_viewer_cannot_change_an_approved_report(client, db):
+    r = client.delete("/api/daily-report-activities/rowL", params={"reason": REASON},
+                      headers=_h("viewer1"))
+    assert r.status_code == 403, r.text[:300]
+    r = client.patch("/api/daily-reports/drAp", json={"notes": "x", "edit_reason": REASON},
+                     headers=_h("viewer1"))
     assert r.status_code == 403, r.text[:300]
     assert "rowL" in _ids(db.daily_report_activities)
 
 
 # ------------------------------------------------------------ batch 2 (2026-11-16)
-def _refused_not_author(r, label=""):
-    _refused(r, DRAFT_MSG, label)
-    assert r.json().get("code") == "not_report_author", (label, r.text[:300])
+def _allowed(r, label=""):
+    assert r.status_code not in (401, 403), (label, r.status_code, r.text[:300])
 
 
 def _snap(db, names):
@@ -389,22 +421,23 @@ VOICE_TOUCHED = ("daily_reports", "daily_report_activities", "daily_presence",
                  "coordination_events")
 
 
-def test_voice_routes_refuse_someone_elses_draft(client, db, monkeypatch):
-    """Voice dictation follows the same author rule as editing by hand, and
-    the check runs before any transcription is paid for."""
+def test_voice_routes_refuse_a_viewer(client, db, monkeypatch):
+    """Voice dictation follows the same rule as editing by hand (a read-only
+    role is refused), and the check runs before any transcription is paid
+    for."""
     vr = importlib.import_module(D.VOICE_DR)
 
     async def _no_transcribe(*_a, **_k):
-        raise AssertionError("must not transcribe someone else's draft")
+        raise AssertionError("must not transcribe for a read-only role")
     monkeypatch.setattr(vr, "_gemini_transcribe_audio", _no_transcribe)
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key-not-real")
     before = _snap(db, VOICE_TOUCHED)
     r = client.post("/api/daily-reports/drA/voice/extract",
-                    json={"transcript": "poured the slab, 4 carpenters"}, headers=_h("super2"))
-    _refused_not_author(r, "extract")
+                    json={"transcript": "poured the slab, 4 carpenters"}, headers=_h("viewer1"))
+    assert r.status_code == 403, r.text[:300]
     r = client.post("/api/daily-reports/drA/voice/transcribe-and-extract",
-                    files={"audio": ("v.webm", b"123", "audio/webm")}, headers=_h("super2"))
-    _refused_not_author(r, "transcribe-and-extract")
+                    files={"audio": ("v.webm", b"123", "audio/webm")}, headers=_h("viewer1"))
+    assert r.status_code == 403, r.text[:300]
     assert _snap(db, VOICE_TOUCHED) == before
 
 
@@ -434,7 +467,9 @@ def test_voice_report_checks_come_before_the_ai_check(client, db, monkeypatch):
 
 def test_ownership_refusals_carry_the_code(client, db):
     r = client.patch("/api/daily-reports/drA", json={"notes": "x"}, headers=_h("super2"))
-    _refused_not_author(r)
+    assert r.status_code == 200, r.text[:300]  # 12/09/2026: any writer
+    r = client.delete("/api/daily-reports/drA", headers=_h("super2"))
+    assert r.status_code == 403 and r.json()["code"] == "not_report_author"
     r = client.delete("/api/daily-reports/drL", headers=_h("super1"))
     assert r.status_code == 403 and r.json()["code"] == "not_report_author"
 
@@ -472,25 +507,32 @@ LINKED_EDITS = [
 ]
 
 
-def test_linked_field_events_follow_the_draft_author(client, db):
+def test_linked_field_events_open_to_every_writer(lenient_client, db):
+    client = lenient_client
+    _seed_linked(db)
+    for method, url, kw in LINKED_EDITS:
+        r = getattr(client, method)(url, headers=_h("super2"), **kw)
+        _allowed(r, (method, url))
+
+
+def test_linked_field_events_refuse_a_viewer(client, db):
     _seed_linked(db)
     names = ("delays", "safety_events", "qc_issues", "deliveries", "photos", "photo_tray")
     before = _snap(db, names)
     for method, url, kw in LINKED_EDITS:
-        r = getattr(client, method)(url, headers=_h("super2"), **kw)
-        _refused_not_author(r, (method, url))
+        r = getattr(client, method)(url, headers=_h("viewer1"), **kw)
+        assert r.status_code == 403, (method, url, r.status_code, r.text[:300])
     assert _snap(db, names) == before
 
 
 def test_linked_report_rule_unit(world):
-    """Author, admin and project manager pass; another writer is refused; a
+    """Every daily-report writer passes on anyone's draft (12/09/2026); a
     submitted report and an unlinked record are left to the other rules."""
-    for uid, role in (("super1", "super"), ("pm1", "pm"), ("admin1", "admin")):
+    for uid, role in (("super1", "super"), ("pm1", "pm"), ("admin1", "admin"),
+                      ("super2", "super")):
         asyncio.run(ep.ensure_can_change_linked_report(_ctx(uid, role), {"daily_report_id": "drA"}))
-    with pytest.raises(HTTPException) as e:
-        asyncio.run(ep.ensure_can_change_linked_report(_ctx("super2", "super"),
-                                                       None, {"daily_report_id": "drA"}))
-    assert e.value.status_code == 403 and e.value.code == "not_report_author"
+    asyncio.run(ep.ensure_can_change_linked_report(_ctx("super2", "super"),
+                                                   None, {"daily_report_id": "drA"}))
     asyncio.run(ep.ensure_can_change_linked_report(_ctx("super2", "super"),
                                                    {"daily_report_id": "drL"}))
     asyncio.run(ep.ensure_can_change_linked_report(_ctx("super2", "super"), {"project_id": P1}))
@@ -540,11 +582,14 @@ def test_admin_or_pm_hands_a_draft_to_another_writer(client, db):
                      headers=_h("pm1"))
     assert r.status_code == 200 and r.json()["prepared_by"] == "super2"
     assert any(a.get("op") == "REPORT_AUTHOR_CHANGED" for a in db.audit_log.docs)
-    # The new author can now change it; the old one cannot.
+    # Both can change it (12/09/2026: any writer); only the new author
+    # (or an admin / project manager) may delete the draft.
     r = client.patch("/api/daily-reports/drA", json={"notes": "by super2"}, headers=_h("super2"))
     assert r.status_code == 200
     r = client.patch("/api/daily-reports/drA", json={"notes": "by super1"}, headers=_h("super1"))
-    _refused_not_author(r)
+    assert r.status_code == 200
+    r = client.delete("/api/daily-reports/drA", headers=_h("super1"))
+    assert r.status_code == 403 and r.json()["code"] == "not_report_author"
 
 
 def test_single_report_read_names_the_author(client, db):
@@ -552,3 +597,64 @@ def test_single_report_read_names_the_author(client, db):
     assert r.status_code == 200
     body = r.json()
     assert body["prepared_by"] == "super1" and body["prepared_by_name"]
+
+
+# ------------------------------------------------------------ 12/09/2026
+def test_crew_edit_on_someone_elses_draft_recomputes_hours(client, db):
+    """The crew edit sheet: company, trade, workers, hours per worker and
+    notes in one save; total hours follow."""
+    r = client.patch("/api/daily-presence/prA", json={
+        "company_name": "Acme Electric", "trade": "Electrical", "headcount": 4,
+        "hours_per_person": 6.5, "notes": "two on overtime"}, headers=_h("foreman1"))
+    assert r.status_code == 200, r.text[:300]
+    body = r.json()
+    assert body["company_name"] == "Acme Electric" and body["sub_name"] == "Acme Electric"
+    assert body["trade"] == "Electrical" and body["headcount"] == 4
+    assert body["hours_per_person"] == 6.5 and body["total_hours"] == 26.0
+    assert body["notes"] == "two on overtime"
+    r = client.patch("/api/daily-presence/prA", json={"notes": None}, headers=_h("super2"))
+    assert r.status_code == 200 and r.json()["notes"] is None
+    r = client.patch("/api/daily-presence/prA", json={"headcount": -1}, headers=_h("super2"))
+    assert r.status_code == 422
+
+
+def test_crew_edit_on_old_approved_report_takes_reason_or_edit_reason(client, db):
+    db.daily_presence.docs.append({"id": "prAp", "tenant_id": A, "daily_report_id": "drAp",
+                                   "project_id": P1, "trade": "Concrete", "headcount": 3,
+                                   "hours_per_person": 8, "total_hours": 24,
+                                   "created_at": "2026-11-03T00:00:00+00:00"})
+    rep = next(d for d in db.daily_reports.docs if d["id"] == "drAp")
+    rep["submitted_at"] = "2026-01-01T00:00:00+00:00"
+    r = client.patch("/api/daily-presence/prAp", json={"headcount": 5}, headers=_h("super2"))
+    assert r.status_code == 422, r.text[:300]
+    r = client.patch("/api/daily-presence/prAp",
+                     json={"headcount": 5, "hours_per_person": 10, "reason": REASON},
+                     headers=_h("super2"))
+    assert r.status_code == 200, r.text[:300]
+    assert r.json()["total_hours"] == 50.0
+    r = client.patch("/api/daily-presence/prAp",
+                     json={"trade": "Formwork", "edit_reason": REASON}, headers=_h("foreman1"))
+    assert r.status_code == 200 and r.json()["trade"] == "Formwork"
+    assert rep["status"] == "approved"
+    row = next(d for d in db.daily_presence.docs if d["id"] == "prAp")
+    assert row["last_edit_reason"] == REASON and row["edit_count"] == 2
+    assert row["post_submit_edited"] is True
+    r = client.patch("/api/daily-presence/prAp", json={"headcount": 1, "reason": REASON},
+                     headers=_h("viewer1"))
+    assert r.status_code == 403
+
+
+@pytest.mark.parametrize("uid,role,prepared,opened", [
+    ("pm1", "pm", None, "pm1"), ("admin1", "admin", None, "admin1"),
+    ("super1", "super", "super1", None), ("foreman1", "foreman", "foreman1", None),
+])
+def test_assistant_creates_report_like_the_normal_route(world, monkeypatch, uid, role,
+                                                         prepared, opened):
+    from services import copilot_tools as ct
+    monkeypatch.setattr(ct, "get_db", lambda: world)
+    ctx = {"tenant_id": A, "project_id": P1, "user": {"id": uid, "role": role}}
+    out = asyncio.run(ct._tool_create_daily_report(ctx, {"date": "2026-11-20"}))
+    rid = out["created"]["id"]
+    doc = next(d for d in world.daily_reports.docs if d["id"] == rid)
+    assert doc["prepared_by"] == prepared and doc["opened_by"] == opened
+    assert "created_by" not in doc

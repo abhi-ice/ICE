@@ -287,8 +287,10 @@ DR_WRITES = [
 _SNAP = ("daily_reports", "daily_report_activities", "daily_presence", "tasks", "delays")
 
 
-@pytest.mark.parametrize("uid,role", [("viewer1", "viewer"), ("super2", "super")])
+@pytest.mark.parametrize("uid,role", [("viewer1", "viewer")])
 def test_assistant_daily_report_writes_follow_role_and_author_rules(uid, role, monkeypatch):
+    # 12/09/2026: another superintendent is no longer refused on someone
+    # else's draft (see test_assistant_other_super_can_mark_progress).
     ct, db = _copilot_env(monkeypatch, DR_WRITES)
     before = {n: [dict(d) for d in getattr(db, n).docs] for n in _SNAP}
     out = run(ct.execute_copilot_turn(
@@ -305,6 +307,14 @@ def test_assistant_daily_report_writes_follow_role_and_author_rules(uid, role, m
     # ("refused"); the report rules stop the rest ("error").
     assert all(("error" in (r.get("result") or {})) or ("refused" in (r.get("result") or {}))
                for r in refused), out["tool_results"]
+
+
+def test_assistant_other_super_can_mark_progress(monkeypatch):
+    ct, db = _copilot_env(monkeypatch, DR_WRITES[:1])
+    out = run(ct.execute_copilot_turn(
+        tenant_id=TENANT, project_id=None, user_id="super2", user_role="super",
+        session_id="s1", message="mark A1240 70% complete", daily_report_id="dr1"))
+    assert "updated" in (out["tool_results"][0].get("result") or {}), out["tool_results"]
 
 
 def test_assistant_author_can_still_mark_progress(monkeypatch):

@@ -21,6 +21,10 @@ smaller gaps. Covered here:
 - The generic delete writes its "removed after submit" entry only after the
   delete happened.
 
+12/09/2026: every role that may write daily reports may now do what only
+the author, an admin or a project manager could (still with a reason);
+the refusals below are for a read-only role.
+
 Offline: the harness of test_dr_locked_report_everywhere (loaded from its
 file).
 """
@@ -88,7 +92,7 @@ def test_assistant_never_adds_to_a_locked_report(world, monkeypatch, tool, uid):
 
 
 # ---------------------------------------------------------------- coordination re-link
-def test_coordination_event_cannot_be_moved_onto_someone_elses_approved_report(client, db):
+def test_coordination_event_moved_onto_someone_elses_approved_report_needs_reason(client, db):
     db.coordination_events.docs.append({
         "id": "ceB", "tenant_id": A, "project_id": P1, "created_by_user_id": "super2",
         "summary": "call", "linked_daily_report_id": None,
@@ -97,18 +101,18 @@ def test_coordination_event_cannot_be_moved_onto_someone_elses_approved_report(c
         "created_at": "2026-11-03T10:00:00+00:00", "deleted_at": None})
     r = client.patch("/api/coordination-events/ceB",
                      json={"linked_daily_report_id": "drAp", "edit_reason": REASON},
-                     headers=_h("super2"))
+                     headers=_h("viewer1"))
     assert r.status_code == 403, r.text[:300]
     assert _doc(db.coordination_events, "ceB")["linked_daily_report_id"] is None
-    # An admin or a project manager may, but only with a reason.
-    for uid in ("pm1", "admin1"):
+    # Any daily-report writer may, but only with a reason (12/09/2026).
+    for uid in ("pm1", "admin1", "super2"):
         r = client.patch("/api/coordination-events/ceB",
                          json={"linked_daily_report_id": "drAp"}, headers=_h(uid))
         assert r.status_code == 422, (uid, r.text[:300])
         assert _doc(db.coordination_events, "ceB")["linked_daily_report_id"] is None
     r = client.patch("/api/coordination-events/ceB",
                      json={"linked_daily_report_id": "drAp", "edit_reason": REASON},
-                     headers=_h("pm1"))
+                     headers=_h("super2"))
     assert r.status_code == 200, r.text[:300]
     assert _doc(db.coordination_events, "ceB")["linked_daily_report_id"] == "drAp"
 
@@ -125,8 +129,8 @@ def _seed_mitigation(db):
         "updated_at": "2026-11-03T10:00:00+00:00", "estimated_schedule_impact_days": 2})
 
 
-@pytest.mark.parametrize("uid", ["viewer1", "super2", "foreman1"])
-def test_mitigation_choose_refused_for_others(client, db, uid):
+@pytest.mark.parametrize("uid", ["viewer1"])
+def test_mitigation_choose_refused_for_read_only(client, db, uid):
     _seed_mitigation(db)
     r = client.post("/api/mitigations/mA/choose",
                     json={"decision_rationale": None, "edit_reason": REASON}, headers=_h(uid))
@@ -135,26 +139,27 @@ def test_mitigation_choose_refused_for_others(client, db, uid):
     assert _doc(db.mitigations, "mA")["decision_status"] == "proposed"
 
 
-def test_mitigation_choose_and_revert_by_author_with_reason(client, db):
+@pytest.mark.parametrize("uid", ["super1", "super2", "foreman1"])
+def test_mitigation_choose_and_revert_by_any_writer_with_reason(client, db, uid):
     _seed_mitigation(db)
     r = client.post("/api/mitigations/mA/choose", json={"decision_rationale": None},
-                    headers=_h("super1"))
+                    headers=_h(uid))
     assert r.status_code == 422, r.text[:300]
     assert _doc(db.delays, "dlAp").get("chosen_mitigation_id") is None
     r = client.post("/api/mitigations/mA/choose",
                     json={"decision_rationale": None, "edit_reason": REASON},
-                    headers=_h("super1"))
+                    headers=_h(uid))
     assert r.status_code == 200, r.text[:300]
     assert _doc(db.delays, "dlAp")["chosen_mitigation_id"] == "mA"
     au = [a for a in _audits(db, "EVENT_EDITED_POST_SUBMIT") if a["record_id"] == "dlAp"]
     assert au and au[-1]["after_data"]["edit_reason"] == REASON
-    # Reverting: others refused, the author needs a reason.
+    # Reverting: a read-only role refused, a writer needs a reason.
     assert client.post("/api/mitigations/mA/unchoose", json={"edit_reason": REASON},
-                       headers=_h("super2")).status_code == 403
-    assert client.post("/api/mitigations/mA/unchoose", headers=_h("super1")).status_code == 422
+                       headers=_h("viewer1")).status_code == 403
+    assert client.post("/api/mitigations/mA/unchoose", headers=_h(uid)).status_code == 422
     other = "putting the original days back"
     r = client.post("/api/mitigations/mA/unchoose", json={"edit_reason": other},
-                    headers=_h("super1"))
+                    headers=_h(uid))
     assert r.status_code == 200, r.text[:300]
     assert _doc(db.delays, "dlAp")["chosen_mitigation_id"] is None
     au = [a for a in _audits(db, "EVENT_EDITED_POST_SUBMIT") if a["record_id"] == "dlAp"]
@@ -194,8 +199,12 @@ def test_dedicated_patch_checks_the_supplement_parent(client, db, url, coll, rid
                         "captured_at": "2026-11-05T10:00:00+00:00"}}[coll]
     getattr(db, coll).docs.append({**base, **extra})
     snapshot = dict(_doc(getattr(db, coll), rid))
-    r = client.patch(url.format(rid), json={**body, "edit_reason": REASON}, headers=_h("super2"))
+    r = client.patch(url.format(rid), json={**body, "edit_reason": REASON}, headers=_h("viewer1"))
     assert r.status_code == 403, (url, r.text[:300])
+    assert _doc(getattr(db, coll), rid) == snapshot
+    # A writer needs the reason for the approved parent report.
+    r = client.patch(url.format(rid), json=body, headers=_h("super2"))
+    assert r.status_code == 422, (url, r.text[:300])
     assert _doc(getattr(db, coll), rid) == snapshot
 
 
@@ -209,12 +218,12 @@ def _seed_review(db):
 
 def test_photo_review_delete_on_locked_report(client, db):
     _seed_review(db)
-    for uid in ("super2", "foreman1"):
-        r = client.delete("/api/photo-reviews/rvAp", params={"reason": REASON}, headers=_h(uid))
-        assert r.status_code == 403, (uid, r.text[:200])
-    assert client.delete("/api/photo-reviews/rvAp", headers=_h("super1")).status_code == 422
+    r = client.delete("/api/photo-reviews/rvAp", params={"reason": REASON},
+                      headers=_h("viewer1"))
+    assert r.status_code == 403, r.text[:200]
+    assert client.delete("/api/photo-reviews/rvAp", headers=_h("super2")).status_code == 422
     assert _doc(db.photo_reviews, "rvAp")
-    r = client.delete("/api/photo-reviews/rvAp", params={"reason": REASON}, headers=_h("super1"))
+    r = client.delete("/api/photo-reviews/rvAp", params={"reason": REASON}, headers=_h("super2"))
     assert r.status_code == 200 and r.json()["ok"] is True
     assert _doc(db.photo_reviews, "rvAp") is None
     au = _audits(db, "EVENT_DELETED_POST_SUBMIT")
@@ -234,14 +243,14 @@ def test_photo_review_save_on_locked_report(client, db, monkeypatch):
     monkeypatch.setattr(photo_ai, "review_photos", _review)
     body = {"tray_ids": ["trAp"], "lens": "combined", "daily_report_id": "drAp"}
     r = client.post("/api/photo-tray/review", json={**body, "add_reason": REASON},
-                    headers=_h("super2"))
+                    headers=_h("viewer1"))
     assert r.status_code == 403 and not calls  # refused before the AI runs
-    # The author without a reason: the review is shown but not saved.
-    r = client.post("/api/photo-tray/review", json=body, headers=_h("super1"))
+    # A writer without a reason: the review is shown but not saved.
+    r = client.post("/api/photo-tray/review", json=body, headers=_h("super2"))
     assert r.status_code == 200, r.text[:300]
     assert "id" not in r.json() and not db.photo_reviews.docs
     r = client.post("/api/photo-tray/review", json={**body, "add_reason": REASON},
-                    headers=_h("super1"))
+                    headers=_h("super2"))
     assert r.status_code == 200 and r.json().get("id")
     saved = _doc(db.photo_reviews, r.json()["id"])
     assert saved and saved["post_submit_added"] is True and saved["add_reason"] == REASON

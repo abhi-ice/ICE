@@ -15,6 +15,10 @@ with a reason" rule for submitted and approved reports. Covered here:
   the report screen.
 - An admin or project manager adding to a locked report gives a reason too.
 
+12/09/2026: every role that may write daily reports may now do what only
+the author, an admin or a project manager could (still with a reason); the
+refusals below are for a read-only role.
+
 Offline: the harness of test_dr_locked_report_everywhere (loaded from its
 file).
 """
@@ -84,7 +88,7 @@ def test_assistant_short_id_on_locked_report_is_refused(world, monkeypatch, tool
     assert rec["description"] == "wind" and rec["status"] == "open"
 
 
-def test_assistant_short_id_on_someone_elses_draft_is_refused(world, monkeypatch):
+def test_assistant_short_id_on_someone_elses_draft_is_allowed(world, monkeypatch):
     from services import copilot_tools as ct
     monkeypatch.setattr(ct, "get_db", lambda: world)
     world.daily_reports.docs.append({"id": "drDraftS1", "tenant_id": A, "project_id": P1,
@@ -93,9 +97,10 @@ def test_assistant_short_id_on_someone_elses_draft_is_refused(world, monkeypatch
     world.delays.docs.append({"id": HEX_ID, "tenant_id": A, "project_id": P1,
                               "daily_report_id": "drDraftS1", "description": "wind",
                               "status": "open", "reported_by": "super1"})
+    # 12/09/2026: another superintendent may change someone else's draft.
     err = asyncio.run(ct._daily_report_guard(
         _ctx("super2"), "delete_entity", {"entity_type": "delay", "id": HEX_ID[:8]}))
-    assert err and err.get("error"), err
+    assert err is None, err
     ok = asyncio.run(ct._daily_report_guard(
         _ctx("super1"), "delete_entity", {"entity_type": "delay", "id": HEX_ID[:8]}))
     assert ok is None
@@ -113,12 +118,11 @@ def _annotate(client, uid, reason=None, report="drAp"):
 
 def test_voice_note_added_to_locked_report(client, db):
     before = len(db.voice_annotations.docs)
-    for uid in ("super2", "viewer1"):
-        r = _annotate(client, uid, REASON)
-        assert r.status_code == 403, (uid, r.text[:300])
-    assert _annotate(client, "super1").status_code == 422
+    r = _annotate(client, "viewer1", REASON)
+    assert r.status_code == 403, r.text[:300]
+    assert _annotate(client, "super2").status_code == 422
     assert len(db.voice_annotations.docs) == before
-    r = _annotate(client, "super1", REASON)
+    r = _annotate(client, "super2", REASON)
     assert r.status_code == 200, r.text[:300]
     note = _doc(db.voice_annotations, r.json()["id"])
     assert note["add_reason"] == REASON and note["post_submit_added"] is True
@@ -134,7 +138,8 @@ def test_voice_note_on_someone_elses_draft(client, db):
     db.daily_reports.docs.append({"id": "drDraftS1", "tenant_id": A, "project_id": P1,
                                   "status": "draft", "prepared_by": "super1",
                                   "report_date": "2026-11-08"})
-    assert _annotate(client, "super2", report="drDraftS1").status_code == 403
+    assert _annotate(client, "viewer1", report="drDraftS1").status_code == 403
+    assert _annotate(client, "super2", report="drDraftS1").status_code == 200
     assert _annotate(client, "super1", report="drDraftS1").status_code == 200
 
 
@@ -148,15 +153,14 @@ def _seed_note(db, report="drAp"):
 def test_voice_note_moved_off_locked_report(client, db):
     _seed_note(db)
     move = {"linked_entity_type": "delay", "linked_entity_id": "dlAp"}
-    for uid in ("super2", "viewer1"):
-        r = client.patch("/api/voice-annotations/vaAp", json={**move, "edit_reason": REASON},
-                         headers=_h(uid))
-        assert r.status_code == 403, (uid, r.text[:300])
-    r = client.patch("/api/voice-annotations/vaAp", json=move, headers=_h("super1"))
+    r = client.patch("/api/voice-annotations/vaAp", json={**move, "edit_reason": REASON},
+                     headers=_h("viewer1"))
+    assert r.status_code == 403, r.text[:300]
+    r = client.patch("/api/voice-annotations/vaAp", json=move, headers=_h("super2"))
     assert r.status_code == 422, r.text[:300]
     assert _doc(db.voice_annotations, "vaAp")["linked_entity_id"] == "drAp"
     r = client.patch("/api/voice-annotations/vaAp", json={**move, "edit_reason": REASON},
-                     headers=_h("super1"))
+                     headers=_h("super2"))
     assert r.status_code == 200, r.text[:300]
     note = _doc(db.voice_annotations, "vaAp")
     assert note["linked_entity_id"] == "dlAp" and note["last_edit_reason"] == REASON
@@ -170,11 +174,14 @@ def test_voice_note_moved_onto_someone_elses_locked_report(client, db):
     db.voice_annotations.docs.append({
         "id": "vaFree", "tenant_id": A, "created_by": "super2", "kind": "voice_note",
         "audio_url": "a/y", "created_at": "2026-11-03T10:00:00+00:00"})
-    r = client.patch("/api/voice-annotations/vaFree",
-                     json={"linked_entity_type": "daily_report", "linked_entity_id": "drAp",
-                           "edit_reason": REASON}, headers=_h("super2"))
-    assert r.status_code == 403, r.text[:300]
+    move = {"linked_entity_type": "daily_report", "linked_entity_id": "drAp"}
+    r = client.patch("/api/voice-annotations/vaFree", json=move, headers=_h("super2"))
+    assert r.status_code == 422, r.text[:300]  # a reason is needed
     assert _doc(db.voice_annotations, "vaFree").get("linked_entity_id") is None
+    r = client.patch("/api/voice-annotations/vaFree", json={**move, "edit_reason": REASON},
+                     headers=_h("super2"))
+    assert r.status_code == 200, r.text[:300]
+    assert _doc(db.voice_annotations, "vaFree")["linked_entity_id"] == "drAp"
 
 
 # ---------------------------------------------------------------- AI delay narrative
@@ -186,20 +193,19 @@ def test_ai_delay_report_on_locked_report(client, db, monkeypatch):
         return "narrative"
     monkeypatch.setattr(ai_agents, "generate_delay_report", _gen)
     _doc(db.delays, "dlAp").setdefault("severity", "minor")
-    for uid in ("super2", "viewer1"):
-        r = client.post("/api/delays/dlAp/generate-ai-report", headers=_h(uid))
-        assert r.status_code == 403, (uid, r.text[:300])
+    r = client.post("/api/delays/dlAp/generate-ai-report", headers=_h("viewer1"))
+    assert r.status_code == 403, r.text[:300]
     assert not _doc(db.delays, "dlAp").get("ai_report")
-    r = client.post("/api/delays/dlAp/generate-ai-report", headers=_h("super1"))
+    r = client.post("/api/delays/dlAp/generate-ai-report", headers=_h("super2"))
     assert r.status_code == 200, r.text[:300]
     assert _doc(db.delays, "dlAp")["ai_report"] == "narrative"
     au = _audits(db, "DELAY_AI_REPORT_GENERATED")
-    assert au and au[-1]["record_id"] == "dlAp" and au[-1]["actor_id"] == "super1"
+    assert au and au[-1]["record_id"] == "dlAp" and au[-1]["actor_id"] == "super2"
     _still_approved(db)
 
 
 # ---------------------------------------------------------------- internal PDF note
-def test_internal_pdf_note_only_for_admin_pm_or_author(client, db, monkeypatch):
+def test_internal_pdf_note_for_every_writer_not_viewers(client, db, monkeypatch):
     from services import pdf_safety
     seen = {}
 
@@ -211,7 +217,7 @@ def test_internal_pdf_note_only_for_admin_pm_or_author(client, db, monkeypatch):
                      headers=_h("super1"))
     assert r.status_code == 200, r.text[:300]
     for uid, shown in (("super1", True), ("pm1", True), ("admin1", True),
-                       ("super2", False), ("viewer1", False)):
+                       ("super2", True), ("viewer1", False)):
         seen.clear()
         r = client.get("/api/daily-reports/drAp/pdf-rich", params={"mode": "internal"},
                        headers=_h(uid))

@@ -1,7 +1,8 @@
-// Submitted and approved reports, 12/08/2026 regression fixes: the author
-// (or an admin / project manager) changes them with a reason, others see
-// them read-only, refusals read as plain text, and an approved report that
-// was changed afterwards says so.
+// Submitted and approved reports, 12/08/2026 regression fixes, updated
+// 12/09/2026: every role that may write daily reports changes any report
+// (draft, submitted or approved, any age) - with a reason once it is
+// submitted / approved; read-only roles see it read-only; refusals read as
+// plain text, and an approved report that was changed afterwards says so.
 import fs from "fs";
 import path from "path";
 import {
@@ -40,9 +41,9 @@ describe("changed after approval note", () => {
       + " Reason: crew count was wrong");
     expect(changedAfterApprovalText({ ...summary, count: 1 }, approved, sam)).toContain("1 change since");
   });
-  test("shown to an admin, a project manager or the author only", () => {
+  test("shown to every role that may change the report, not to read-only roles", () => {
     expect(changedAfterApprovalText(summary, approved, { id: "a", role: "admin" })).toBeTruthy();
-    expect(changedAfterApprovalText(summary, approved, jo)).toBeNull();
+    expect(changedAfterApprovalText(summary, approved, jo)).toBeTruthy();
     expect(changedAfterApprovalText(summary, approved, viewer)).toBeNull();
   });
   test("nothing when unchanged or not approved", () => {
@@ -77,7 +78,7 @@ describe("refusals read as plain text", () => {
     const e = { response: { status: 403, data: { detail: LOCKED_CHANGE_REFUSED_TEXT } } };
     expect(lockedSaveErrorText(e, "The crew")).toBe(LOCKED_CHANGE_REFUSED_TEXT);
     const html = { response: { status: 403, data: { detail: "<html>oops</html>" } } };
-    expect(lockedSaveErrorText(html)).toMatch(/^Only the person who wrote this report/);
+    expect(lockedSaveErrorText(html)).toMatch(/^You don't have permission to change this report/);
   });
   test("422 names what was not saved", () => {
     const e = { response: { status: 422, data: { detail: "Please give a reason (at least 10 characters)." } } };
@@ -87,19 +88,20 @@ describe("refusals read as plain text", () => {
   });
 });
 
-describe("someone else's approved report is read-only", () => {
-  test("another superintendent and the viewer get view only; author and manager do not", () => {
-    expect(reportPermissions(approved, jo).viewOnly).toBe(true);
+describe("any writer may change any report; read-only roles may not", () => {
+  test("another superintendent can edit someone else's approved report; the viewer cannot", () => {
+    expect(reportPermissions(approved, jo).viewOnly).toBe(false);
     expect(reportPermissions(approved, viewer).viewOnly).toBe(true);
     expect(reportPermissions(approved, sam).viewOnly).toBe(false);
     expect(reportPermissions(approved, pm).viewOnly).toBe(false);
   });
-  test("removing a record: plain on a draft, reason when allowed, refused otherwise", () => {
+  test("removing a record: plain on a draft, reason on a locked report, refused for read-only roles", () => {
     expect(lockedDeleteMode(null, jo)).toBe("plain");
     expect(lockedDeleteMode({ status: "draft", prepared_by: "sam" }, sam)).toBe("plain");
     expect(lockedDeleteMode(approved, sam)).toBe("reason");
     expect(lockedDeleteMode(approved, pm)).toBe("reason");
-    expect(lockedDeleteMode(approved, jo)).toBe("refuse");
+    expect(lockedDeleteMode(approved, jo)).toBe("reason");
+    expect(lockedDeleteMode(approved, viewer)).toBe("refuse");
   });
   test("the list pages hide field changes on someone else's report", () => {
     const src = read("components/CrudList.jsx");
@@ -124,8 +126,15 @@ describe("removing a record on a locked report asks for the reason", () => {
     expect(cfg).toEqual({ params: { reason: "logged twice by mistake" } });
     expect(confirmAction.mock.calls[0][0].requireReason).toMatchObject({ min: 10, max: 500 });
   });
-  test("someone else: a plain refusal, no dialog", async () => {
+  test("another superintendent: the reason dialog, not a refusal", async () => {
     jest.spyOn(require("./auth"), "getUser").mockReturnValue(jo);
+    api.get.mockResolvedValue({ data: approved });
+    confirmAction.mockResolvedValue("wrong activity picked");
+    const cfg = await confirmRecordDelete({ id: "d1", daily_report_id: "r1" }, { title: "Delete?" });
+    expect(cfg).toEqual({ params: { reason: "wrong activity picked" } });
+  });
+  test("a read-only role: a plain refusal, no dialog", async () => {
+    jest.spyOn(require("./auth"), "getUser").mockReturnValue(viewer);
     api.get.mockResolvedValue({ data: approved });
     const cfg = await confirmRecordDelete({ id: "d1", daily_report_id: "r1" }, { title: "Delete?" });
     expect(cfg).toBeNull();
@@ -203,7 +212,7 @@ describe("review fixes (12/08/2026)", () => {
     expect(t).not.toMatch(/try again/);
     expect(t).toMatch(/10 to 500 characters/);
     const obj = { response: { status: 403, data: { detail: { message: "Ask an admin." } } } };
-    expect(lockedSaveErrorText(obj)).toMatch(/^Only the person/);
+    expect(lockedSaveErrorText(obj)).toMatch(/^You don't have permission/);
     expect(lockedSaveErrorText({ response: { status: 500 } })).toMatch(/try again/);
   });
   test("the missing-reason prompt names the report's real status", () => {
@@ -229,18 +238,41 @@ describe("review fixes (12/08/2026)", () => {
   });
 });
 
-// Live branch (12/08/2026 QA on live's code): another superintendent saw the
-// full edit screen on someone else's approved report and was refused only on
-// save; the author could not change the weather on the phone.
-describe("live: someone else's approved report opens view only, the author can edit", () => {
-  test("the view-only banner names the submitted / approved case", () => {
-    const p = reportPermissions(approved, jo);
-    expect(p.notSubmitter).toBe(true);
-    expect(p.bannerText).toMatch(/only they, an admin or a project manager can change it/);
-    expect(reportPermissions(approved, sam).bannerText).toBeNull();
+// 12/09/2026: no author-only rule. Another superintendent, a foreman or a
+// project engineer may change any draft, submitted or approved report of any
+// age; only read-only roles see the view-only banner.
+describe("every writer can edit every report", () => {
+  const draftBySam = { id: "d1", status: "draft", prepared_by: "sam" };
+  const oldApproved = { ...approved, report_date: "2025-01-15", approved_at: "2025-01-16T12:00:00Z" };
+  test.each(["admin", "pm", "px", "super", "pe", "foreman"])("%s: no view only on drafts or old approved reports", (role) => {
+    const u = { id: "other", role };
+    for (const r of [draftBySam, approved, oldApproved, { ...approved, status: "submitted" }]) {
+      const p = reportPermissions(r, u);
+      expect(p.viewOnly).toBe(false);
+      expect(p.notAuthor).toBe(false);
+      expect(p.notSubmitter).toBe(false);
+      expect(p.bannerText).toBeNull();
+    }
   });
+  test("read-only roles keep the view-only banner", () => {
+    const p = reportPermissions(approved, viewer);
+    expect(p.viewOnly).toBe(true);
+    expect(p.bannerText).toMatch(/your role can't change daily reports/);
+  });
+  test("deleting a whole submitted / approved report stays with an admin or project manager", () => {
+    expect(reportPermissions(approved, jo).canDelete).toBe(false);
+    expect(reportPermissions(approved, pm).canDelete).toBe(true);
+    // Deleting someone else's draft stays with its author, an admin or a pm
+    // (matches backend ensure_can_delete_report); changing it is open.
+    expect(reportPermissions(draftBySam, jo).canDelete).toBe(false);
+    expect(reportPermissions(draftBySam, jo).viewOnly).toBe(false);
+    expect(reportPermissions(draftBySam, pm).canDelete).toBe(true);
+    expect(reportPermissions(draftBySam, viewer).canDelete).toBe(false);
+  });
+
   test("phone: weather card and crew controls follow view only, not the report status", () => {
     const phone = read("pages/DailyReports.jsx");
+    expect(phone).not.toMatch(/notAuthor|notSubmitter/);
     expect(phone).toMatch(/const WeatherCardTag = viewOnly \? "div" : "button";/);
     expect(phone).toMatch(/<FlowWeatherSheet open=\{weatherOpen && !viewOnly\}/);
     expect(phone).toMatch(/\{!viewOnly && \(!locked \|\| lockedReasonOk\) && \(/);
@@ -250,5 +282,26 @@ describe("live: someone else's approved report opens view only, the author can e
     const desk = read("components/dr/DrGuidedDesktop.jsx");
     expect(desk).toMatch(/<fieldset disabled=\{viewOnly\}/);
     expect(desk).toMatch(/\{locked && !viewOnly && \(/);
+  });
+});
+
+// 12/09/2026: a saved crew can be edited (company, trade, workers, hours
+// each, notes) on desktop and phone, through PATCH /daily-presence/{id},
+// with the reason on a submitted / approved report.
+describe("crew edit", () => {
+  const desk = read("components/dr/DrGuidedDesktop.jsx");
+  const phone = read("pages/DailyReports.jsx");
+  test("desktop: clicking a crew opens the edit dialog and saves with PATCH and the reason", () => {
+    expect(desk).toMatch(/const FLOW_crewEdit = \(m, c\)/);
+    expect(desk).toMatch(/openFlow\(FLOW_crewEdit\(m, c\)\)/);
+    expect(desk).toMatch(/api\.patch\(`\/daily-presence\/\$\{c\.id\}`, \{[\s\S]{0,300}hours_per_person: Number\(a\.hr\)[\s\S]{0,120}\.\.\.editReasonPatch/);
+  });
+  test("phone: tapping a crew opens the edit sheet, not removal; Remove is its own button", () => {
+    expect(phone).toMatch(/setSheet\(\{ kind: "crewEdit", activity: r, crew: p \}\)/);
+    expect(phone).not.toMatch(/"Tap to remove"/);
+    expect(phone).toMatch(/api\.patch\(`\/daily-presence\/\$\{crew\.id\}`/);
+    expect(phone).toMatch(/edit_reason: addReason\.trim\(\)/);
+    expect(phone).toMatch(/data-testid="dr-flow-crew-remove"/);
+    expect(phone).toMatch(/onRemoveCrew=\{deletePresence\}/);
   });
 });
