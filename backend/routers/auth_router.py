@@ -112,7 +112,7 @@ async def register(payload: UserRegister):
         "full_name": payload.full_name,
         "tenant_id": tenant["id"],
         "role": "admin",
-        "password_hash": hash_password(payload.password),
+        "password_hash": await asyncio.to_thread(hash_password, payload.password),
         "created_at": utc_now().isoformat(),
     }
     await db.users.insert_one(user_doc.copy())
@@ -163,10 +163,10 @@ async def login(payload: UserLogin, request: Request):
                            (account_key, ACCOUNT_TOTAL_FAILURE_LIMIT)])
     user = await db.users.find_one({"email": email_norm}, {"_id": 0})
     if not user:
-        dummy_password_check(payload.password)
+        await asyncio.to_thread(dummy_password_check, payload.password)
         ok = False
     else:
-        ok = verify_password(payload.password, user.get("password_hash", ""))
+        ok = await asyncio.to_thread(verify_password, payload.password, user.get("password_hash", ""))
     if not ok:
         await record_failure([ip_key])
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid email or password")
@@ -252,7 +252,7 @@ async def accept_invite(payload: InviteAccept, request: Request):
         "tenant_id": tenant["id"],
         "role": role,
         "access_scope": scope,
-        "password_hash": hash_password(payload.password),
+        "password_hash": await asyncio.to_thread(hash_password, payload.password),
         "created_at": utc_now().isoformat(),
     }
     await db.users.insert_one(user_doc.copy())
@@ -818,7 +818,7 @@ async def admin_reset_password(
     if _is_platform_owner_email(user.get("email")) and user_id != ctx["user"]["id"]:
         raise HTTPException(403, "Only the platform owner can change the platform owner's password.")
 
-    new_hash = hash_password(payload.new_password)
+    new_hash = await asyncio.to_thread(hash_password, payload.new_password)
     # Capture the BEFORE-prefix so the audit log shows the old hash got
     # rotated without storing the plaintext or the full hash.
     before_prefix = (user.get("password_hash") or "")[:7] if user.get("password_hash") else None
@@ -1201,7 +1201,7 @@ async def reset_password(payload: ResetPasswordRequest, request: Request):
         )
         raise HTTPException(400, bad_token_msg)
 
-    new_hash = hash_password(payload.new_password)
+    new_hash = await asyncio.to_thread(hash_password, payload.new_password)
     await db.users.update_one(
         {"id": user["id"]},
         {

@@ -20,7 +20,7 @@ import re
 import json
 import requests
 from datetime import datetime, timezone, timedelta, date
-from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks
+from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks, Query
 from typing import Optional, Literal, List
 from pydantic import Field
 from services.anthropic_compat import LlmChat, UserMessage
@@ -742,27 +742,75 @@ async def update_work_item(wi_id: str, payload: WorkItemUpdate, ctx: dict = Depe
 # WEATHER (Open-Meteo proxy — substitute for NOAA per master prompt §10)
 # ============================================================
 # project-scope: tenant-level (public weather lookup by coordinates)
+#
+# 12/09/2026 regression fixes:
+#   * The provider call used to run requests.get(timeout=10) directly inside
+#     this async handler, so the single server process stopped answering
+#     everyone while it waited (up to 10 s when the weather service was
+#     slow). It now runs on a worker thread with a 5 s limit, and answers
+#     are kept for 10 minutes per rounded location so a page that asks
+#     several times does not call the provider again.
+#   * Impossible coordinates get a plain 422 from the parameter checks, and
+#     a provider failure answers a plain 502 message; the provider's web
+#     address and raw error stay in the server log only.
+WEATHER_TIMEOUT_S = 5
+WEATHER_CACHE_TTL_S = 600
+WEATHER_CACHE_MAX = 2000
+WEATHER_UNAVAILABLE = "The weather service didn't answer. Try again in a few minutes."
+_weather_cache: dict = {}
+
+
+def _weather_cache_key(lat: float, lng: float) -> tuple:
+    # About 1 km: close enough for "current weather at the site".
+    return (round(lat, 2), round(lng, 2))
+
+
+def _fetch_open_meteo(lat: float, lng: float) -> dict:
+    r = requests.get(
+        "https://api.open-meteo.com/v1/forecast",
+        params={
+            "latitude": lat, "longitude": lng,
+            "current": "temperature_2m,precipitation,wind_speed_10m,weather_code",
+            "daily": "temperature_2m_max,temperature_2m_min,precipitation_sum",
+            "temperature_unit": "fahrenheit",
+            "wind_speed_unit": "mph",
+            "precipitation_unit": "inch",
+            "timezone": "auto",
+        },
+        timeout=WEATHER_TIMEOUT_S,
+    )
+    r.raise_for_status()
+    return r.json()
+
+
 @router.get("/weather/now")
-async def weather_now(lat: float, lng: float, ctx: dict = Depends(require_tenant)):
+async def weather_now(lat: float = Query(..., ge=-90, le=90),
+                      lng: float = Query(..., ge=-180, le=180),
+                      ctx: dict = Depends(require_tenant)):
     """Open-Meteo (no API key) — current weather for daily report auto-fill."""
-    try:
-        r = requests.get(
-            "https://api.open-meteo.com/v1/forecast",
-            params={
-                "latitude": lat, "longitude": lng,
-                "current": "temperature_2m,precipitation,wind_speed_10m,weather_code",
-                "daily": "temperature_2m_max,temperature_2m_min,precipitation_sum",
-                "temperature_unit": "fahrenheit",
-                "wind_speed_unit": "mph",
-                "precipitation_unit": "inch",
-                "timezone": "auto",
-            },
-            timeout=10,
-        )
-        r.raise_for_status()
-        data = r.json()
-    except Exception as e:
-        raise HTTPException(502, f"Weather provider error: {e}")
+    import asyncio
+    import logging
+    import time as _time
+    key = _weather_cache_key(lat, lng)
+    now = _time.monotonic()
+    hit = _weather_cache.get(key)
+    if hit and now - hit[0] < WEATHER_CACHE_TTL_S:
+        data = hit[1]
+    else:
+        try:
+            data = await asyncio.to_thread(_fetch_open_meteo, lat, lng)
+        except Exception as e:
+            logging.getLogger(__name__).warning(
+                "weather_now provider error lat=%s lng=%s: %s", lat, lng, e)
+            raise HTTPException(502, WEATHER_UNAVAILABLE)
+        if len(_weather_cache) >= WEATHER_CACHE_MAX:
+            # Drop expired entries; if still full, start over.
+            for k in [k for k, v in _weather_cache.items()
+                      if now - v[0] >= WEATHER_CACHE_TTL_S]:
+                _weather_cache.pop(k, None)
+            if len(_weather_cache) >= WEATHER_CACHE_MAX:
+                _weather_cache.clear()
+        _weather_cache[key] = (now, data)
     cur = data.get("current", {})
     daily = data.get("daily", {})
     code = cur.get("weather_code", 0)
@@ -1131,6 +1179,10 @@ async def create_delivery(payload: DeliveryCreate, ctx: dict = Depends(require_t
         "status": initial_status(doc, today_iso),
         "status_confirmed": bool(explicit_status),
         "received_by": None, "photos": [],
+        # Who logged it (12/09/2026): the delete rule lets the person who
+        # logged a record remove it. Older deliveries without this keep
+        # the manager rule.
+        "created_by": ctx["user"]["id"],
         "created_at": utc_now().isoformat(),
     })
     # Addition 5 -- locked-DR add policy.
