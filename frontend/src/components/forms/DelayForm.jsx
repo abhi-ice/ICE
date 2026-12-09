@@ -9,9 +9,10 @@
 //   initial      Delay | null — when present, edit mode (we PATCH); else create
 //   onSaved      function(delay) — called after a successful POST/PATCH
 //   onCancel     function — called when the user dismisses the form
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Plus, X, AlertTriangle, ShieldCheck } from "lucide-react";
 import api from "../../lib/api";
+import { IDEMPOTENCY_HEADER, newIdempotencyKey } from "../../lib/drOfflineSync";
 import { localTodayISO } from "../../lib/dateUtil";
 import { toast } from "../ui/sonner";
 import { isMasterTaskComplete } from "../../lib/taskCompletion";
@@ -102,6 +103,11 @@ export default function DelayForm({ projectId, reportDate, dailyReportId, initia
                                      isLocked = false, lockedAddReason = null,
                                      prelinkedTaskId = null }) {
   const [tasks, setTasks] = useState([]);  // [{id, activity_code, description, total_float_days, is_critical_path}]
+  // One duplicate-save key per open form (regression 12/08/2026, #85): a
+  // second send of the same Save (double click, slow network) is answered
+  // by the server from the first one, so only one delay is made.
+  const saveKeyRef = useRef(null);
+  if (saveKeyRef.current === null) saveKeyRef.current = newIdempotencyKey();
   const [tasksLoaded, setTasksLoaded] = useState(false);
   const [picker, setPicker] = useState("");
   // Feature F5 (2026-05-18) -- completed tasks are hidden from the
@@ -358,7 +364,9 @@ export default function DelayForm({ projectId, reportDate, dailyReportId, initia
         if (isLocked) {
           createBody.add_reason = (lockedAddReason || "").trim();
         }
-        res = await api.post(`/delays`, createBody);
+        res = await api.post(`/delays`, createBody, {
+          headers: { [IDEMPOTENCY_HEADER]: saveKeyRef.current },
+        });
       }
       onSaved?.(res.data);
     } catch (e) {

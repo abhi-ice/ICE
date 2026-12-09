@@ -450,6 +450,33 @@ def _record_filter(tenant_id: str, record_id: str) -> dict:
                     {"tenant_id": None}]}
 
 
+# Fields every save rewrites (time stamps, who saved, the edit stamp
+# itself). They are left out when deciding whether a save changed the
+# record, so an identical replay does not count as an edit.
+_BOOKKEEPING_FIELDS = frozenset({
+    "_id", "updated_at", "updated_by", "last_sync_at", "sync_state",
+    "last_edited_at", "last_edited_by", "last_edit_reason", "edit_reason",
+    "edit_count", "post_submit_edited", "progress_lock_at",
+})
+
+
+def _as_count(value) -> int:
+    try:
+        return max(0, int(value or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+def record_changed(before: Optional[dict], after: Optional[dict]) -> bool:
+    """True when the saved record differs from the one before the save,
+    ignoring the bookkeeping fields above. Missing snapshots count as a
+    change, so an edit is never left out of the history by mistake."""
+    if not isinstance(before, dict) or not isinstance(after, dict):
+        return True
+    keys = (set(before) | set(after)) - _BOOKKEEPING_FIELDS
+    return any(before.get(k) != after.get(k) for k in keys)
+
+
 async def stamp_edit_metadata(
     *, db, collection: str, record_id: str, tenant_id: str,
     actor_id: str, edit_reason: str, before: dict, after: dict,
@@ -473,25 +500,62 @@ async def stamp_edit_metadata(
     held the previous edit's last_edit_reason. The stamped fields and an
     explicit edit_reason are laid over it, so every post-submit entry
     holds exactly the reason given with that request.
+
+    Regression 12/08/2026 (#85):
+      * edit_count is raised with $inc and the new value read back, so
+        edits sent at the same moment each count (the old
+        before.edit_count + 1 with $set let them overwrite each other).
+      * When the save changed nothing (an identical replay or a second
+        tap on Save), nothing is stamped and no edit entry is written,
+        so the history only lists real changes.
     """
     from audit import write_audit
     from datetime import datetime, timezone
+    from pymongo import ReturnDocument
+    from pymongo.errors import OperationFailure
+
+    if not record_changed(before, after):
+        return
 
     now = datetime.now(timezone.utc).isoformat()
-    new_count = int(((before or {}).get("edit_count") or 0)) + 1
-    stamp = {
-        "last_edited_at": now,
-        "last_edited_by": actor_id,
-        "last_edit_reason": edit_reason,
-        "edit_count": new_count,
-        "post_submit_edited": True,
+    filt = _record_filter(tenant_id, record_id)
+    update = {
+        "$set": {
+            "last_edited_at": now,
+            "last_edited_by": actor_id,
+            "last_edit_reason": edit_reason,
+            "post_submit_edited": True,
+        },
+        "$inc": {"edit_count": 1},
     }
-    await db[collection].update_one(_record_filter(tenant_id, record_id), {"$set": stamp})
+    new_count = None
+    try:
+        stamped = await db[collection].find_one_and_update(
+            filt, update, projection={"_id": 0, "edit_count": 1},
+            return_document=ReturnDocument.AFTER,
+        )
+        if stamped is not None:
+            new_count = stamped.get("edit_count")
+    except OperationFailure:
+        # A stored edit_count that is not a number cannot be raised with
+        # $inc: start it again from the count we know.
+        new_count = _as_count((before or {}).get("edit_count")) + 1
+        await db[collection].update_one(
+            filt, {"$set": {**update["$set"], "edit_count": new_count}},
+        )
+    if new_count is None:
+        # The record was not found by this filter (nothing was stamped);
+        # the edit entry still records the count the edit would have had.
+        new_count = _as_count((before or {}).get("edit_count")) + 1
+    after = {**(after or {}),
+             "last_edited_at": now, "last_edited_by": actor_id,
+             "last_edit_reason": edit_reason, "edit_count": new_count,
+             "post_submit_edited": True}
     await write_audit(
         tenant_id=tenant_id, table_name=collection,
         op=audit_op,
         record_id=record_id, before=before,
-        after={**(after or {}), **stamp, "edit_reason": edit_reason},
+        after={**after, "edit_reason": edit_reason},
         actor_id=actor_id, request_id=request_id,
     )
 

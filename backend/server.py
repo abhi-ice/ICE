@@ -1253,6 +1253,12 @@ api_router.include_router(search_router)
 # are never checked (services/project_access.EXEMPT_PREFIXES).
 app.include_router(api_router, dependencies=[Depends(enforce_project_scope)])
 
+# Duplicate-save guard (services/idempotency.py): a repeated POST with the
+# same Idempotency-Key gets the first answer instead of a second record.
+# Added first so it runs inside the write-freeze check.
+from services.idempotency import IdempotencyMiddleware  # noqa: E402
+app.add_middleware(IdempotencyMiddleware)
+
 # Write-freeze switch for the server move (services/write_freeze.py). Added
 # BEFORE the CORS middleware so CORS wraps it and browsers can read the 503.
 from services.write_freeze import WriteFreezeMiddleware  # noqa: E402

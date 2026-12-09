@@ -29,12 +29,58 @@
  *       createdAt: ISO,
  *       retryCount: 0,
  *       lastError: null,
- *       owner: { userId, tenantId } | null
+ *       owner: { userId, tenantId } | null,
+ *       idemKey: "<key>"   // POST only: sent as Idempotency-Key on every
+ *                          // replay, so a save the server already stored
+ *                          // is answered from the first copy, not made twice
  *     },
  *     ...
  *   ]
  */
 import { getQueueOwner } from "./auth";
+
+// Duplicate-save guard (regression 12/08/2026, #12/#85). The server
+// (backend/services/idempotency.py) answers a repeated POST that carries the
+// same Idempotency-Key with the first answer instead of making a second
+// record. A save that is queued keeps the key it was first sent with; a
+// queued POST with no key uses its own queue id, the same on every replay.
+// The server never refuses a save over a key: an unknown key runs as usual.
+export const IDEMPOTENCY_HEADER = "Idempotency-Key";
+
+export function newIdempotencyKey() {
+  try {
+    if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+      return crypto.randomUUID();
+    }
+  } catch { /* fall through */ }
+  return `k_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 12)}${Math.random().toString(36).slice(2, 12)}`;
+}
+
+// Read a header from an axios config (plain object or AxiosHeaders).
+export function headerOf(cfg, name) {
+  const h = cfg?.headers;
+  if (!h) return null;
+  try {
+    if (typeof h.get === "function") {
+      const v = h.get(name);
+      if (v) return String(v);
+    }
+  } catch { /* fall through */ }
+  const lower = name.toLowerCase();
+  for (const k of Object.keys(h)) {
+    if (k.toLowerCase() === lower && h[k]) return String(h[k]);
+  }
+  return null;
+}
+
+// Headers for replaying one queued entry.
+export function replayHeaders(entry) {
+  const headers = { "X-Drain-Replay": "1" };
+  if ((entry?.method || "").toUpperCase() === "POST") {
+    headers[IDEMPOTENCY_HEADER] = entry.idemKey || entry.id;
+  }
+  return headers;
+}
 
 const QUEUE_KEY = "ice-dr-offline-queue";
 const MAX_QUEUE_SIZE = 200;
@@ -373,7 +419,7 @@ const ACTIVITY_PATCH_RE = /^\/daily-report-activities\/[^/?#]+\/?$/;
 // so the merged fields would be lost when it finishes).
 let _drainingIds = null;
 
-export function enqueueRequest({ method, url, data, offlineCreate = null }) {
+export function enqueueRequest({ method, url, data, offlineCreate = null, idempotencyKey = null }) {
   const q = readQueue();
   // Never refuses a save: with no known user the stamp is simply null.
   const owner = queueOwnerStamp();
@@ -417,15 +463,28 @@ export function enqueueRequest({ method, url, data, offlineCreate = null }) {
     }
   }
   const id = `req_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  const upper = (method || "").toUpperCase();
+  // The very same save (same key, address and body) is already queued: it
+  // was sent twice. Keep one entry. A different body is a different save
+  // and is queued as usual.
+  if (upper === "POST" && idempotencyKey) {
+    let body = null;
+    try { body = JSON.stringify(data ?? null); } catch { body = null; }
+    const same = body !== null && q.find((r) => r.idemKey === idempotencyKey
+      && r.url === url && sameOwner(r.owner, owner)
+      && (() => { try { return JSON.stringify(r.data ?? null) === body; } catch { return false; } })());
+    if (same) return same.id;
+  }
   q.push({
     id,
-    method: (method || "").toUpperCase(),
+    method: upper,
     url,
     data: data ?? null,
     createdAt: new Date().toISOString(),
     retryCount: 0,
     lastError: null,
     owner,
+    ...(upper === "POST" ? { idemKey: idempotencyKey || id } : {}),
     ...(offlineCreate ? { offlineCreate } : {}),
   });
   writeQueue(q);
@@ -668,8 +727,8 @@ async function _drainQueueOnce(api) {
         url: req.url,
         data: req.data,
         // mark so the interceptor skips re-queueing on a second
-        // network failure during drain.
-        headers: { "X-Drain-Replay": "1" },
+        // network failure during drain; POSTs carry their saved key.
+        headers: replayHeaders(raw),
       });
       if (raw.offlineCreate?.tempId && resp?.data?.id) {
         remap[raw.offlineCreate.tempId] = resp.data.id;
@@ -705,7 +764,7 @@ async function _drainQueueOnce(api) {
             method: req.method,
             url: req.url,
             data: req.data,
-            headers: { "X-Drain-Replay": "1" },
+            headers: replayHeaders(raw),
           });
           synced += 1;
           continue;
@@ -828,6 +887,10 @@ export function installOfflineInterceptor(apiClient) {
             data: cfg.data
               ? (typeof cfg.data === "string" ? JSON.parse(cfg.data) : cfg.data)
               : null,
+            // The key this save was sent with online: if the server did
+            // store it before the connection dropped, the replay is
+            // answered from that first save instead of making a second one.
+            idempotencyKey: headerOf(cfg, IDEMPOTENCY_HEADER),
           });
           // Resolve with a synthetic "queued" response so the caller
           // doesn't see a thrown error.

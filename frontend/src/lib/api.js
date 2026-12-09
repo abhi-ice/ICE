@@ -19,6 +19,19 @@ client.interceptors.request.use((config) => {
   if (token) config.headers.Authorization = `Bearer ${token}`;
   const tenantId = getActiveTenantId();
   if (tenantId) config.headers["X-Tenant-ID"] = tenantId;
+  // Duplicate-save guard (regression 12/08/2026, #12): every save that may
+  // be queued offline carries a key. If the connection drops after the
+  // server stored it, the queue replays it with this same key and the
+  // server answers from the first save instead of making a second record.
+  // A caller (an open issue form) may set its own key to cover repeat taps.
+  try {
+    if ((config.method || "").toUpperCase() === "POST"
+        && isQueueable(config.method, config.url || "")
+        && !(typeof FormData !== "undefined" && config.data instanceof FormData)
+        && !headerOf(config, IDEMPOTENCY_HEADER)) {
+      config.headers[IDEMPOTENCY_HEADER] = newIdempotencyKey();
+    }
+  } catch { /* never blocks a save */ }
   return config;
 });
 
@@ -133,6 +146,7 @@ export const asArray = (v) => (Array.isArray(v) ? v : []);
 import {
   installOfflineInterceptor, drainOfflineQueue, getQueueSize, ROLE_READ_ONLY_DROP_EVENT,
   HELD_EVENT, releaseHeldSaves, isRoleReadOnlyRejection, PROGRESS_DROP_EVENT,
+  isQueueable, headerOf, newIdempotencyKey, IDEMPOTENCY_HEADER,
 } from "./drOfflineSync";
 installOfflineInterceptor(client);
 
