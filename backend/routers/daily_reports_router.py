@@ -403,6 +403,9 @@ async def refresh_grid(daily_report_id: str, ctx: dict = Depends(require_tenant)
 @router.get("/projects/{project_id}/daily-reports", response_model=list[DailyReport])
 async def list_daily_reports(project_id: str, ctx: dict = Depends(require_tenant)):
     db = get_db()
+    # Regression 12/08/2026 (#72): an unknown project is 404, like the
+    # other project routes, not an empty list.
+    await require_project(ctx, project_id)
     docs = await db.daily_reports.find(
         tenant_filter(ctx["tenant_id"], {"project_id": project_id}), {"_id": 0},
     ).sort("report_date", -1).to_list(200)
@@ -809,7 +812,8 @@ async def add_grid_row(daily_report_id: str, payload: AddActivityRow, ctx: dict 
     if await db.daily_report_activities.find_one({"daily_report_id": daily_report_id, "schedule_activity_id": payload.schedule_activity_id}, {"_id": 0}):
         raise HTTPException(409, "Activity already in grid")
     from services.schedule_feedback import open_delays_for_task
-    _open = await open_delays_for_task(db, ctx["tenant_id"], payload.schedule_activity_id)
+    _open = await open_delays_for_task(db, ctx["tenant_id"], payload.schedule_activity_id,
+                                       on_or_before=dr.get("report_date"))
     if _open:
         raise HTTPException(409, {"code": "open_delay", "delays": _open,
                                   "message": "This activity has an open delay. Resolve it before adding the activity."})
@@ -1102,6 +1106,12 @@ async def update_grid_row(row_id: str, payload: DailyReportActivityUpdate, ctx: 
     _implied_eod = updates.get("pct_complete_end_of_day")
     if _implied_eod is None and updates.get("status_at_end_of_day") == "complete":
         _implied_eod = 100.0
+    # Regression 12/08/2026 (#9): a start-of-day percent above the row's
+    # end-of-day (after this change) makes no sense and was being saved.
+    if updates.get("pct_complete_start_of_day") is not None:
+        _eod_after = _implied_eod if _implied_eod is not None else before.get("pct_complete_end_of_day")
+        if _eod_after is not None and float(updates["pct_complete_start_of_day"]) > float(_eod_after):
+            raise HTTPException(422, "Start-of-day percent can't be above end-of-day percent.")
     if _implied_eod is not None and before.get("schedule_activity_id"):
         from services.progress_ratchet import progress_limits, ensure_in_range
         ensure_in_range(float(_implied_eod), await progress_limits(
@@ -1912,10 +1922,10 @@ async def weekly_rollup(project_id: str, week_starting: date, ctx: dict = Depend
     total_hours = sum(float(r.get("hours_worked") or 0) for r in rows)
     delay_minutes = sum(int(r.get("delay_minutes") or 0) for r in rows)
     weather_minutes = sum(int(r.get("weather_impact_minutes") or 0) for r in rows)
-    by_trade: dict[str, float] = {}
-    for r in rows:
-        tr = r.get("trade_code") or "UNK"
-        by_trade[tr] = by_trade.get(tr, 0) + float(r.get("hours_worked") or 0)
+    # Hours by trade come from the crew rows, which carry the trade
+    # (regression 12/08/2026 #89; see hours_by_trade_for_reports).
+    from services.recovery_report import hours_by_trade_for_reports
+    by_trade = await hours_by_trade_for_reports(db, ctx["tenant_id"], dr_ids, rows)
 
     completed_planned = sum(1 for r in rows if (r.get("pct_complete_end_of_day") or 0) >= 100)
     total_planned = len(rows)
@@ -2365,6 +2375,15 @@ _GEOCODE_TTL = 24 * 3600        # 24h — city coords never change
 _WEATHER_CACHE: dict = {}       # (lat_r, lng_r, date) -> (weather_dict | None, expires_at)
 _WEATHER_TTL = 30 * 60          # 30min — forecast refresh cadence
 _WX_CACHE_MAX = 500             # LRU-ish cap to keep memory bounded
+# Older report dates are read from Open-Meteo's history service; the
+# forecast service only covers roughly the last 3 months.
+_WX_ARCHIVE_URL = "https://archive-api.open-meteo.com/v1/archive"
+_WX_ARCHIVE_AFTER_DAYS = 80
+_WX_NO_HISTORY = object()       # cache marker: the provider has no weather for that date
+
+
+class WeatherHistoryUnavailable(Exception):
+    """The weather provider answered, but has no weather for that date."""
 
 # Sync locks (helpers run in threadpool workers, one lock per cache is enough)
 _geocode_cache_lock = _WxLock()
@@ -2483,8 +2502,11 @@ def _geocode(city: Optional[str], state: Optional[str], postal: Optional[str] = 
 
 
 def _fetch_weather(lat: float, lng: float, target_date: str) -> Optional[dict]:
-    """Open-Meteo forecast for a specific date (today or near-future).
-    Falls back to today's snapshot if target_date is out-of-range.
+    """Open-Meteo weather for a specific date: the forecast service for
+    recent and near-future dates, the history (archive) service for dates
+    older than 80 days or that the forecast service refuses. Raises
+    WeatherHistoryUnavailable when the provider has nothing for that date;
+    returns None when the provider can't be reached.
 
     Uses a 30-min TTL cache keyed on rounded lat/lng + date, so 100+
     concurrent DR opens for the same project/date collapse to 1
@@ -2497,25 +2519,58 @@ def _fetch_weather(lat: float, lng: float, target_date: str) -> Optional[dict]:
         if hit is not None:
             value, expires_at = hit
             if now < expires_at:
+                if value is _WX_NO_HISTORY:
+                    raise WeatherHistoryUnavailable(target_date)
                 return value
 
+    # Regression 12/08/2026 (#83): the forecast service only answers for
+    # about the last 3 months; older dates come from the history (archive)
+    # service. Go straight there for dates older than 80 days, and fall back
+    # to it when the forecast service refuses the date (HTTP 400).
+    daily_params = {
+        "latitude": lat, "longitude": lng,
+        "daily": "temperature_2m_max,temperature_2m_min,precipitation_sum,weather_code,wind_speed_10m_max",
+        "start_date": target_date, "end_date": target_date,
+        "temperature_unit": "fahrenheit",
+        "wind_speed_unit": "mph",
+        "precipitation_unit": "inch",
+        "timezone": "auto",
+    }
     try:
-        r = requests.get(
-            "https://api.open-meteo.com/v1/forecast",
-            params={
-                "latitude": lat, "longitude": lng,
-                "current": "temperature_2m,precipitation,wind_speed_10m,weather_code",
-                "daily": "temperature_2m_max,temperature_2m_min,precipitation_sum,weather_code,wind_speed_10m_max",
-                "start_date": target_date, "end_date": target_date,
-                "temperature_unit": "fahrenheit",
-                "wind_speed_unit": "mph",
-                "precipitation_unit": "inch",
-                "timezone": "auto",
-            },
-            timeout=5,
-        )
-        r.raise_for_status()
-        data = r.json()
+        age_days = (date.today() - date.fromisoformat(str(target_date)[:10])).days
+    except Exception:
+        age_days = 0
+    use_archive = age_days > _WX_ARCHIVE_AFTER_DAYS
+    try:
+        if not use_archive:
+            r = requests.get(
+                "https://api.open-meteo.com/v1/forecast",
+                params={**daily_params,
+                        "current": "temperature_2m,precipitation,wind_speed_10m,weather_code"},
+                timeout=5,
+            )
+            if getattr(r, "status_code", 200) == 400 and age_days > 0:
+                use_archive = True
+            else:
+                r.raise_for_status()
+                data = r.json()
+        if use_archive:
+            r = requests.get(_WX_ARCHIVE_URL, params=daily_params, timeout=5)
+            if getattr(r, "status_code", 200) == 400:
+                data = {}
+            else:
+                r.raise_for_status()
+                data = r.json()
+            daily_probe = (data or {}).get("daily") or {}
+            if not any(v is not None for k in ("temperature_2m_max", "temperature_2m_min", "weather_code")
+                       for v in (daily_probe.get(k) or [])):
+                logger.info("fetch_weather: no history lat=%s lng=%s date=%s", lat, lng, target_date)
+                with _weather_cache_lock:
+                    _WEATHER_CACHE[cache_key] = (_WX_NO_HISTORY, now + _WEATHER_TTL)
+                    _wx_cache_evict_locked(_WEATHER_CACHE)
+                raise WeatherHistoryUnavailable(target_date)
+    except WeatherHistoryUnavailable:
+        raise
     except requests.exceptions.Timeout as exc:
         logger.warning("fetch_weather: TIMEOUT lat=%s lng=%s date=%s: %s", lat, lng, target_date, exc)
         with _weather_cache_lock:
@@ -2723,6 +2778,11 @@ async def weather_autofill(daily_report_id: str, ctx: dict = Depends(require_ten
                 )
             except _asyncio.TimeoutError:
                 raise HTTPException(422, _wx_slow_msg)
+            except WeatherHistoryUnavailable:
+                raise HTTPException(
+                    422,
+                    "Weather history isn't available for this date. Type the weather in by hand.",
+                )
             except Exception:
                 logger.warning("weather_autofill: fetch crashed dr=%s", daily_report_id, exc_info=True)
                 raise HTTPException(422, _wx_retry_msg)
@@ -3198,6 +3258,8 @@ async def approve_daily_report(daily_report_id: str, ctx: dict = Depends(require
     before = await db.daily_reports.find_one(tenant_filter(ctx["tenant_id"], {"id": daily_report_id}), {"_id": 0})
     if not before:
         raise HTTPException(404, "Daily report not found")
+    if before.get("status") == "approved":
+        raise HTTPException(409, "This report is already approved.")
     if before.get("status") != "submitted":
         raise HTTPException(409, "Daily report must be submitted before approval")
     updates = {
@@ -3205,9 +3267,18 @@ async def approve_daily_report(daily_report_id: str, ctx: dict = Depends(require
         "approved_by": ctx["user"]["id"],
         "approved_at": utc_now().isoformat(),
     }
-    await db.daily_reports.update_one(
-        tenant_filter(ctx["tenant_id"], {"id": daily_report_id}), {"$set": updates},
+    # Regression 12/08/2026 (#11): only a report that is still submitted is
+    # approved, so two approvals sent at once can't both succeed.
+    res = await db.daily_reports.update_one(
+        tenant_filter(ctx["tenant_id"], {"id": daily_report_id, "status": "submitted"}),
+        {"$set": updates},
     )
+    if not res.matched_count:
+        now_doc = await db.daily_reports.find_one(
+            tenant_filter(ctx["tenant_id"], {"id": daily_report_id}), {"_id": 0, "status": 1})
+        if now_doc and now_doc.get("status") == "approved":
+            raise HTTPException(409, "This report is already approved.")
+        raise HTTPException(409, "Daily report must be submitted before approval")
     await _refresh_actuals_after_report_lock(ctx, before.get("project_id"), daily_report_id)
     after = await db.daily_reports.find_one(tenant_filter(ctx["tenant_id"], {"id": daily_report_id}), {"_id": 0})
     await write_audit(

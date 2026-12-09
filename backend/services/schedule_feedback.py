@@ -653,7 +653,24 @@ async def after_progress_change(db, tenant_id: str, daily_report: dict, changes:
 
 
 # ---------------------------------------------------------------- delays
-async def open_delays_for_task(db, tenant_id: str, task_id: str) -> list:
+def _iso_day(v) -> str:
+    """First 10 characters (YYYY-MM-DD) of a date, datetime or ISO text."""
+    if v is None:
+        return ""
+    if hasattr(v, "isoformat"):
+        v = v.isoformat()
+    return str(v)[:10]
+
+
+async def open_delays_for_task(db, tenant_id: str, task_id: str,
+                               on_or_before=None) -> list:
+    """Open delays on this task.
+
+    on_or_before (a report date): only delays that already existed on that
+    day count -- a delay logged, or whose impact starts, after that date is
+    left out (regression 12/08/2026 #25: a back-dated report was offered to
+    resolve a delay logged weeks later)."""
+    cutoff = _iso_day(on_or_before)
     docs = await db.delays.find(
         tenant_filter(tenant_id, {"linked_task_ids": task_id,
                                   "status": {"$in": OPEN_DELAY_STATUSES}}),
@@ -663,6 +680,11 @@ async def open_delays_for_task(db, tenant_id: str, task_id: str) -> list:
     ).to_list(50)
     out = []
     for d in docs:
+        if cutoff:
+            logged = _iso_day(d.get("logged_date") or d.get("date"))
+            starts = _iso_day(d.get("impact_start_date"))
+            if (logged and logged > cutoff) or (starts and starts > cutoff):
+                continue
         days = sum(float(i.get("projected_impact_days") or 0)
                    for i in (d.get("per_task_impacts") or []) if i.get("task_id") == task_id)
         out.append({"id": d["id"], "description": d.get("description"),

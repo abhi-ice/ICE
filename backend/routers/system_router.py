@@ -161,7 +161,11 @@ async def list_audit(
         for d in docs:
             if d.get("actor_id") in names:
                 d["actor_name"] = names[d["actor_id"]]
-    return docs
+    # Regression 12/08/2026 (#1): entries saved while NaN / Infinity were
+    # still accepted made this list answer 500. Show those numbers as empty
+    # (the stored entries, and so the hash chain, are left as they are).
+    from services.safe_json import strip_non_finite
+    return strip_non_finite(docs)
 
 
 async def _actor_names(db, tenant_id: str, user_ids: list) -> dict:

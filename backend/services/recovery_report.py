@@ -68,6 +68,43 @@ def _invalidate_cache(report_id: str) -> None:
 # Source-data helpers (wrap existing collections; NO duplicate logic).
 # ---------------------------------------------------------------------
 
+TRADE_NOT_SET = "Trade not set"
+
+
+async def hours_by_trade_for_reports(db, tenant_id: str, dr_ids: list,
+                                     activity_rows: list) -> dict:
+    """Hours worked per trade for a set of daily reports.
+
+    Regression 12/08/2026 (#89): the weekly rollup grouped activity rows by
+    trade_code, which most rows don't carry, so every hour landed under
+    'UNK'. The trade is recorded on the crew rows (daily_presence: trade +
+    total_hours), so those are used. Only when the reports have no crew rows
+    at all do the activity rows' own trade codes count. Hours with no trade
+    go under 'Trade not set'."""
+    by_trade: dict[str, float] = {}
+    presence: list = []
+    if dr_ids:
+        presence = await db.daily_presence.find(
+            tenant_filter(tenant_id, {"daily_report_id": {"$in": list(dr_ids)}}),
+            {"_id": 0, "trade": 1, "total_hours": 1, "headcount": 1, "hours_per_person": 1},
+        ).to_list(length=None)
+    if presence:
+        for p in presence:
+            hrs = p.get("total_hours")
+            if hrs is None:
+                hrs = float(p.get("headcount") or 0) * float(p.get("hours_per_person") or 0)
+            tr = str(p.get("trade") or "").strip() or TRADE_NOT_SET
+            by_trade[tr] = round(by_trade.get(tr, 0.0) + float(hrs or 0), 2)
+        return by_trade
+    for r in activity_rows or ():
+        hrs = float(r.get("hours_worked") or 0)
+        if not hrs:
+            continue
+        tr = str(r.get("trade_code") or "").strip() or TRADE_NOT_SET
+        by_trade[tr] = round(by_trade.get(tr, 0.0) + hrs, 2)
+    return by_trade
+
+
 async def _gather_weekly_rollup(
     *, tenant_id: str, project_id: str,
     period_start: date, period_end: date,
@@ -98,10 +135,7 @@ async def _gather_weekly_rollup(
     total_hours = sum(float(r.get("hours_worked") or 0) for r in rows)
     delay_minutes = sum(int(r.get("delay_minutes") or 0) for r in rows)
     weather_minutes = sum(int(r.get("weather_impact_minutes") or 0) for r in rows)
-    by_trade: dict[str, float] = {}
-    for r in rows:
-        tr = r.get("trade_code") or "UNK"
-        by_trade[tr] = by_trade.get(tr, 0) + float(r.get("hours_worked") or 0)
+    by_trade = await hours_by_trade_for_reports(db, tenant_id, dr_ids, rows)
     completed = sum(1 for r in rows
                     if (r.get("pct_complete_end_of_day") or 0) >= 100)
     total = len(rows)

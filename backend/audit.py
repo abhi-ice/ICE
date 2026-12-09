@@ -199,6 +199,17 @@ async def write_audit(
     Never raises: the caller's save has already happened and must not fail
     because of the audit trail. If the chain cannot be extended, the row is
     still written, marked `unchained`."""
+    # Regression 12/08/2026 (#1): a NaN or infinite number in before/after
+    # made every audit-log page that reached the entry answer 500. Store
+    # such numbers as null (before hashing, so the chain stays verifiable).
+    try:
+        from services.safe_json import has_non_finite, strip_non_finite
+        if has_non_finite(before):
+            before = strip_non_finite(before)
+        if has_non_finite(after):
+            after = strip_non_finite(after)
+    except Exception:
+        pass
     entry = {
         "id": gen_id(),
         "tenant_id": tenant_id,

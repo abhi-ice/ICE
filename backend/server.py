@@ -1030,7 +1030,13 @@ async def lifespan(app: FastAPI):
     await close_db()
 
 
-app = FastAPI(title="ICE Schedule Ops", lifespan=lifespan)
+# Regression 12/08/2026 (#1, #50): a NaN or infinite number already stored
+# (saved before StrictModel refused them) must not turn every page that reads
+# it into a 500. SafeJSONResponse writes such numbers as null.
+from services.safe_json import SafeJSONResponse  # noqa: E402
+
+app = FastAPI(title="ICE Schedule Ops", lifespan=lifespan,
+              default_response_class=SafeJSONResponse)
 
 
 # Followup-fix (2026-05-07): friendlier 422 error responses. Default

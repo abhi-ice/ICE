@@ -21,8 +21,13 @@ def utc_now() -> datetime:
 
 
 class StrictModel(BaseModel):
-    """Base for all create/update payloads. Rejects extra fields."""
-    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    """Base for all create/update payloads. Rejects extra fields.
+
+    allow_inf_nan=False (regression 12/08/2026 #1, #50): Python's JSON
+    reader accepts NaN and Infinity, and a stored NaN broke every page that
+    returned it. Every number field now answers 422 for them instead."""
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True,
+                              allow_inf_nan=False)
 
 
 class ReadModel(BaseModel):
@@ -1297,16 +1302,21 @@ class DailyReportActivityUpdate(StrictModel):
     # is the override surface for both pre-submit and post-submit edits.
     pct_complete_start_of_day: Optional[float] = Field(default=None, ge=0, le=100)
     pct_complete_end_of_day: Optional[float] = Field(default=None, ge=0, le=100)
-    crew_count: Optional[int] = None
+    # Regression 12/08/2026 (#8): no negative crew, hours or minutes, and no
+    # more than 1440 delay / weather minutes (one day). hours_worked has no
+    # 24-hour cap on purpose: it is the crew's total hours (workers x hours
+    # each), so 4 workers x 8 hours = 32 is normal. Screens never send values
+    # outside these limits, so queued offline saves are unaffected.
+    crew_count: Optional[int] = Field(default=None, ge=0)
     crew_id: Optional[str] = None
     # Phase E — FK to a daily_presence row picked from the activity grid
     # dropdown. Distinct from `crew_id` (which is the task's pre-assigned
     # crew). A super can pick any trade present on site for any activity.
     linked_crew_id: Optional[str] = None
-    hours_worked: Optional[float] = None
-    delay_minutes: Optional[int] = None
+    hours_worked: Optional[float] = Field(default=None, ge=0)
+    delay_minutes: Optional[int] = Field(default=None, ge=0, le=1440)
     delay_reason: Optional[str] = None
-    weather_impact_minutes: Optional[int] = None
+    weather_impact_minutes: Optional[int] = Field(default=None, ge=0, le=1440)
     notes: Optional[str] = None
     status_at_end_of_day: Optional[TaskStatus] = None
     # Bucket C1 Phase 1 — optimistic-lock token. The grid load sends the
@@ -1873,7 +1883,7 @@ class RfiCreate(StrictModel):
     to 'draft' per the existing state-machine contract; Bucket B will
     revisit the state machine."""
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True,
-                                populate_by_name=True)
+                                populate_by_name=True, allow_inf_nan=False)
 
     project_id: str
     subject: str
@@ -1942,7 +1952,7 @@ class RfiUpdate(StrictModel):
     # work, so existing callers using description / response_text keep
     # working alongside the new question / answer paths.
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True,
-                                populate_by_name=True)
+                                populate_by_name=True, allow_inf_nan=False)
 
     subject: Optional[str] = None
     description: Optional[str] = Field(default=None, alias="question")

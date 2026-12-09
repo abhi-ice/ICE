@@ -555,7 +555,9 @@ async def recompute_cpm(project_id: str, ctx: dict = Depends(require_tenant)):
 @router.get("/projects/{project_id}/lookahead", response_model=list[Task])
 async def lookahead(
     project_id: str,
-    days: int = 14,
+    # Regression 12/08/2026 (#70): bounded, so a huge or negative value is a
+    # plain 422 instead of a date overflow (500) or an inverted window.
+    days: int = Query(default=14, ge=1, le=366),
     start: Optional[date] = None,
     ctx: dict = Depends(require_tenant),
 ):
