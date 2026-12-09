@@ -1667,7 +1667,7 @@ async def _hydrate_dr(db, tenant_id: str, dr: dict) -> dict:
         "activities_total": len(grid),
         "presence_rows": len(presence),
         "total_headcount": sum(int(p.get("headcount") or 0) for p in presence),
-        "total_crew_hours": sum(int(p.get("headcount") or 0) * float(p.get("hours_per_person") or 0) for p in presence),
+        "total_crew_hours": _crew_hours_sum(presence),
         "delays": len(delays),
         "rfis": len(rfis),
         "safety_events": len(safety),
@@ -2441,6 +2441,13 @@ async def _tool_link_submittal_to_activity(ctx: dict, args: dict) -> dict:
 
 
 # ---- DAILY-REPORT-SPECIFIC TOOLS ---------------------------------------
+def _crew_hours_sum(presence) -> float:
+    """Total crew hours on a report; crews whose workers worked different
+    hours count their real total (services/crew_hours.py, 12/09/2026)."""
+    from services.crew_hours import sum_crew_hours
+    return sum_crew_hours(presence)
+
+
 async def _tool_record_presence(ctx: dict, args: dict) -> dict:
     """Insert a daily_presence row for the active daily_report_id."""
     if "trade" not in args:
@@ -2468,9 +2475,11 @@ async def _tool_record_presence(ctx: dict, args: dict) -> dict:
         "headcount": int(args.get("headcount", 0)),
         "hours_per_person": float(args.get("hours_per_person", 8)),
         "notes": args.get("notes"),
+        "project_id": dr.get("project_id"),
         "created_by": ctx["user"]["id"],
         "created_at": utc_now().isoformat(),
     }
+    doc["total_hours"] = round(doc["headcount"] * doc["hours_per_person"], 2)
     await db.daily_presence.insert_one(doc.copy())
     return {"created": {"resource": "presence", "id": doc["id"],
                         "trade": doc["trade"], "headcount": doc["headcount"],
@@ -2888,8 +2897,9 @@ async def execute_copilot_turn(*, tenant_id: str, project_id: Optional[str],
                 f"crew {r.get('crew_count') or 0} / {r.get('hours_worked') or 0}h / status {r.get('status_at_end_of_day') or 'not_started'}"
                 for r in grid
             ) or "    (grid empty)"
+            from services.crew_hours import crew_hours_label
             pres_lines = "\n".join(
-                f"    {p['trade']}: headcount {p.get('headcount', 0)}, {p.get('hours_per_person', 0)}h/person"
+                f"    {p['trade']}: headcount {p.get('headcount', 0)}, hours {crew_hours_label(p)}"
                 for p in presence
             ) or "    (no presence rows)"
             blocks.append(

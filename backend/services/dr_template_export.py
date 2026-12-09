@@ -388,15 +388,22 @@ def _build_dr_snapshot(
         }
 
     def _pres(p_row: dict) -> dict:
-        hpc = p_row.get("hours_per_person") or 0
-        hc = p_row.get("headcount") or 0
-        return {
+        from services.crew_hours import (
+            crew_headcount, crew_hours_breakdown, crew_total_hours, has_mixed_hours,
+        )
+        out = {
             "trade": p_row.get("trade"),
             "company": p_row.get("company_name") or p_row.get("sub_name"),
-            "headcount": hc,
-            "hours_per_person": hpc,
-            "total_hours": p_row.get("total_hours") or (hc * hpc),
+            "headcount": crew_headcount(p_row),
+            "hours_per_person": p_row.get("hours_per_person") or 0,
+            "total_hours": crew_total_hours(p_row),
         }
+        # Workers who worked different hours (12/09/2026): the rows, so a
+        # form with an hours-per-person column is not given a made-up average.
+        if has_mixed_hours(p_row):
+            out["hours_breakdown"] = crew_hours_breakdown(p_row)
+            out["hour_groups"] = p_row.get("hour_groups")
+        return out
 
     log = site_log or {}
 
@@ -627,6 +634,14 @@ VA DAILY REPORT (headers SKILLED WORKERS / UNSKILLED / LOCATION AND DESCRIPTION 
   the activity description and its notes, in plain words, without activity codes.
 - TOTAL row: total skilled headcount under SKILLED WORKERS; unskilled total under
   UNSKILLED only when known.
+
+CREW HOURS (every form)
+-----------------------
+- A crew_presence row's total_hours is the crew's real total. Use it for any
+  hours or man-hours cell; never multiply headcount by hours_per_person yourself.
+- A row with hours_breakdown (e.g. "1×4.6h + 2×8h") is a crew whose workers
+  worked different hours. In an hours-per-person cell write the breakdown, not
+  hours_per_person (that is only an average).
 
 VISITS, DELIVERIES AND REMARKS (every form)
 -------------------------------------------

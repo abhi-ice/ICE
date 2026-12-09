@@ -267,8 +267,13 @@ async def _manpower_chunk(ctx: ChunkContext, report: dict, pname: str) -> Option
         company = clean(row.get("company_name") or row.get("sub_name"))
         crew = ""
         if heads > 0:
-            hrs = _fmt_num(row.get("hours_per_person"))
-            crew = f"{_fmt_num(heads)} x {hrs}h" if hrs else f"{_fmt_num(heads)} workers"
+            from services.crew_hours import crew_hours_label, has_mixed_hours
+            if has_mixed_hours(row):
+                # Workers who worked different hours (12/09/2026).
+                crew = crew_hours_label(row).replace("×", " x ")
+            else:
+                hrs = _fmt_num(row.get("hours_per_person"))
+                crew = f"{_fmt_num(heads)} x {hrs}h" if hrs else f"{_fmt_num(heads)} workers"
         zone = clean(row.get("zone_name"))
         lines.append(clean(" - ".join(p for p in (trade, _scrub(company), crew, zone, note_t) if p)))
         if trade and trade not in trades:

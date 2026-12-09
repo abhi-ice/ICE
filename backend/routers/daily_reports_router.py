@@ -1174,13 +1174,24 @@ async def update_grid_row(row_id: str, payload: DailyReportActivityUpdate, ctx: 
     # manual). Recomputed on every PATCH so a progress edit immediately
     # flips the stored status. The /grid + /context reads recompute
     # auto_status live on top of this for real-time display.
+    #
+    # 12/09/2026: only a progress (or status) change recomputes it. A
+    # notes-only or hours-only edit keeps the stored status, and on a
+    # submitted or approved report the blocked flag comes from the row as it
+    # was saved, not from the delays open today (an old report was being
+    # stamped "blocked" because of a delay logged weeks later).
     from services.dr_activity_grid import compute_auto_status
-    _eod_for_status = updates.get(
-        "pct_complete_end_of_day", before.get("pct_complete_end_of_day", 0),
-    )
-    row_updates["status_at_end_of_day"] = compute_auto_status(
-        (task_before or {}).get("open_blocker_count", 0), _eod_for_status,
-    )
+    if "pct_complete_end_of_day" in updates or "status_at_end_of_day" in updates:
+        _eod_for_status = updates.get(
+            "pct_complete_end_of_day", before.get("pct_complete_end_of_day", 0),
+        )
+        if (dr.get("status") or "draft") in ("submitted", "approved"):
+            _blockers_for_status = 1 if before.get("status_at_end_of_day") == "blocked" else 0
+        else:
+            _blockers_for_status = (task_before or {}).get("open_blocker_count", 0)
+        row_updates["status_at_end_of_day"] = compute_auto_status(
+            _blockers_for_status, _eod_for_status,
+        )
     # Hours typed on the row by a person replace any crew-derived hours, so
     # removing a crew row later never wipes them (see sync_row_from_presence).
     if "hours_worked" in updates and float(updates["hours_worked"] or 0) != float(before.get("hours_worked") or 0):
@@ -1875,6 +1886,14 @@ async def weekly_rollup(project_id: str, week_starting: date, ctx: dict = Depend
         tr = r.get("trade_code") or "UNK"
         by_trade[tr] = by_trade.get(tr, 0) + float(r.get("hours_worked") or 0)
 
+    # Crew hours from every crew logged that week (crews not tied to an
+    # activity included; mixed-hours crews count their real total).
+    from services.crew_hours import sum_crew_hours
+    week_presence = await db.daily_presence.find(
+        tenant_filter(ctx["tenant_id"], {"daily_report_id": {"$in": dr_ids}}),
+        {"_id": 0, "headcount": 1, "hours_per_person": 1, "total_hours": 1, "hour_groups": 1},
+    ).to_list(5000) if dr_ids else []
+
     completed_planned = sum(1 for r in rows if (r.get("pct_complete_end_of_day") or 0) >= 100)
     total_planned = len(rows)
     ppc = round((completed_planned / total_planned) * 100, 1) if total_planned else 0
@@ -1884,6 +1903,7 @@ async def weekly_rollup(project_id: str, week_starting: date, ctx: dict = Depend
         "week_ending": end.isoformat(),
         "daily_report_count": len(drs),
         "total_hours_worked": total_hours,
+        "total_crew_hours": sum_crew_hours(week_presence),
         "delay_minutes": delay_minutes,
         "weather_impact_minutes": weather_minutes,
         "hours_by_trade": by_trade,
@@ -1965,6 +1985,22 @@ async def export_daily_pdf(daily_report_id: str, ctx: dict = Depends(require_ten
             f"crew={r.get('crew_count')} hrs={r.get('hours_worked')}  delay={r.get('delay_minutes')}min"
         )
     lines.append("-" * 80)
+    # Crews on site (12/09/2026), each with its real total: a crew whose
+    # workers worked different hours shows "1×4.6h + 2×8h = 20.6h".
+    from services.crew_hours import crew_hours_label, sum_crew_hours, crew_headcount
+    presence = await db.daily_presence.find(
+        tenant_filter(ctx["tenant_id"], {"daily_report_id": daily_report_id}), {"_id": 0},
+    ).sort("trade", 1).to_list(200)
+    if presence:
+        lines.append("MANPOWER")
+        lines.append("-" * 80)
+        for p in presence:
+            who = " - ".join(x for x in (p.get("trade"), p.get("company_name") or p.get("sub_name")) if x)
+            lines.append(f"{who}: {crew_hours_label(p)}"
+                         + (f"  ({p['notes']})" if p.get("notes") else ""))
+        lines.append(f"Total: {sum(crew_headcount(p) for p in presence)} workers, "
+                     f"{sum_crew_hours(presence):g} hours")
+        lines.append("-" * 80)
     if dr.get("notes"):
         lines.append("NOTES:")
         lines.append(dr["notes"])
@@ -2687,6 +2723,14 @@ def _presence_doc_with_derived(doc: dict) -> dict:
         doc["company_name"] = sub_name
     elif doc.get("company_name") and not sub_name:
         doc["sub_name"] = doc["company_name"]
+    # 12/09/2026: a crew whose workers worked different hours keeps its
+    # rows; headcount / hours_per_person are worked out from them so older
+    # readers still add up (services/crew_hours.py).
+    from services.crew_hours import derived_from_groups
+    if doc.get("hour_groups"):
+        doc.update(derived_from_groups(doc["hour_groups"]))
+        return doc
+    doc["hour_groups"] = None
     headcount = float(doc.get("headcount") or 0)
     hours = float(doc.get("hours_per_person") or 0)
     doc["total_hours"] = round(headcount * hours, 2)
@@ -2723,6 +2767,12 @@ async def create_presence(daily_report_id: str, payload: DailyPresenceCreate, ct
         ensure_can_change_draft(ctx, dr)
     doc = payload.model_dump(mode="json")
     doc.pop("add_reason", None)
+    # Workers at least 1 (the default 0 is never checked by the model).
+    if not doc.get("hour_groups") and int(doc.get("headcount") or 0) < 1:
+        from services.crew_hours import WORKERS_AT_LEAST_ONE
+        raise HTTPException(422, WORKERS_AT_LEAST_ONE)
+    if not str(doc.get("trade") or "").strip():
+        raise HTTPException(422, "Please enter the trade.")
     doc.update({
         "id": gen_id(), "tenant_id": ctx["tenant_id"],
         # Bucket C3b Phase 3 — denormalize project_id so the new
@@ -2842,17 +2892,26 @@ async def patch_presence(presence_id: str, payload: DailyPresenceUpdate, ctx: di
     # The crew edit sheet (12/09/2026) clears the notes by sending null.
     if "notes" in raw and raw["notes"] is None:
         updates["notes"] = None
-    for _k in ("headcount", "hours_per_person"):
-        if _k in updates and float(updates[_k]) < 0:
-            raise HTTPException(422, "Workers and hours can't be negative.")
+    # Workers (whole number >= 1) and hours (0-24) are checked by the model
+    # with plain messages (models._CrewHoursFields).
     if updates.get("trade") is not None and not str(updates["trade"]).strip():
         raise HTTPException(422, "Please enter the trade.")
+    # 12/09/2026, crews whose workers worked different hours:
+    #   - hour_groups given: the rows decide workers, hours and total;
+    #   - workers / hours (or hour_groups: null) without rows: a simple
+    #     "workers x hours each" crew again, so the rows are cleared.
+    from services.crew_hours import derived_from_groups
+    if updates.get("hour_groups"):
+        updates.update(derived_from_groups(updates["hour_groups"]))
+    elif ("hour_groups" in raw or "headcount" in updates
+          or "hours_per_person" in updates):
+        updates.pop("hour_groups", None)
+        if doc.get("hour_groups") or "hour_groups" in raw:
+            updates["hour_groups"] = None
+        new_hc = updates.get("headcount", doc.get("headcount") or 0)
+        new_hp = updates.get("hours_per_person", doc.get("hours_per_person") or 0)
+        updates["total_hours"] = round(float(new_hc) * float(new_hp), 2)
     if updates:
-        # Recompute total_hours when headcount or hours_per_person moves.
-        if "headcount" in updates or "hours_per_person" in updates:
-            new_hc = updates.get("headcount", doc.get("headcount") or 0)
-            new_hp = updates.get("hours_per_person", doc.get("hours_per_person") or 0)
-            updates["total_hours"] = round(float(new_hc) * float(new_hp), 2)
         # Backfill project_id if missing on legacy rows.
         if not doc.get("project_id") and dr and dr.get("project_id"):
             updates["project_id"] = dr["project_id"]
@@ -3205,8 +3264,9 @@ async def daily_report_context(daily_report_id: str, ctx: dict = Depends(require
     safety = await db.safety_events.find(tenant_filter(ctx["tenant_id"], {"daily_report_id": daily_report_id, **not_deleted}), {"_id": 0}).sort("reported_at", -1).to_list(200)
     qc = await db.qc_issues.find(tenant_filter(ctx["tenant_id"], {"daily_report_id": daily_report_id, **not_deleted}), {"_id": 0}).sort("reported_at", -1).to_list(200)
     rfis = await db.rfis.find(tenant_filter(ctx["tenant_id"], {"daily_report_id": daily_report_id, **not_deleted}), {"_id": 0}).sort("date_initiated", -1).to_list(100)
+    # Deleted deliveries are soft-deleted (status "deleted"); leave them out.
     deliveries = await db.deliveries.find(
-        tenant_filter(ctx["tenant_id"], {"project_id": project_id, "delivery_date": dr["report_date"]}), {"_id": 0},
+        tenant_filter(ctx["tenant_id"], {"project_id": project_id, "delivery_date": dr["report_date"], **not_deleted}), {"_id": 0},
     ).sort("delivery_date", -1).to_list(100)
 
     # The Audit trail panel only shows time, op, table and who -- it never

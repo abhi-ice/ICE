@@ -1099,15 +1099,8 @@ app.add_exception_handler(ProgressOutOfRangeError, progress_out_of_range_handler
 @app.exception_handler(RequestValidationError)
 async def validation_exception_handler(request: Request, exc: RequestValidationError):
     errors = _json_safe_validation_errors(exc.errors())
-    msgs: list[str] = []
-    for e in errors:
-        loc = e.get("loc") or ()
-        # Strip the conventional 'body' prefix on body-validation errors.
-        path_parts = [str(p) for p in loc if p not in ("body", "query", "path")]
-        path = ".".join(path_parts) if path_parts else "(root)"
-        msg = e.get("msg") or "invalid"
-        msgs.append(f"{path}: {msg}")
-    detail = "; ".join(msgs) if msgs else "Validation failed"
+    from services.validation_messages import validation_detail
+    detail = validation_detail(errors)
     return JSONResponse(
         status_code=422,
         content={"detail": detail, "errors": errors},

@@ -187,8 +187,13 @@ async def _gather_data(
             tenant_filter(tenant_id, pq),
             {"_id": 0},
         ).to_list(20000)
+        from services.crew_hours import crew_total_hours, crew_hours_breakdown, has_mixed_hours
         for p in presence:
             p["report_date"] = dr_dates.get(p.get("daily_report_id"))
+            # Real crew hours (mixed-hours crews, 12/09/2026).
+            p["total_hours"] = crew_total_hours(p)
+            if has_mixed_hours(p):
+                p["hours_per_person"] = crew_hours_breakdown(p)
 
     # ---- Coordination events ----
     cq2: dict = {"project_id": project_id,

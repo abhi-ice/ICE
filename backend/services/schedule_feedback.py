@@ -484,7 +484,8 @@ async def sync_row_from_presence(db, tenant_id: str, daily_report_id: str,
     crews = await db.daily_presence.find(
         tenant_filter(tenant_id, {"daily_report_id": daily_report_id,
                                   "schedule_activity_id": task_id}),
-        {"_id": 0, "headcount": 1, "hours_per_person": 1, "total_hours": 1},
+        {"_id": 0, "headcount": 1, "hours_per_person": 1, "total_hours": 1,
+         "hour_groups": 1},
     ).to_list(None)
     if crews:
         crew_count = int(sum(float(c.get("headcount") or 0) for c in crews))
@@ -496,10 +497,9 @@ async def sync_row_from_presence(db, tenant_id: str, daily_report_id: str,
             # hours fill the row again on the next crew change.
             new = {"crew_count": crew_count}
         else:
-            hours = round(sum(
-                float(c["total_hours"]) if c.get("total_hours") is not None
-                else float(c.get("headcount") or 0) * float(c.get("hours_per_person") or 0)
-                for c in crews), 2)
+            # Mixed-hours crews (12/09/2026) count their real total.
+            from services.crew_hours import sum_crew_hours
+            hours = sum_crew_hours(crews)
             new = {"hours_worked": hours, "crew_count": crew_count,
                    "hours_from_presence": True}
     elif row.get("hours_from_presence"):

@@ -1455,13 +1455,71 @@ class DailyReportUpdate(StrictModel):
 PresenceShift = Literal["first", "second", "third", "weekend", "holiday", "off_hours"]
 
 
-class DailyPresenceCreate(StrictModel):
+def _plain_error(msg: str):
+    """A validation error whose message is shown to the user as is (the
+    422 handler in server.py drops the field path for these)."""
+    from pydantic_core import PydanticCustomError
+    return PydanticCustomError("plain_message", "{message}", {"message": msg})
+
+
+class _CrewHoursFields(StrictModel):
+    """Shared checks for the crew add / edit bodies (12/09/2026): plain
+    messages instead of the parser's, workers whole numbers >= 1, hours
+    0-24, and the optional rows of a crew whose workers worked different
+    hours (see services/crew_hours.py)."""
+
+    @field_validator("headcount", mode="before", check_fields=False)
+    @classmethod
+    def _check_workers(cls, v):
+        if v is None:
+            return v
+        from services.crew_hours import parse_workers
+        try:
+            return parse_workers(v)
+        except ValueError as e:
+            raise _plain_error(str(e))
+
+    @field_validator("hours_per_person", mode="before", check_fields=False)
+    @classmethod
+    def _check_hours(cls, v):
+        if v is None:
+            return v
+        from services.crew_hours import parse_hours
+        try:
+            return parse_hours(v, decimals=2)
+        except ValueError as e:
+            raise _plain_error(str(e))
+
+    @field_validator("hour_groups", mode="before", check_fields=False)
+    @classmethod
+    def _check_groups(cls, v):
+        if v is None:
+            return v
+        from services.crew_hours import normalize_hour_groups
+        try:
+            return normalize_hour_groups(v)
+        except ValueError as e:
+            raise _plain_error(str(e))
+
+
+class CrewHourGroup(StrictModel):
+    """One row of a crew whose workers worked different hours."""
+    workers: int
+    hours: float
+
+
+class DailyPresenceCreate(_CrewHoursFields):
     daily_report_id: str
     trade: str
     sub_id: Optional[str] = None  # crew_id or external sub identifier
     company_name: Optional[str] = None
     headcount: int = 0
     hours_per_person: float = 8.0
+    # 12/09/2026: workers who worked different hours, e.g.
+    # [{"workers": 1, "hours": 4.6}, {"workers": 2, "hours": 8}] (at most
+    # 20 rows). When given, headcount / hours_per_person / total_hours are
+    # worked out from it.
+    hour_groups: Optional[List[CrewHourGroup]] = None
     notes: Optional[str] = None
     # Bucket C3b Phase 3 — granular fields. Older callers (existing
     # PresencePanel) just send trade + headcount + hours; that still
@@ -1476,12 +1534,16 @@ class DailyPresenceCreate(StrictModel):
     add_reason: Optional[str] = Field(default=None, max_length=500)
 
 
-class DailyPresenceUpdate(StrictModel):
+class DailyPresenceUpdate(_CrewHoursFields):
     trade: Optional[str] = None
     sub_id: Optional[str] = None
     company_name: Optional[str] = None
     headcount: Optional[int] = None
     hours_per_person: Optional[float] = None
+    # 12/09/2026: see DailyPresenceCreate. Sending headcount or
+    # hours_per_person without hour_groups turns the crew back into a
+    # simple "workers x hours each" crew (the rows are cleared).
+    hour_groups: Optional[List[CrewHourGroup]] = None
     notes: Optional[str] = None
     zone_id: Optional[str] = None
     zone_name: Optional[str] = None
@@ -1512,7 +1574,9 @@ class DailyPresence(ReadModel):
     shift: Optional[PresenceShift] = "first"
     schedule_activity_id: Optional[str] = None
     sub_name: Optional[str] = None
-    total_hours: float = 0.0  # computed at write time (headcount * hours_per_person)
+    total_hours: float = 0.0  # computed at write time (headcount * hours_per_person, or the sum of hour_groups)
+    # 12/09/2026: rows of a crew whose workers worked different hours.
+    hour_groups: Optional[List[dict]] = None
     created_by: Optional[str] = None
     created_at: datetime
 

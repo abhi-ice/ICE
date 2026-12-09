@@ -588,7 +588,7 @@ async def voice_extract(
             "schedule_activity_id": linked_task,
             "headcount": headcount,
             "hours_per_person": hours_per,
-            "total_hours": headcount * hours_per,
+            "total_hours": round(headcount * hours_per, 2),
             "notes": cp.get("notes"),
             "shift": "first",
             "source": "voice_intake",

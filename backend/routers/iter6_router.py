@@ -126,7 +126,7 @@ async def export_daily_report_pdf(
         tenant_filter(ctx["tenant_id"], {"daily_report_id": daily_report_id, **not_deleted}), {"_id": 0},
     ).sort("date_initiated", -1).to_list(100)
     deliveries = await db.deliveries.find(
-        tenant_filter(ctx["tenant_id"], {"project_id": project_id, "delivery_date": dr["report_date"]}), {"_id": 0},
+        tenant_filter(ctx["tenant_id"], {"project_id": project_id, "delivery_date": dr["report_date"], **not_deleted}), {"_id": 0},
     ).to_list(100)
     # Item 4 (2026-05-06) — pull storage_path + thumbnail_path so the
     # PDF can embed the actual image (downscaled to ~150px) rather than
@@ -242,16 +242,35 @@ async def export_daily_report_pdf(
     # presence row's schedule_activity_id (set when a sub voice-
     # intake links a crew to a planned activity) to "code — desc"
     # using the same _task_label helper used for delays.
+    # 12/09/2026: a crew whose workers worked different hours shows its
+    # rows ("1×4.6h + 2×8h") under Hrs/person and the real sub-total.
+    from services.crew_hours import (
+        crew_headcount, crew_hours_breakdown, crew_total_hours, has_mixed_hours,
+        sum_crew_hours,
+    )
+
+    def _hrs_cell(p: dict) -> str:
+        if has_mixed_hours(p):
+            return crew_hours_breakdown(p)
+        return str(p.get("hours_per_person") or 0)
+
     presence_rows_html = "".join(
         f"<tr><td>{_html_escape(p.get('trade'))}</td>"
         f"<td>{_html_escape(p.get('company_name') or '—')}</td>"
         f"<td>{_html_escape(_task_label(p.get('schedule_activity_id')) if p.get('schedule_activity_id') else '—')}</td>"
-        f"<td class='num'>{_html_escape(p.get('headcount') or 0)}</td>"
-        f"<td class='num'>{_html_escape(p.get('hours_per_person') or 0)}</td>"
-        f"<td class='num'>{(p.get('headcount') or 0) * (p.get('hours_per_person') or 0):.1f}</td>"
+        f"<td class='num'>{_html_escape(crew_headcount(p))}</td>"
+        f"<td class='num'>{_html_escape(_hrs_cell(p))}</td>"
+        f"<td class='num'>{crew_total_hours(p):.1f}</td>"
         f"<td>{_html_escape(p.get('notes') or '')}</td></tr>"
         for p in presence
     ) or "<tr><td colspan='7' class='muted'>No manpower recorded.</td></tr>"
+    if presence:
+        presence_rows_html += (
+            "<tr><td colspan='3'><b>Total</b></td>"
+            f"<td class='num'><b>{sum(crew_headcount(p) for p in presence)}</b></td>"
+            "<td></td>"
+            f"<td class='num'><b>{sum_crew_hours(presence):.1f}</b></td><td></td></tr>"
+        )
 
     def event_rows(items, *, fields):
         if not items:
