@@ -1,0 +1,32 @@
+/* Enlarged photo viewer (PhotoLightbox.jsx): phone, desktop report and the
+   Photos page. Buttons are at least 44 x 44 px so they are easy to tap. */
+.ice-lb {
+  position: fixed; inset: 0; z-index: 80;
+  background: rgba(0, 0, 0, .9);
+  display: flex; flex-direction: column;
+}
+.ice-lb-bar {
+  display: flex; align-items: center; gap: 10px;
+  padding: 12px 14px; justify-content: flex-end;
+}
+.ice-lb-cap {
+  flex: 1; min-width: 0; color: #fff; font-size: 13px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.ice-lb-btn {
+  min-height: 44px; min-width: 44px;
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  background: rgba(255, 255, 255, .14); color: #fff; border: 0; border-radius: 9px;
+  padding: 0 16px; font-size: 14px; font-weight: 600; cursor: pointer;
+  text-decoration: none;
+}
+.ice-lb-btn:hover { background: rgba(255, 255, 255, .24); }
+.ice-lb-del { background: rgba(239, 68, 68, .85); }
+.ice-lb-del:hover { background: rgba(239, 68, 68, 1); }
+.ice-lb-btn:disabled { opacity: .6; cursor: progress; }
+.ice-lb-img {
+  flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center;
+  padding: 0 12px 20px;
+}
+.ice-lb-img img { max-width: 100%; max-height: 100%; object-fit: contain; border-radius: 8px; }
+.ice-lb-msg { color: #fff; font-size: 14px; }

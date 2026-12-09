@@ -5,6 +5,7 @@ import api, { extractApiError } from "../../lib/api";
 import { toast } from "../ui/sonner";
 import { sectionLabel } from "../../lib/sectionLabel";
 import { formatDateDisplay } from "../../lib/dateUtil";
+import { pickerTimingBadge } from "../../lib/drScreenRules";
 
 // The list arrives ordered by the server: activities scheduled now (or late)
 // first, then the next two weeks, then the rest -- each by start date.
@@ -49,6 +50,8 @@ export default function ActivityPickerDialog({ open, onOpenChange, reportId, rep
 
   const renderItem = (t) => {
     const label = sectionLabel(t.section_path);
+    // Judged on the dates shown (forecast first), not the original plan.
+    const timing = pickerTimingBadge(t, reportDate);
     return (
       <button type="button" key={t.id} data-testid={`activity-picker-item-${t.id}`} onClick={() => add(t)} disabled={!!busyId}
         className="w-full overflow-hidden text-left rounded-lg border border-border px-3 py-2.5 hover:border-emerald-500/60 hover:bg-emerald-500/5 transition-colors flex items-start gap-3 disabled:opacity-60">
@@ -63,8 +66,12 @@ export default function ActivityPickerDialog({ open, onOpenChange, reportId, rep
             {t.pct_complete ? ` · ${Math.round(t.pct_complete)}% done` : ""}
           </div>
         </div>
-        {t.late && (
+        {timing === "late" && (
           <span className="shrink-0 text-[11px] px-2 py-0.5 rounded-full bg-red-500/15 text-red-400" data-testid={`activity-picker-late-${t.id}`}>Late</span>
+        )}
+        {timing === "behind" && (
+          <span className="shrink-0 text-[11px] px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-400"
+            title="The forecast finish is later than the planned finish" data-testid={`activity-picker-behind-${t.id}`}>Behind plan</span>
         )}
         {t.open_delay_count > 0 && (
           <span className="shrink-0 text-[11px] px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-400 inline-flex items-center gap-1" data-testid={`activity-picker-delay-badge-${t.id}`}>

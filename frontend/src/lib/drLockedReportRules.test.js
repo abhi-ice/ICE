@@ -153,8 +153,15 @@ describe("desktop and phone report screens send the reason", () => {
   const desk = read("components/dr/DrGuidedDesktop.jsx");
   const phone = read("pages/DailyReports.jsx");
   test("photo caption on a locked report carries the reason and errors are shown", () => {
-    expect(desk).toMatch(/api\.patch\(`\/photos\/\$\{tag\.data\.id\}`, \{ caption: cap, \.\.\.editReasonPatch \}\)/);
+    // 12/09/2026: the photo (with its caption) goes through the photo queue
+    // first; the queued entry carries the reason, which the upload sends as
+    // add_reason with the tag (tag_caption) or the plain attach.
+    expect(desk).toMatch(/caption: \(a\.cap \|\| ""\)\.trim\(\) \|\| null, photoClass,\s*addReason: locked \? \(lockedReason \|\| ""\)\.trim\(\) : null/);
+    expect(desk).toMatch(/toast\.error\(fmtErr\(e, "Add photo"\)\)/);
     expect(desk).not.toMatch(/\{ caption: cap \}\)\.catch\(\(\) => \{\}\)/);
+    const queue = read("lib/drPhotoQueue.js");
+    expect(queue).toMatch(/\.\.\.\(photo\.addReason \? \{ add_reason: photo\.addReason \} : \{\}\)/);
+    expect(queue).toMatch(/tag_caption: photo\.caption \|\| null/);
   });
   test("weather fill-in, crew change and crew / photo removal carry the reason", () => {
     expect(desk).toMatch(/weather-autofill`, locked \? editReasonPatch : null/);

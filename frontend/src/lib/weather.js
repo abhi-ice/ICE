@@ -73,3 +73,26 @@ export function weatherHint(report, time, canEdit) {
   }
   return "Entered by hand.";
 }
+
+/** One line for the weather on a report, from whatever was recorded:
+ *  conditions, high, low, wind and rain (rain only when above 0). Empty
+ *  when nothing was recorded. Temperatures show even without conditions
+ *  (12/08/2026 finding 93: the card said "Not set." when only the
+ *  temperatures were typed in). */
+export function weatherSummary(report) {
+  const r = report || {};
+  const parts = [];
+  const cond = String(r.weather_conditions || "").trim();
+  if (cond) parts.push(cond);
+  const hi = num(r.weather_temp_high_f);
+  const lo = num(r.weather_temp_low_f);
+  const wi = num(r.weather_wind_mph);
+  const pr = num(r.weather_precipitation_in);
+  if (hi != null) parts.push(`high ${Math.round(hi)}°F`);
+  if (lo != null) parts.push(`low ${Math.round(lo)}°F`);
+  if (wi != null) parts.push(`wind ${Math.round(wi)} mph`);
+  if (pr != null && pr > 0) parts.push(`rain ${Math.max(0.01, Math.round(pr * 100) / 100)} in`);
+  if (!parts.length) return "";
+  const line = parts.join(", ");
+  return line.charAt(0).toUpperCase() + line.slice(1);
+}

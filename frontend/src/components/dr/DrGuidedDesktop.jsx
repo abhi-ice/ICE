@@ -20,18 +20,19 @@ import { toast } from "../ui/sonner";
 import { deleteWithUndo } from "../../lib/deleteWithUndo";
 import { getUser } from "../../lib/auth";
 import { localTodayISO, formatDateDisplay, whenOnReportDay } from "../../lib/dateUtil";
-import { queuePhoto } from "../../lib/drPhotoQueue";
+import { queuePhoto, uploadQueuedPhotoNow } from "../../lib/drPhotoQueue";
 import { compressImage } from "../../lib/imageCompress";
-import { drainOfflineQueue, PROGRESS_DROP_EVENT } from "../../lib/drOfflineSync";
+import { drainOfflineQueue, enqueueRequest, getQueue, PROGRESS_DROP_EVENT } from "../../lib/drOfflineSync";
 import { useDailyReportPermissions, changedAfterApprovalText, lockedSaveErrorText } from "../../lib/drPermissions";
 import DrVoiceNotes from "./DrVoiceNotes";
 import GuidedDialog from "./GuidedDialog";
+import PhotoLightbox from "./PhotoLightbox";
 import { COMMON_TRADES, LockedReasonCard, isFlowReasonValid, lockedReasonMissingText } from "./drFlowShared";
 import "./drGuidedDesktop.css";
 import { sectionLabel } from "../../lib/sectionLabel";
 import { isFieldCreatedCode } from "../../lib/fieldActivityCode";
 import { noWorkHeading } from "../../lib/noWorkDay";
-import { weatherProblem, hasWeather, weatherHint, weatherKind } from "../../lib/weather";
+import { weatherProblem, hasWeather, weatherHint, weatherKind, weatherSummary } from "../../lib/weather";
 import { cleanNames, missingNames, editStartCount, namesMissingByCard } from "./WorkerNamesInput";
 import { loadCrewCompanies, crewFill, tradeOptions, canonicalTrade, crewSizeProblem } from "../../lib/crewCompanies";
 import { downloadCrewSignIn, SIGN_IN_LABELS } from "../../lib/crewSignIn";
@@ -248,6 +249,8 @@ export default function DrGuidedDesktop({
   const [crewHidden, setCrewHidden] = useState(() => new Set());
   const [notesText, setNotesText] = useState(report?.notes || "");
   const [pinned, setPinned] = useState(() => new Set());
+  // Photo opened larger: { photo, rowId } (12/08/2026 findings 30/59/84).
+  const [lightbox, setLightbox] = useState(null);
   // Photo AI reviews — same model + endpoints + UI as the mobile flow's
   // FlowPhotos. `reviews` is a flat list of {id,lens,severity,label,text,n,
   // ids,time}; each card renders the reviews whose photos it owns.
@@ -478,22 +481,43 @@ export default function DrGuidedDesktop({
     return () => window.removeEventListener(PROGRESS_DROP_EVENT, onDrop);
   }, []);
 
+  // The save body for one progress change. Reads the latest reason and
+  // overrides through a ref so a save flushed while the page closes (below)
+  // carries the same fields a normal save would.
+  const pctCtxRef = useRef({});
+  pctCtxRef.current = { locked, lockedReason, overrides };
+  const pctFields = useCallback((m, n) => {
+    const { locked: lk, lockedReason: why, overrides: ov } = pctCtxRef.current;
+    const fields = {
+      pct_complete_end_of_day: n,
+      task_last_modified_at: gridStamps.current[m.row.id] ?? m.row.task_updated_at,
+    };
+    const gate = m.row.slider_gate;
+    // Send the override reason on ANY increase past the gate cap — soft
+    // FF/SF caps are not `locked` but the server still enforces max_pct.
+    if (gate && typeof gate.max_pct === "number" && n > Math.max(gate.max_pct, m.sod) && ov[m.row.id]) {
+      fields.slider_gate_override_reason = ov[m.row.id];
+    }
+    if (lk) fields.edit_reason = (why || "").trim();
+    return fields;
+  }, []);
+  // Progress changes not yet confirmed by the server: waiting for the short
+  // pause after the slider moves (pendingPct) or sent and not answered yet
+  // (sendingPct). Both are rowId -> { m, n }.
+  const pendingPct = useRef({});
+  const sendingPct = useRef({});
+
   const commitPct = useCallback((m, v) => {
     const run = async () => {
       const n = Math.round(Number(v));
-      const fields = {
-        pct_complete_end_of_day: n,
-        task_last_modified_at: gridStamps.current[m.row.id] ?? m.row.task_updated_at,
+      const fields = pctFields(m, n);
+      sendingPct.current[m.row.id] = { m, n };
+      const doneSending = () => {
+        if (sendingPct.current[m.row.id]?.n === n) delete sendingPct.current[m.row.id];
       };
-      const gate = m.row.slider_gate;
-      // Send the override reason on ANY increase past the gate cap — soft
-      // FF/SF caps are not `locked` but the server still enforces max_pct.
-      if (gate && typeof gate.max_pct === "number" && n > Math.max(gate.max_pct, m.sod) && overrides[m.row.id]) {
-        fields.slider_gate_override_reason = overrides[m.row.id];
-      }
-      if (locked) fields.edit_reason = lockedReason.trim();
       try {
         const res = await api.patch(`/daily-report-activities/${m.row.id}`, fields);
+        doneSending();
         if (res?.data?._offline) {
           // Offline: the queue holds the mutation; the cached bundle still
           // has the old value, so KEEP the draft — it dissolves after the
@@ -514,6 +538,7 @@ export default function DrGuidedDesktop({
         }
         await reload(); // the [grid] effect dissolves the draft on confirm
       } catch (e) {
+        doneSending();
         clearDraftIf(m.row.id, n); // revert only if this commit still owns the draft
         if (!mountedRef.current) return;
         // Progress lock: a submitted report already set a limit (another
@@ -525,7 +550,99 @@ export default function DrGuidedDesktop({
       }
     };
     commitChain.current[m.row.id] = (commitChain.current[m.row.id] || Promise.resolve()).then(run, run);
-  }, [locked, lockedReason, overrides, reload, clearDraftIf]);
+  }, [pctFields, reload, clearDraftIf]);
+
+  // A progress change must survive the page closing or reloading right
+  // after the slider moved (12/08/2026 findings 26 and 56: the save waited
+  // 650 ms and was lost on a quick reload).
+  //  - tab hidden (phone switches apps, desktop changes tab): send now;
+  //  - page closing: put every change not yet confirmed into the offline
+  //    request queue (kept on this device, sent on the next page load);
+  //  - while a change is still waiting, the browser asks before leaving.
+  useEffect(() => {
+    const sendNow = () => {
+      const pend = pendingPct.current;
+      pendingPct.current = {};
+      Object.entries(pend).forEach(([rowId, { m, n }]) => {
+        clearTimeout(commitTimers.current[rowId]);
+        commitPct(m, n);
+      });
+    };
+    const keepOnDevice = () => {
+      const all = { ...sendingPct.current, ...pendingPct.current };
+      pendingPct.current = {};
+      sendingPct.current = {};
+      Object.entries(all).forEach(([rowId, { m, n }]) => {
+        clearTimeout(commitTimers.current[rowId]);
+        enqueueRequest({ method: "PATCH", url: `/daily-report-activities/${rowId}`, data: pctFields(m, n) });
+      });
+    };
+    const onVisibility = () => { if (document.visibilityState === "hidden") sendNow(); };
+    const onBeforeUnload = (ev) => {
+      if (!Object.keys(pendingPct.current).length) return undefined;
+      ev.preventDefault();
+      ev.returnValue = "";
+      return "";
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("beforeunload", onBeforeUnload);
+    window.addEventListener("pagehide", keepOnDevice);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("beforeunload", onBeforeUnload);
+      window.removeEventListener("pagehide", keepOnDevice);
+      // Leaving the report inside the app: send what is still waiting.
+      sendNow();
+    };
+  }, [commitPct, pctFields]);
+
+  // Progress changes kept on this device (offline, or flushed as the page
+  // closed) show on the slider until they reach the server; when the queue
+  // sends them, the report is read again.
+  const queuedPctRef = useRef({});
+  useEffect(() => {
+    const rowIds = new Set((grid || []).map((r) => r.id));
+    const scan = () => {
+      const found = {};
+      try {
+        (getQueue() || []).forEach((q) => {
+          if (q.held || String(q.method).toUpperCase() !== "PATCH") return;
+          const mm = /^\/daily-report-activities\/([^/?#]+)\/?$/.exec(q.url || "");
+          const v = q.data?.pct_complete_end_of_day;
+          if (mm && rowIds.has(mm[1]) && typeof v === "number") found[mm[1]] = v;
+        });
+      } catch { /* storage blocked */ }
+      return found;
+    };
+    const apply = () => {
+      const found = scan();
+      const count = Object.keys(found).length;
+      if (count) {
+        setPctDraft((p) => {
+          let changed = false;
+          const n = { ...p };
+          Object.entries(found).forEach(([rowId, v]) => {
+            if (!(rowId in n)) { n[rowId] = v; changed = true; }
+          });
+          return changed ? n : p;
+        });
+      }
+      // Rows whose kept change left the queue: read the report again, then
+      // drop the slider's local value (if the server took it, the reload
+      // already shows it; if it was refused, the saved value shows again).
+      const gone = Object.entries(queuedPctRef.current).filter(([rowId]) => !(rowId in found)
+        && !(rowId in pendingPct.current) && !(rowId in sendingPct.current));
+      queuedPctRef.current = found;
+      if (gone.length && mountedRef.current) {
+        Promise.resolve(reload()).finally(() => gone.forEach(([rowId, v]) => clearDraftIf(rowId, v)));
+      }
+    };
+    apply();
+    window.addEventListener("ice-offline-queue-changed", apply);
+    return () => window.removeEventListener("ice-offline-queue-changed", apply);
+    // Rows rarely change; re-scan when they do.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [(grid || []).map((r) => r.id).join("|")]);
 
   const saveNote = (row) => async (text) => {
     if (needReason()) return false;
@@ -576,7 +693,11 @@ export default function DrGuidedDesktop({
     touch(m.row.id);
     setPctDraft((p) => ({ ...p, [m.row.id]: n }));
     clearTimeout(commitTimers.current[m.row.id]);
-    commitTimers.current[m.row.id] = setTimeout(() => commitPct(m, n), immediate ? 0 : 650);
+    pendingPct.current[m.row.id] = { m, n };
+    commitTimers.current[m.row.id] = setTimeout(() => {
+      delete pendingPct.current[m.row.id];
+      commitPct(m, n);
+    }, immediate ? 0 : 650);
   };
 
   /* ---------- flows (real payloads — same endpoints as the mobile flow) ---------- */
@@ -931,11 +1052,6 @@ export default function DrGuidedDesktop({
   });
 
   const FLOW_photo = (m) => {
-    // Tray upload is idempotent PER DIALOG: if the tag step fails and the
-    // super hits Save again, we must not upload the same bytes twice.
-    // Keyed to the picked file so going Back and choosing another photo
-    // invalidates the cached id.
-    let trayId = null, trayFor = null;
     return {
     title: "Photos", sub: m.row.activity_description, save: "Add photo", saving: "Uploading…",
     steps: [
@@ -947,65 +1063,52 @@ export default function DrGuidedDesktop({
         fields: [{ k: "pevent", label: "What was happening in the photo?", mini: "(the event it belongs to)", t: "choice", opts: OPT.photoEvent },
                  { k: "pclass", label: "Where should the office file it?", mini: "(the report section)", t: "choice", opts: OPT.photoClass }] },
     ],
+    // 12/08/2026 (finding 36): the photo goes into the photo queue on this
+    // device FIRST and is uploaded from there, so a refresh or a closed tab
+    // in the middle of the upload never loses it (the queue sends it on the
+    // next page load). It leaves the queue only once it is on the report.
     onSave: async (a) => {
       if (needReason()) throw new Error("reason");
       const file = a.pfile;
       const photoClass = a.pclass || "progress";
       let blob = file;
       try { blob = await compressImage(file); } catch (e) { blob = file; }
+      let rec;
       try {
-        if (trayId && trayFor !== file) { trayId = null; trayFor = null; }
-        if (!trayId) {
-          const fd = new FormData();
-          fd.append("file", blob, file.name || "photo.jpg");
-          fd.append("project_id", project.id);
-          fd.append("capture_source", "manual_upload");
-          const up = await api.post(`/photo-tray`, fd, { headers: { "Content-Type": "multipart/form-data" } });
-          trayId = up.data.id; trayFor = file;
-        }
-        const tag = await api.post(`/photo-tags`, {
-          tray_photo_id: trayId, daily_report_id: id,
-          daily_report_activity_id: m.row.id, photo_class: photoClass, ...addReasonPatch,
+        rec = await queuePhoto({
+          blob, mimeType: blob.type || file.type || "image/jpeg",
+          dailyReportId: id, projectId: project.id,
+          activityRowId: m.row.id, taskId: m.row.schedule_activity_id,
+          caption: (a.cap || "").trim() || null, photoClass,
+          addReason: locked ? (lockedReason || "").trim() : null,
+          captureSource: "manual_upload",
         });
-        if (tag?.data?._offline) {
-          toast.success("Photo uploaded — it will appear on the report when you reconnect.");
-          touch(m.row.id);
-          reload();
-          return;
-        }
-        const cap = (a.cap || "").trim();
-        let capSaved = true;
-        if (cap && tag?.data?.id) {
-          // On a submitted report the caption is a change too: it needs the
-          // reason, and a refusal is shown instead of being swallowed.
-          try {
-            await api.patch(`/photos/${tag.data.id}`, { caption: cap, ...editReasonPatch });
-          } catch (e) {
-            capSaved = false;
-            toast.error(fmtErr(e, "Save the photo caption"));
-          }
-        }
-        toast.success(capSaved ? "Photo added." : "Photo added without its caption.");
-        touch(m.row.id);
-        reload();
       } catch (e) {
-        // Full offline queue ONLY when the tray upload itself never landed —
-        // if the tray already has the bytes, queueing the blob again would
-        // produce a duplicate photo on reconnect.
-        if (!e?.response && !trayId) {
-          await queuePhoto({
-            blob, mimeType: blob.type || file.type || "image/jpeg",
-            dailyReportId: id, projectId: project.id,
-            activityRowId: m.row.id, taskId: m.row.schedule_activity_id,
-            caption: (a.cap || "").trim() || null, photoClass,
-          });
-          toast.success("Photo saved offline — it will upload when you reconnect.");
-          touch(m.row.id);
-          reload();
-          return;
-        }
         toast.error(fmtErr(e, "Add photo"));
         throw e;
+      }
+      let res;
+      try {
+        res = await uploadQueuedPhotoNow(api, rec.id);
+      } catch (e) {
+        toast.error(fmtErr(e, "Add photo"));
+        throw e;
+      }
+      touch(m.row.id);
+      reload();
+      if (res.status === "uploaded" || res.status === "synced") {
+        // The same photo was already uploaded and is already on this
+        // report: say so instead of silently showing nothing new (#44).
+        const onReport = res.alreadyUploaded && res.photoId
+          && (photos || []).some((p) => p.id === res.photoId);
+        if (onReport) toast.info("This photo is already on the report.");
+        else toast.success("Photo added.");
+      } else if (res.status === "held") {
+        toast.info("Photo kept on this device; it was not added yet.");
+      } else if (rec._memoryOnly) {
+        toast.error("Photo kept for this session only. Keep this page open until it uploads.");
+      } else {
+        toast.success("Photo saved on this device. It will upload when the connection is back.");
       }
     },
     };
@@ -1247,9 +1350,8 @@ export default function DrGuidedDesktop({
   }, []);
 
   /* ---------- weather ---------- */
-  const wxLine = report?.weather_conditions
-    ? <>{report.weather_conditions}{report.weather_temp_high_f != null && <>, high <b>{Math.round(report.weather_temp_high_f)}&deg;F</b></>}.</>
-    : <>Not set.</>;
+  // Shows whatever weather was recorded (temperatures alone included).
+  const wxLine = weatherSummary(report) ? <>{weatherSummary(report)}.</> : <>Not set.</>;
   const wxTime = useMemo(() => {
     if (!report?.weather_fetched_at) return null;
     try { return new Date(report.weather_fetched_at).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }); }
@@ -1359,9 +1461,7 @@ export default function DrGuidedDesktop({
           })()}
           <div className="sumwrap">
             <div className="sumrow"><span className="sl">Weather</span>
-              <span className="sv">{report?.weather_conditions
-                ? `${report.weather_conditions}${report.weather_temp_high_f != null ? `, high ${Math.round(report.weather_temp_high_f)}°F` : ""}`
-                : "Not set."}</span></div>
+              <span className="sv">{weatherSummary(report) || "Not set."}</span></div>
             {model.map((mm) => (
               <div className="sumrow" key={mm.row.id}>
                 <span className="sl">{mm.row.activity_description}</span>
@@ -1599,6 +1699,9 @@ export default function DrGuidedDesktop({
               <ActivityNoteField value={r.notes} testid={`drgx-act-note-${r.id}`} className="gi"
                 disabled={locked && !lockedReasonOk}
                 disabledHint="Enter the edit reason at the top to change this note"
+                draftKey={r.id}
+                onKeep={(t) => enqueueRequest({ method: "PATCH", url: `/daily-report-activities/${r.id}`,
+                  data: { notes: t, ...(locked && lockedReasonOk ? { edit_reason: lockedReason.trim() } : {}) } })}
                 onSave={saveNote(r)} />
             </div>
             <div className="ra" />
@@ -1628,7 +1731,15 @@ export default function DrGuidedDesktop({
               <div className="photos">
                 {m.rowPhotos.map((p) => (
                   <div key={p.id} className={`photo${pinned.has(p.id) ? " pinned" : ""}`}>
-                    <AuthThumb photoId={p.id} />
+                    {/* Click opens the full-size photo. Not a <button>: the
+                        card's disabled fieldset (view-only) must not stop a
+                        viewer from looking at it. */}
+                    <div className="pthumb" role="button" tabIndex={0} title="Open larger"
+                      aria-label="Open photo larger" data-testid={`drgx-photo-open-${p.id}`}
+                      onClick={() => setLightbox({ photo: p, rowId: r.id })}
+                      onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setLightbox({ photo: p, rowId: r.id }); } }}>
+                      <AuthThumb photoId={p.id} />
+                    </div>
                     <span className="pins">
                       <button type="button" className={`iconbtn${pinned.has(p.id) ? " on" : ""}`}
                         title={pinned.has(p.id) ? "Unpin" : "Pin"} onClick={() => togglePin(r.id, p.id)}>&#128204;</button>
@@ -1880,7 +1991,10 @@ export default function DrGuidedDesktop({
           )}
           <div className="card" data-testid="drgx-voice">
             <div className="sec-title">Voice notes</div>
-            <div className="sec-sub">Prefer to talk instead of type? Record a short voice note.</div>
+            {/* Only someone who may change the report is invited to record. */}
+            <div className="sec-sub">{viewOnly
+              ? "Voice notes recorded on this report."
+              : "Prefer to talk instead of type? Record a short voice note."}</div>
             <DrVoiceNotes reportId={id} notes={voiceNotes} reload={reload} allowRecord={!viewOnly}
               locked={locked} lockedReason={lockedReason} reportStatus={report?.status} />
           </div>
@@ -1960,6 +2074,10 @@ export default function DrGuidedDesktop({
       </div>
 
       <GuidedDialog session={dlg} onClose={() => setDlg(null)} />
+
+      <PhotoLightbox photo={lightbox?.photo || null} testid="drgx-lightbox"
+        onClose={() => setLightbox(null)} canEdit={!viewOnly}
+        onDelete={(pid) => { const rowId = lightbox?.rowId; setLightbox(null); deletePhoto(rowId, pid); }} />
 
       {/* Photo-review edit dialog — same edit/copy/retry/delete UI as mobile. */}
       {dialogReview && (

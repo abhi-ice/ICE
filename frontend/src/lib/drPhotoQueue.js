@@ -149,6 +149,8 @@ async function _idbPut(record) {
  * @param {string} [p.taskId]        alias accepted; activityRowId preferred
  * @param {string} [p.caption]       tag caption
  * @param {string} [p.photoClass]    defaults to "progress"
+ * @param {string} [p.addReason]     reason for adding to a submitted or
+ *                                   approved report (sent as add_reason)
  * @returns the stored record (its `id` is a stable local handle for the thumb).
  */
 export async function queuePhoto({
@@ -160,6 +162,8 @@ export async function queuePhoto({
   taskId = null,
   caption = null,
   photoClass = "progress",
+  addReason = null,
+  captureSource = "mobile_camera",
 }) {
   if (!blob || !(blob instanceof Blob)) throw new Error("blob required");
   if (blob.size > MAX_BLOB_BYTES) {
@@ -194,6 +198,8 @@ export async function queuePhoto({
     taskId: taskId || null,
     caption: caption || null,
     photoClass: photoClass || "progress",
+    addReason: addReason || null,
+    captureSource: captureSource === "manual_upload" ? "manual_upload" : "mobile_camera",
     createdAt: new Date().toISOString(),
     retryCount: 0,
     lastError: null,
@@ -350,6 +356,9 @@ function extForMime(mime) {
 /**
  * Re-upload one queued photo through the existing endpoints. Throws on any
  * failure so drainQueue can record it and keep the row for a later retry.
+ * Returns { trayId, alreadyUploaded, photoId }: alreadyUploaded is the
+ * server saying the same photo was uploaded before; photoId is the report
+ * photo row the tag or attach landed on (when known).
  */
 async function uploadOne(api, photo) {
   if (!photo.projectId) {
@@ -366,13 +375,15 @@ async function uploadOne(api, photo) {
     : photo.blob;
   fd.append("file", body, filename);
   fd.append("project_id", photo.projectId);
-  fd.append("capture_source", "mobile_camera");
+  fd.append("capture_source", photo.captureSource || "mobile_camera");
   const trayResp = await api.post("/photo-tray", fd, {
     headers: { "Content-Type": "multipart/form-data" },
     timeout: 120000,
   });
   const trayId = trayResp?.data?.id;
   if (!trayId) throw new Error("tray upload returned no id");
+  const alreadyUploaded = !!trayResp?.data?.already_uploaded;
+  let photoId = null;
 
   // 2) Land the photo on the daily report. ORDER MATTERS: when an activity
   //    was named we tag FIRST — the /photo-tags row carries daily_report_id,
@@ -415,6 +426,8 @@ async function uploadOne(api, photo) {
       created_via_ai_suggestion: false,
       ai_suggestion_id: null,
       ai_confidence_at_tag_time: null,
+      // A submitted or approved report needs the reason for the addition.
+      ...(photo.addReason ? { add_reason: photo.addReason } : {}),
     };
     // Retry the TAG (not the whole upload) on a transient failure so a
     // momentary network blip or a server waking up doesn't silently DROP the
@@ -423,7 +436,8 @@ async function uploadOne(api, photo) {
     // 422) — falls through to the plain attach so the photo still lands.
     for (let attempt = 0; attempt < 2 && !tagged; attempt++) {
       try {
-        await api.post("/photo-tags", tagPayload);
+        const tagResp = await api.post("/photo-tags", tagPayload);
+        photoId = tagResp?.data?.id || null;
         tagged = true;
       } catch (e) {
         // Transient = anything but a genuine JSON rejection from the app
@@ -451,9 +465,70 @@ async function uploadOne(api, photo) {
     await api.post("/photo-tray/attach-to-dr", {
       tray_ids: [trayId],
       daily_report_id: photo.dailyReportId,
+      ...(photo.addReason ? { add_reason: photo.addReason } : {}),
     });
   }
-  return trayId;
+  return { trayId, alreadyUploaded, photoId };
+}
+
+/**
+ * Upload ONE photo that was just put in the queue, right now (12/08/2026
+ * finding 36). The online screens queue every picked photo first, so a
+ * refresh or the phone reloading the tab in the middle of the upload never
+ * loses it: the queue still holds it and the next drain sends it. The entry
+ * leaves the queue only after the photo is on the report.
+ *
+ * Shares the drain's lock, so the same photo is never sent twice at once.
+ * Resolves to one of:
+ *   { status: "uploaded", trayId, alreadyUploaded, photoId }
+ *   { status: "synced" }   - a drain already sent it meanwhile
+ *   { status: "queued" }   - offline or the server is busy: kept, sent later
+ *   { status: "held" }     - kept and shown to the user (drOfflineSync)
+ * Rejects only when the server refused the photo for good (the entry is
+ * removed, as the drain would); the caller shows that error.
+ */
+export async function uploadQueuedPhotoNow(api, id) {
+  let rec = null;
+  for (;;) {
+    while (_drainInFlight) {
+      try { await _drainInFlight; } catch { /* the drain records its own errors */ }
+    }
+    rec = (await listPending()).find((r) => r.id === id);
+    if (!rec) return { status: "synced" };
+    // A drain may have started while the list was read: wait for it, then
+    // look again (it may have sent this photo). The lock below is taken
+    // with no wait in between, so the two can never overlap.
+    if (!_drainInFlight) break;
+  }
+  const run = (async () => {
+    try {
+      const res = await uploadOne(api, { ...rec, dailyReportId: resolveOfflineId(rec.dailyReportId) });
+      await removePhoto(id);
+      return { status: "uploaded", ...res };
+    } catch (e) {
+      const action = e?.permanent ? "drop" : rejectionAction(e, rec);
+      const msg = e?.response?.data?.detail || e?.message;
+      if (action === "hold") {
+        await markFailed(id, msg, { held: true }).catch(() => {});
+        announceHeld(e);
+        return { status: "held" };
+      }
+      if (action === "drop") {
+        announceRoleReadOnlyDrop(e);
+        await removePhoto(id).catch(() => {});
+        throw e;
+      }
+      await markFailed(id, msg).catch(() => {});
+      return { status: "queued" };
+    }
+  })();
+  // Hold the drain lock while this upload runs (drainQueue callers get an
+  // empty result and simply try again later).
+  const lock = run.then(() => ({ synced: 0, failed: 0, remaining: -1 }),
+    () => ({ synced: 0, failed: 0, remaining: -1 }));
+  _drainInFlight = lock;
+  lock.finally(() => { if (_drainInFlight === lock) _drainInFlight = null; });
+  return run;
 }
 
 /**

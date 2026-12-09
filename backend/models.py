@@ -2692,6 +2692,10 @@ class PhotoTray(ReadModel):
     ai_cost_tokens_input: Optional[int] = None
     ai_cost_tokens_output: Optional[int] = None
     ai_reused_from_phash: bool = False
+    # Set only on an upload answer: the same photo (identical bytes, or a
+    # near-identical picture within 24 hours) was already uploaded to this
+    # project, so the existing row came back (12/08/2026 finding 44).
+    already_uploaded: Optional[bool] = None
 
 
 class PhotoTagCreate(StrictModel):

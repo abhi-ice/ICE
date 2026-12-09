@@ -15,6 +15,7 @@ import { loadPhotoFile } from "../lib/photoBlob";
 import { formatDateDisplay } from "../lib/dateUtil";
 import { AiHelpPanel } from "./SystemPages";
 import PageHelp from "../components/PageHelp";
+import PhotoLightbox from "../components/dr/PhotoLightbox";
 
 export default function Photos() {
   const { activeId, projects } = useProjects();
@@ -24,6 +25,9 @@ export default function Photos() {
   const [filters, setFilters] = useUrlState({ dr: "" });
   const project = projects.find((p) => p.id === activeId);
   const [helpOpen, setHelpOpen] = useState(false);
+  // Photo opened larger (12/08/2026 finding 30): a tile click shows the
+  // full-size photo; "Open daily report" in the viewer goes to its report.
+  const [enlarged, setEnlarged] = useState(null);
 
   // DR id -> report_date, so the "Daily report" filter reads as dates.
   const [drDates, setDrDates] = useState({});
@@ -123,20 +127,28 @@ export default function Photos() {
         </div>
       ) : (
         <div className="grid grid-cols-3 sm:grid-cols-5 md:grid-cols-6 lg:grid-cols-8 gap-2">
-          {displayed.map((p) => <PhotoCard key={p.id} photo={p} drLabel={drLabel} />)}
+          {displayed.map((p) => <PhotoCard key={p.id} photo={p} drLabel={drLabel} onOpen={setEnlarged} />)}
         </div>
       )}
+
+      <PhotoLightbox photo={enlarged} testid="photos-lightbox" onClose={() => setEnlarged(null)}
+        actions={enlarged?.daily_report_id ? (
+          <Link className="ice-lb-btn" data-testid="photos-lightbox-open-dr"
+            to={`/daily-reports?openId=${enlarged.daily_report_id}&openEvent=${enlarged.id}&openEventType=photo`}>
+            Open daily report
+          </Link>
+        ) : null} />
 
       {helpOpen && <AiHelpPanel onClose={() => setHelpOpen(false)} />}
     </div>
   );
 }
 
-function PhotoCard({ photo, drLabel }) {
+function PhotoCard({ photo, drLabel, onOpen }) {
   return (
-    <Link to={`/daily-reports?openId=${photo.daily_report_id}&openEvent=${photo.id}&openEventType=photo`}
-      data-testid={`photos-card-${photo.id}`}
-      className="block bg-white border border-slate-200 rounded overflow-hidden hover:border-blue-400 hover:shadow-sm transition">
+    <button type="button" onClick={() => onOpen(photo)}
+      data-testid={`photos-card-${photo.id}`} title="Open larger"
+      className="block w-full text-left bg-white border border-slate-200 rounded overflow-hidden hover:border-blue-400 hover:shadow-sm transition cursor-zoom-in">
       <div className="relative aspect-square bg-slate-100">
         <PhotoImage photoId={photo.id} />
         {photo.timestamp_mismatch_flag && (
@@ -154,7 +166,7 @@ function PhotoCard({ photo, drLabel }) {
           </div>
         )}
       </div>
-    </Link>
+    </button>
   );
 }
 

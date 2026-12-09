@@ -192,7 +192,9 @@ async def upload_to_tray(
     meta = await asyncio.to_thread(_extract_image_meta, body)
     dup = await _find_dedup(ctx["tenant_id"], project_id, meta["sha256"], meta["phash"])
     if dup:
-        return PhotoTray(**dup)
+        # Say so: the screen tells the person the photo is already there
+        # instead of silently showing nothing new (12/08/2026 finding 44).
+        return PhotoTray(**{**dup, "already_uploaded": True})
 
     ext = (file.filename.rsplit(".", 1)[-1] if "." in (file.filename or "") else "jpg").lower()
     if ext not in ("jpg", "jpeg", "png", "webp", "heic"):

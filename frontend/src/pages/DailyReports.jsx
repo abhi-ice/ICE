@@ -14,11 +14,12 @@ import { useNavigate, Link, useLocation } from "react-router-dom";
 import api, { extractApiError } from "../lib/api";
 import { useProjects } from "../lib/projects";
 import { setActiveDailyReportId, subscribeDescriptionInsert } from "../lib/copilotContext";
-import { localTodayISO, localTomorrowISO, localISODate, formatDateDisplay, whenOnReportDay } from "../lib/dateUtil";
+import { localTodayISO, localTomorrowISO, localISODate, formatDateDisplay, formatDateTimeDisplay, whenOnReportDay } from "../lib/dateUtil";
 import { createReportForDate, isReportStartCancelled } from "../lib/todaysDr";
 // Offline round 2 (2026-07-06): provisional DR create + queued-save detection.
 import { createDrOffline } from "../lib/drOfflineCreate";
-import { resolveOfflineId, getQueue, getQueueSize, drainOfflineQueue } from "../lib/drOfflineSync";
+import { resolveOfflineId, getQueue, getQueueSize, drainOfflineQueue, enqueueRequest } from "../lib/drOfflineSync";
+import { rowShowsProgressToday, reportCreateErrorText } from "../lib/drScreenRules";
 import { listPending as listPendingVoiceClips } from "../lib/drVoiceQueue";
 import { warmOfflineCache } from "../lib/drPrefetch";
 import { primeOfflineGet, readCachedGet } from "../lib/api";
@@ -26,7 +27,7 @@ import { loadPhotoFile, loadViewable } from "../lib/photoBlob";
 // Round 5 (2026-07-06): STATIC imports — the old lazy require() left the
 // offline photo queue unreachable if the require ever failed, turning an
 // offline photo into "Photo upload failed" instead of a local save.
-import { queuePhoto, listPendingPhotos } from "../lib/drPhotoQueue";
+import { queuePhoto, listPendingPhotos, uploadQueuedPhotoNow } from "../lib/drPhotoQueue";
 // Client-side photo compression — a 10MB phone photo becomes ~0.5MB before
 // upload, so "Add photo" feels instant on site connectivity.
 import { compressImage, compressImages } from "../lib/imageCompress";
@@ -110,6 +111,8 @@ import DrVoiceNotes, { listPendingNotes as listPendingVoiceNotes } from "../comp
 // dialogs, wired to the same endpoints as the mobile flow.
 import DrGuidedDesktop from "../components/dr/DrGuidedDesktop";
 import ActivityNoteField from "../components/dr/ActivityNoteField";
+import PhotoLightbox from "../components/dr/PhotoLightbox";
+import "../components/dr/drPhoneTargets.css";
 import ActivityPickerDialog from "../components/dr/ActivityPickerDialog";
 import { previewDelayThenConfirm } from "../lib/delayPreview";
 import CarriedDelaysCard from "../components/dr/CarriedDelaysCard";
@@ -157,6 +160,9 @@ const RENOVATION_TYPES = ["renovation", "tenant_improvement"];
 // somehow reached the backend. The visual red-border + disabled-submit
 // combo now makes the field unambiguously required at the UI layer.
 const ADD_REASON_MIN = 10;
+// Plain wording when a change to a submitted or approved report has no (or
+// too short a) reason (12/08/2026 finding 65: was "min 10 chars on a locked DR").
+const LOCKED_REASON_SHORT_TEXT = `This report has already been submitted. Type a reason of at least ${ADD_REASON_MIN} characters for the change.`;
 function isAddReasonValid(value) {
   return (value || "").trim().length >= ADD_REASON_MIN;
 }
@@ -307,6 +313,9 @@ export default function DailyReports() {
     // ("offline-dr-*") may have synced while the page was closed — resolve
     // it to the real id so refresh doesn't land on a dead-link screen.
     if (target) setOpenId(resolveOfflineId(target));
+    // Browser Back from an open report returns to the list's own address
+    // (no openId): show the list again (12/08/2026 findings 28 and 40).
+    else setOpenId(null);
   }, [drLocation.search, drLocation.key]);
 
   // Offline round 2 (2026-07-06): when the request queue drains a
@@ -337,6 +346,11 @@ export default function DailyReports() {
   // skips through the SPA-internal nav and returns the user to
   // wherever they came from before this page -- predictable enough,
   // matches how Linear / Notion handle detail-via-search-param.
+  // 12/08/2026 (findings 28, 40 and 65): opening a report from the list
+  // (openReport below) now ADDS a browser history entry, so Back returns to
+  // the list and Forward reopens the report. This write-back only corrects
+  // the address in place for other changes (an offline id swapped for the
+  // real one, a project switch), keeping the router's own history state.
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const have = params.get("openId");
@@ -345,8 +359,25 @@ export default function DailyReports() {
     else params.delete("openId");
     const qs = params.toString();
     const newUrl = `${window.location.pathname}${qs ? `?${qs}` : ""}`;
-    window.history.replaceState(null, "", newUrl);
+    window.history.replaceState(window.history.state, "", newUrl);
   }, [openId]);
+  // Open a report from the list or the date picker: one new history entry.
+  const openReport = useCallback((reportId) => {
+    if (!reportId) return;
+    const params = new URLSearchParams(window.location.search);
+    params.set("openId", reportId);
+    setOpenId(reportId);
+    navigate(`${window.location.pathname}?${params.toString()}`);
+  }, [navigate]);
+  // Leave a report for the list: also a new entry, so browser Back returns
+  // to the report just left.
+  const closeReport = useCallback(() => {
+    const params = new URLSearchParams(window.location.search);
+    params.delete("openId");
+    const qs = params.toString();
+    setOpenId(null);
+    navigate(`${window.location.pathname}${qs ? `?${qs}` : ""}`);
+  }, [navigate]);
 
   // Day-1 round 2 (2026-10-25): on phones the floating Copilot button sat on
   // top of the right end of Save / Add crew / Submit in the report sheets.
@@ -438,10 +469,20 @@ export default function DailyReports() {
   // Item 8 — date-picker driven create. Backend POST is idempotent on
   // (project_id, report_date) so picking a date that already exists
   // just returns that DR; no duplicates.
+  // One create at a time: a double-click on Open sent two creates (12/08/2026
+  // finding 63).
+  const [creating, setCreating] = useState(false);
+  const creatingRef = useRef(false);
   const createForDate = async () => {
+    if (creatingRef.current) return;
+    creatingRef.current = true;
+    setCreating(true);
+    try { await createForDateOnce(); } finally { creatingRef.current = false; setCreating(false); }
+  };
+  const createForDateOnce = async () => {
     if (!pickerDate) return toast.error("Pick a date first");
     if (pickerDate > localTomorrowISO()) {
-      return toast.error("You can start a report for today or tomorrow only, not a later date.");
+      return toast.error("A daily report can't be dated more than one day ahead.", { id: "dr-date-ahead" });
     }
     try {
       // Asks to confirm a date before the project's notice to proceed;
@@ -455,7 +496,7 @@ export default function DailyReports() {
                             : `Daily report opened for ${formatDateDisplay(data.report_date)}`);
       setPickerOpen(false);
       setOpenMode(pickerMode || "manual");
-      setOpenId(data.id);
+      openReport(data.id);
       load();
     } catch (e) {
       if (isReportStartCancelled(e)) return;
@@ -467,7 +508,7 @@ export default function DailyReports() {
         if (existing) {
           setPickerOpen(false);
           setOpenMode(pickerMode || "manual");
-          setOpenId(existing.id);
+          openReport(existing.id);
           return;
         }
         try {
@@ -475,11 +516,11 @@ export default function DailyReports() {
           toast.success(`Offline report started for ${formatDateDisplay(pickerDate)} — it syncs when you're back online.`);
           setPickerOpen(false);
           setOpenMode(pickerMode || "manual");
-          setOpenId(dr.id);
+          openReport(dr.id);
           return;
         } catch { /* fall through to the error toast */ }
       }
-      toast.error(e.response?.data?.detail || "Failed");
+      toast.error(reportCreateErrorText(e));
     }
   };
 
@@ -518,7 +559,7 @@ export default function DailyReports() {
     // onBack also refreshes the list so a just-submitted report shows its
     // new status badge + Export on return (spec E / post-submit landing).
     return <DailyReportDetail id={openId} intakeMode={openMode}
-      onBack={() => { setOpenId(null); setOpenMode("manual"); load(); }} />;
+      onBack={() => { closeReport(); setOpenMode("manual"); load(); }} />;
   }
 
   return (
@@ -578,9 +619,9 @@ export default function DailyReports() {
                 "Add via voice" button. Live Voice (Gemini) is
                 planned for v2 -- the backend stays wired up but the
                 option is hidden from the frontend for v1. */}
-            <button data-testid="dr-new-confirm" onClick={createForDate}
-              className="sbtn sbtn-md sbtn-primary">
-              Open
+            <button data-testid="dr-new-confirm" onClick={createForDate} disabled={creating}
+              className="sbtn sbtn-md sbtn-primary disabled:opacity-60">
+              {creating ? "Opening…" : "Open"}
             </button>
             <button data-testid="dr-new-cancel" onClick={() => setPickerOpen(false)}
               className="sbtn sbtn-md sbtn-secondary">
@@ -605,9 +646,9 @@ export default function DailyReports() {
                       <span data-testid={`dr-no-work-${r.id}`} className="pill pill-amber ml-2">{noWorkHeading(r)}</span>
                     )}
                   </td>
-                  <td className="text-xs max-md:hidden">{r.submitted_at ? new Date(r.submitted_at).toLocaleString() : "—"}</td>
+                  <td className="text-xs max-md:hidden">{r.submitted_at ? formatDateTimeDisplay(r.submitted_at) : "—"}</td>
                   <td className="text-right whitespace-nowrap">
-                    <button data-testid={`open-dr-${r.id}`} onClick={() => setOpenId(r.id)} className="text-sm text-primary hover:underline mr-3">
+                    <button data-testid={`open-dr-${r.id}`} onClick={() => openReport(r.id)} className="text-sm text-primary hover:underline mr-3">
                       Open
                     </button>
                     {canDeleteReport(r, drUser) && (
@@ -638,7 +679,7 @@ export default function DailyReports() {
             <div key={r.id} data-testid={`dr-card-${r.id}`}
               className={`rounded-xl border p-3${hotId === r.id ? " dr-flow-card-hot" : ""}`}
               style={{ borderColor: "var(--v4-border)", background: "var(--v4-bg-surface)" }}>
-              <button data-testid={`open-dr-m-${r.id}`} onClick={() => setOpenId(r.id)}
+              <button data-testid={`open-dr-m-${r.id}`} onClick={() => openReport(r.id)}
                 className="w-full flex items-center gap-2 text-left">
                 <span className="font-mono text-[15px] font-semibold" style={{ color: "var(--v4-fg-primary)" }}>
                   {formatDateDisplay(r.report_date)}
@@ -656,7 +697,7 @@ export default function DailyReports() {
               <div className="mt-2 flex items-center gap-2">
                 {r.submitted_at && (
                   <span className="text-xs" style={{ color: "var(--v4-fg-muted)" }}>
-                    Submitted {new Date(r.submitted_at).toLocaleDateString()}
+                    Submitted {formatDateTimeDisplay(r.submitted_at).slice(0, 10)}
                   </span>
                 )}
                 <div className="ml-auto flex items-center gap-2">
@@ -778,21 +819,29 @@ function DailyReportDetail({ id, intakeMode = "manual", onBack }) {
   // rejected fetch was unhandled). Track the failure so the page can show a
   // clear offline state with a retry instead.
   const [loadFailed, setLoadFailed] = useState(null); // null | "offline" | "error"
+  // Only the newest read of the report is shown. Two reads in flight could
+  // finish out of order, and the older answer then hid a newer change, e.g.
+  // the crew carried forward right after an activity was added stayed
+  // invisible until the report was reopened (12/08/2026 finding 38).
+  const reloadSeq = useRef(0);
   const reload = useCallback(async () => {
     // 2026-05-19 -- /available-tasks call removed along with the
     // planned-activity picker. The grid renders straight from the
     // master schedule via /context.
+    const seq = ++reloadSeq.current;
     try {
       const [{ data: ctx }, remindersRes] = await Promise.all([
         api.get(`/daily-reports/${id}/context`),
         api.get(`/daily-reports/${id}/delay-reminders`).catch(() => ({ data: [] })),
       ]);
+      if (seq !== reloadSeq.current) return;
       setBundle(ctx && Array.isArray(ctx.grid)
         ? { ...ctx, grid: ctx.grid.map((r) => (r.activity_display_name ? { ...r, activity_description: r.activity_display_name } : r)) }
         : ctx);
       setReminders(Array.isArray(remindersRes.data) ? remindersRes.data : []);
       setLoadFailed(null);
     } catch (e) {
+      if (seq !== reloadSeq.current) return;
       // No response = offline with no cached copy; anything else is a real
       // server error. Only flip to the failure screen when nothing rendered
       // yet — a background reload failure on an already-open report is not
@@ -1002,10 +1051,10 @@ function DailyReportDetail({ id, intakeMode = "manual", onBack }) {
   // the empty cases.
   const validate = () => {
     const errors = [];
-    const hasProgress = grid.some((r) =>
-      (r.pct_complete_end_of_day ?? 0) > (r.pct_complete_start_of_day ?? 0)
-      || (r.status_at_end_of_day && r.status_at_end_of_day !== "not_started")
-    );
+    // Progress TODAY only: the percent moved up, or the activity was marked
+    // complete today. An activity left "in progress" at yesterday's percent
+    // is not progress (12/08/2026 finding 45).
+    const hasProgress = grid.some(rowShowsProgressToday);
     // Round 4 (2026-07-06): crew added OFFLINE sits in the request queue —
     // it isn't in `presence` (the cached bundle) until the sync lands, but
     // it EXISTS. Count queued presence creates for this report so the
@@ -3327,7 +3376,7 @@ function ActivityGridPanel({ grid, reload, dailyReportId, locked, reportDate, pr
     if (creatingUnplanned) return;
     if (!unplanned.description) return toast.error("Describe the unplanned activity first");
     if (locked && (addReason || "").trim().length < ADD_REASON_MIN) {
-      return toast.error(`Add reason required (min ${ADD_REASON_MIN} chars) on a locked DR.`);
+      return toast.error(LOCKED_REASON_SHORT_TEXT);
     }
     setCreatingUnplanned(true);
     try {
@@ -3587,7 +3636,7 @@ function ActivityGridPanel({ grid, reload, dailyReportId, locked, reportDate, pr
           <button data-testid="unplanned-add" onClick={createUnplanned}
             disabled={creatingUnplanned || (locked && !isAddReasonValid(addReason))}
             title={locked && !isAddReasonValid(addReason)
-              ? `Add reason required (min ${ADD_REASON_MIN} chars) on a locked DR.`
+              ? LOCKED_REASON_SHORT_TEXT
               : undefined}
             className="sbtn sbtn-sm sbtn-primary max-md:hidden">
             {creatingUnplanned ? "Creating…" : (locked ? "Create unplanned (post-submit)" : "Create unplanned activity")}
@@ -4199,7 +4248,7 @@ function SafetyPanel({ rows, dailyReportId, projectId, reportDate, locked, reloa
     if (!draft.event_type) return toast.error("Event type is required");
     if (!draft.severity) return toast.error("Severity is required");
     if (locked && (addReason || "").trim().length < ADD_REASON_MIN) {
-      return toast.error(`Add reason required (min ${ADD_REASON_MIN} chars) on a locked DR.`);
+      return toast.error(LOCKED_REASON_SHORT_TEXT);
     }
     setBusy(true);
     try {
@@ -4254,7 +4303,7 @@ function SafetyPanel({ rows, dailyReportId, projectId, reportDate, locked, reloa
         <button data-testid="safety-add" onClick={create}
           disabled={busy || (locked && !isAddReasonValid(addReason))}
           title={locked && !isAddReasonValid(addReason)
-            ? `Add reason required (min ${ADD_REASON_MIN} chars) on a locked DR.`
+            ? LOCKED_REASON_SHORT_TEXT
             : undefined}
           className="sbtn sbtn-sm sbtn-primary">
           {busy ? "Saving…" : locked ? "Add (post-submit)" : "Add safety event"}
@@ -4364,7 +4413,7 @@ function QcPanel({ rows, dailyReportId, projectId, reportDate, locked, reload, g
       }
     }
     if (locked && (addReason || "").trim().length < ADD_REASON_MIN) {
-      return toast.error(`Add reason required (min ${ADD_REASON_MIN} chars) on a locked DR.`);
+      return toast.error(LOCKED_REASON_SHORT_TEXT);
     }
     setBusy(true);
     try {
@@ -4485,7 +4534,7 @@ function QcPanel({ rows, dailyReportId, projectId, reportDate, locked, reload, g
             <button data-testid="qc-add" onClick={create}
               disabled={busy || (locked && !isAddReasonValid(addReason))}
               title={locked && !isAddReasonValid(addReason)
-                ? `Add reason required (min ${ADD_REASON_MIN} chars) on a locked DR.`
+                ? LOCKED_REASON_SHORT_TEXT
                 : undefined}
               className="sbtn sbtn-sm sbtn-primary">
               {busy ? "Saving…" : locked ? "Add QC (post-submit)" : "Add QC issue"}
@@ -4590,7 +4639,7 @@ function RfisPanel({ rows, dailyReportId, projectId, reportDate, locked, reload,
     if (!draft.subject || !draft.description) return toast.error("Subject + question required");
     if (!draft.linked_task_ids.length) return toast.error("Pick at least one linked task");
     if (locked && (addReason || "").trim().length < ADD_REASON_MIN) {
-      return toast.error(`Add reason required (min ${ADD_REASON_MIN} chars) on a locked DR.`);
+      return toast.error(LOCKED_REASON_SHORT_TEXT);
     }
     setBusy(true);
     try {
@@ -4686,7 +4735,7 @@ function RfisPanel({ rows, dailyReportId, projectId, reportDate, locked, reload,
           <button data-testid="rfi-add" onClick={create}
             disabled={busy || (locked && !isAddReasonValid(addReason))}
             title={locked && !isAddReasonValid(addReason)
-              ? `Add reason required (min ${ADD_REASON_MIN} chars) on a locked DR.`
+              ? LOCKED_REASON_SHORT_TEXT
               : undefined}
             className="sbtn sbtn-sm sbtn-primary">{busy ? "Saving…" : locked ? "Open RFI (post-submit)" : "Open RFI"}</button>
         </div>
@@ -4774,7 +4823,7 @@ function DeliveriesPanel({ rows, dailyReportId, projectId, reportDate, locked, r
     if (!draft.vendor || !draft.description) return toast.error("Vendor + description required");
     if (!draft.linked_task_ids.length) return toast.error("Pick at least one task consuming this delivery");
     if (locked && (addReason || "").trim().length < ADD_REASON_MIN) {
-      return toast.error(`Add reason required (min ${ADD_REASON_MIN} chars) on a locked DR.`);
+      return toast.error(LOCKED_REASON_SHORT_TEXT);
     }
     setBusy(true);
     try {
@@ -4815,7 +4864,7 @@ function DeliveriesPanel({ rows, dailyReportId, projectId, reportDate, locked, r
           <button data-testid="delivery-add" onClick={create}
             disabled={busy || (locked && !isAddReasonValid(addReason))}
             title={locked && !isAddReasonValid(addReason)
-              ? `Add reason required (min ${ADD_REASON_MIN} chars) on a locked DR.`
+              ? LOCKED_REASON_SHORT_TEXT
               : undefined}
             className="sbtn sbtn-sm sbtn-primary col-span-2">{busy ? "Saving…" : locked ? "Log delivery (post-submit)" : "Log delivery"}</button>
         </div>
@@ -4971,7 +5020,7 @@ function PhotosPanel({ rows, dailyReportId, projectId, locked, reload }) {
     const files = Array.from(e.target.files || []);
     if (!files.length) return;
     if (locked && (addReason || "").trim().length < ADD_REASON_MIN) {
-      toast.error(`Add reason required (min ${ADD_REASON_MIN} chars) before uploading to a locked DR.`);
+      toast.error(LOCKED_REASON_SHORT_TEXT);
       e.target.value = "";
       return;
     }
@@ -5818,7 +5867,83 @@ function GuidedDrFlow({
   const REVIEW = N + 1;
 
   // "landing" | number(screen index)
-  const [screen, setScreen] = useState("landing");
+  //
+  // Browser and phone Back, and refresh (12/08/2026 findings 39 and 40):
+  // the report's start screen is the report's own history entry; every
+  // step after it shares ONE extra entry that records which step is open
+  // (moving between steps updates it in place). Back from a step returns to
+  // the start screen, Back from the start screen returns to the reports
+  // list, and a refresh (or the phone reloading the tab) reopens the step
+  // recorded in the entry. Steps are recorded by activity row, not by
+  // position, so an activity added meanwhile can't shift them.
+  const stepOf = (scr) => {
+    if (scr === REVIEW) return { kind: "review" };
+    if (scr === UNPLANNED) return { kind: "unplanned" };
+    if (typeof scr === "number" && activities[scr]) return { kind: "act", rowId: activities[scr].id };
+    return null;
+  };
+  const screenOfStep = (step) => {
+    if (!step) return "landing";
+    if (step.kind === "review") return REVIEW;
+    if (step.kind === "unplanned") return UNPLANNED;
+    if (step.kind === "act") {
+      const idx = activities.findIndex((r) => r.id === step.rowId);
+      if (idx >= 0) return idx;
+    }
+    return "landing";
+  };
+  const stepInHistory = (st) => (st && st.drFlowId === id && st.drFlowStep ? st.drFlowStep : null);
+  const [screen, setScreen] = useState(() => {
+    try { return screenOfStep(stepInHistory(window.history.state)); } catch { return "landing"; }
+  });
+  const screenRef = useRef(screen);
+  screenRef.current = screen;
+  const stepOfRef = useRef(stepOf);
+  stepOfRef.current = stepOf;
+  const screenOfStepRef = useRef(screenOfStep);
+  screenOfStepRef.current = screenOfStep;
+  const fromPopRef = useRef(false);
+  const firstStepRunRef = useRef(true);
+  useEffect(() => {
+    const first = firstStepRunRef.current;
+    firstStepRunRef.current = false;
+    if (fromPopRef.current) { fromPopRef.current = false; return; }
+    const st = window.history.state || {};
+    const inStep = !!stepInHistory(st);
+    const step = stepOfRef.current(screen);
+    if (!step) {
+      if (!inStep) return;
+      if (first) {
+        // The recorded step no longer exists (activity removed): show the
+        // start screen and forget the step, without leaving the page.
+        const rest = { ...st };
+        delete rest.drFlowId;
+        delete rest.drFlowStep;
+        window.history.replaceState(rest, "");
+      } else {
+        // Left the steps with an on-screen button: drop the step entry so
+        // Back from here goes to the list (the popstate below is a no-op).
+        window.history.back();
+      }
+      return;
+    }
+    const next = { ...st, drFlowId: id, drFlowStep: step };
+    if (inStep) window.history.replaceState(next, "");
+    else window.history.pushState(next, "");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [screen, id]);
+  useEffect(() => {
+    const onPop = (ev) => {
+      const s = screenOfStepRef.current(stepInHistory(ev.state));
+      if (s === screenRef.current) return;
+      fromPopRef.current = true;
+      setSheet(null);
+      setScreen(s);
+    };
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [id]);
   const [returnToReview, setReturnToReview] = useState(false);
   // Which bottom sheet is open on the current activity screen.
   const [sheet, setSheet] = useState(null); // {kind, activity} | null
@@ -5929,6 +6054,14 @@ function GuidedDrFlow({
   // ("ice-dr-carried-<reportId>") lists the activities already handled, so
   // a crew the supervisor removes is never carried back.
   const [carriedWeekday, setCarriedWeekday] = useState(null);
+  // Fetch the Add crew company list as soon as the report opens, so it is
+  // kept on the phone (offline copy) before the connection drops; it used
+  // to load only when Add crew was tapped (12/08/2026 finding 43).
+  useEffect(() => {
+    if (!project?.id || locked) return;
+    if (typeof navigator !== "undefined" && navigator.onLine === false) return;
+    loadCrewCompanies(project.id, { asOf: String(report?.report_date || "").slice(0, 10) }).catch(() => {});
+  }, [project?.id, report?.report_date, locked]);
   const carryPriorRef = useRef({ reportId: null, promise: null });
   const carryBusyRef = useRef(false);
   const carryHandledRef = useRef({ reportId: null, tasks: new Set() });
@@ -6171,65 +6304,65 @@ function GuidedDrFlow({
     // offline — stash the bytes in lib/drPhotoQueue so they upload + tag to
     // this activity on reconnect, instead of silently losing the photo. Any
     // other error (validation / locked-add / server reject) still surfaces.
+    // 12/08/2026 (finding 36): EVERY picked photo goes into the queue on this
+    // device first and is uploaded from there, online too. A refresh, or the
+    // phone reloading the tab, in the middle of an upload used to lose the
+    // photo; now the queue still holds it ("will sync") and sends it on the
+    // next load. An entry leaves the queue only once it is on the report.
     let tagged = 0;
     let queued = 0;
     let memOnly = 0;
+    let already = 0;
     let hardErr = null;
     try {
+      const recs = [];
       for (const rawFile of files) {
-        // Compress BEFORE upload/queue: a 10MB phone photo becomes ~0.5MB, so
-        // the upload is near-instant and the offline queue stays small. Any
+        // Compress BEFORE queueing: a 10MB phone photo becomes ~0.5MB, so
+        // the upload is near-instant and the queue stays small. Any
         // compression failure falls back to the original bytes.
         const file = await compressImage(rawFile);
         try {
-          const fd = new FormData();
-          fd.append("file", file);
-          fd.append("project_id", project.id);
-          fd.append("capture_source", "manual_upload");
-          const r = await api.post(`/photo-tray`, fd, { headers: { "Content-Type": "multipart/form-data" } });
-          const trayId = r.data?.id;
-          if (!trayId) continue;
-          await api.post(`/photo-tags`, {
-            tray_photo_id: trayId,
-            daily_report_id: id,
-            daily_report_activity_id: row.id,
-            photo_class: "progress",
-            ...(locked ? { add_reason: lockedReason.trim() } : {}),
-          });
-          tagged += 1;
+          recs.push(await queuePhoto({
+            blob: file,
+            mimeType: file.type || "image/jpeg",
+            dailyReportId: id,
+            projectId: project.id,
+            activityRowId: row.id,
+            // Stable schedule task id — lets the drain re-find the real
+            // grid row when this photo was taken on an offline-created
+            // report whose provisional row ids never reach the server.
+            taskId: row.schedule_activity_id || null,
+            photoClass: "progress",
+            addReason: locked ? lockedReason.trim() : null,
+            captureSource: "manual_upload",
+          }));
+        } catch (qe) {
+          // The real reason (25MB cap / memory full), never a network error.
+          hardErr = qe;
+        }
+      }
+      const known = new Set((photos || []).map((p) => p.id));
+      for (const rec of recs) {
+        try {
+          const res = await uploadQueuedPhotoNow(api, rec.id);
+          if (res.status === "uploaded" || res.status === "synced") {
+            // Same photo already on this report: say so (finding 44).
+            if (res.alreadyUploaded && res.photoId && known.has(res.photoId)) already += 1;
+            else tagged += 1;
+          } else if (res.status === "held") {
+            queued += 1;
+          } else if (rec._memoryOnly) memOnly += 1;
+          else queued += 1;
         } catch (e) {
-          // No response object => network/offline. Never lose the photo:
-          // queue it (tagged to THIS activity) for a reconnect drain.
-          // queuePhoto itself can no longer throw for storage reasons —
-          // it falls back to an in-session memory queue (round 5).
-          if (!e?.response) {
-            try {
-              const rec = await queuePhoto({
-                blob: file,
-                mimeType: file.type || "image/jpeg",
-                dailyReportId: id,
-                projectId: project.id,
-                activityRowId: row.id,
-                // Stable schedule task id — lets the drain re-find the real
-                // grid row when this photo was taken on an offline-created
-                // report whose provisional row ids never reach the server.
-                taskId: row.schedule_activity_id || null,
-                photoClass: "progress",
-              });
-              if (rec && rec._memoryOnly) memOnly += 1;
-              else queued += 1;
-              continue;
-            } catch (qe) {
-              // Surface the REAL reason (25MB cap / memory full) — not the
-              // original network error, which read as an offline bug.
-              hardErr = qe;
-              continue;
-            }
-          }
           hardErr = e;
         }
       }
     } finally { setPhotoBusy(false); }
+    if (already > 0) {
+      toast.info(already === 1 ? "This photo is already on the report."
+        : `${already} of these photos are already on the report.`);
+      reload();
+    }
     if (queued > 0) {
       toast(`${queued} photo${queued === 1 ? "" : "s"} saved — will upload when you reconnect.`);
     }
@@ -6243,7 +6376,7 @@ function GuidedDrFlow({
       if (!handleLockedAddError(hardErr, "photo")) {
         toast.error(formatErr(hardErr, "Photo upload"));
       }
-    } else if (tagged === 0 && queued === 0 && memOnly === 0) {
+    } else if (tagged === 0 && queued === 0 && memOnly === 0 && already === 0) {
       toast.error("Upload failed — try again.");
     }
   };
@@ -6635,6 +6768,9 @@ function GuidedDrFlow({
               className="dr-flow-note-input"
               disabled={locked && !lockedReasonOk}
               disabledHint="Enter the edit reason at the top to change this note"
+              draftKey={r.id}
+              onKeep={(t) => enqueueRequest({ method: "PATCH", url: `/daily-report-activities/${r.id}`,
+                data: { notes: t, ...(locked && lockedReasonOk ? { edit_reason: lockedReason.trim() } : {}) } })}
               onSave={(t) => updateRow(r.id, { notes: t })} />
           </div>
 
@@ -6994,38 +7130,10 @@ function FlowPhotoTile({ photo, pinned, onTogglePin, onEnlarge, onDelete, deleti
   );
 }
 
-// Full-screen enlarge for one photo, with a delete control.
-function FlowLightbox({ photo, onClose, onDelete, canEdit, deleting }) {
-  const [src, setSrc] = useState(null);
-  useEffect(() => {
-    if (!photo) { setSrc(null); return undefined; }
-    let cancelled = false; let blobUrl = null;
-    const stop = new AbortController();
-    loadViewable(api, "photo", photo.id, { signal: stop.signal })
-      .then((blob) => { if (cancelled) return; blobUrl = URL.createObjectURL(blob); setSrc(blobUrl); })
-      .catch(() => {});
-    return () => { cancelled = true; stop.abort(); if (blobUrl) URL.revokeObjectURL(blobUrl); };
-  }, [photo]);
-  if (!photo) return null;
-  return (
-    <div className="dr-flow-lb" data-testid="dr-flow-lightbox"
-      onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <div className="dr-flow-lb-bar">
-        {canEdit && (
-          <button type="button" className="dr-flow-lb-del" data-testid="dr-flow-lightbox-del"
-            disabled={deleting} onClick={() => onDelete(photo.id)}>
-            {deleting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Trash2 className="h-4 w-4" />} Delete
-          </button>
-        )}
-        <button type="button" className="dr-flow-lb-close" data-testid="dr-flow-lightbox-close"
-          onClick={onClose} aria-label="Close">Close</button>
-      </div>
-      <div className="dr-flow-lb-img" onClick={onClose}>
-        {src ? <img src={src} alt={photo.caption || ""} /> : <Loader2 className="h-6 w-6 animate-spin" style={{ color: "#fff" }} />}
-      </div>
-    </div>
-  );
-}
+// Full-screen enlarge for one photo, with a delete control: the viewer the
+// desktop report and the Photos page use too (components/dr/PhotoLightbox,
+// 44 px buttons).
+const FlowLightbox = PhotoLightbox;
 
 // spec #8 — Export control in the DR detail header within the guided flow
 // (landing + review). Uses the shared ExportDropdown with the DR's own
@@ -8007,10 +8115,17 @@ function FlowCrewForm({ id, project, report, activity, grid, addReason, onSaved,
     let off = false;
     if (!project?.id) return undefined;
     const cached = cachedCrewCompanies(project.id, asOfDay);
-    if (cached) setSubs(cached);
-    loadCrewCompanies(project.id, { fresh: true, asOf: asOfDay }).then((c) => { if (!off && c) setSubs(c); });
+    if (cached) { setSubs(cached); setSubsState("ok"); }
+    loadCrewCompanies(project.id, { fresh: true, asOf: asOfDay }).then((c) => {
+      if (off) return;
+      if (c) { setSubs(c); setSubsState("ok"); }
+      // No list and none kept from before: say it could not be loaded,
+      // never "No subcontractors yet" (12/08/2026 finding 43).
+      else setSubsState((s) => (s === "ok" ? s : "failed"));
+    });
     return () => { off = true; };
   }, [project?.id, asOfDay]);
+  const [subsState, setSubsState] = useState("loading"); // "loading" | "ok" | "failed"
   const applyCompany = (name, list) => {
     const f = crewFill(list, name, { names, headcount, hours, trade, auto: filled.auto, asOf: asOfDay });
     if (!f) return;
@@ -8076,7 +8191,15 @@ function FlowCrewForm({ id, project, report, activity, grid, addReason, onSaved,
                 <button type="button" className="dr-flow-chip" data-testid="dr-flow-crew-company-more"
                   onClick={() => setShowAllCos(true)}>Show all {matches.length}</button>
               )}
-              {subs.length === 0 && <span className="dr-flow-muted-note">No subcontractors yet. Add them on the Subcontractors page to pick here, or type the company name.</span>}
+              {subs.length === 0 && subsState === "ok" && <span className="dr-flow-muted-note">No subcontractors yet. Add them on the Subcontractors page to pick here, or type the company name.</span>}
+              {subs.length === 0 && subsState === "loading" && <span className="dr-flow-muted-note">Loading your subcontractor list…</span>}
+              {subs.length === 0 && subsState === "failed" && (
+                <span className="dr-flow-muted-note" data-testid="dr-flow-crew-company-unavailable">
+                  {typeof navigator !== "undefined" && navigator.onLine === false
+                    ? "Couldn't load your subcontractor list while offline. Type the company name."
+                    : "Couldn't load your subcontractor list. Type the company name."}
+                </span>
+              )}
               {subs.length > 0 && q && matches.length === 0 && (
                 <span className="dr-flow-muted-note">No company on the list matches — the name you typed will be used.</span>
               )}
@@ -8151,7 +8274,7 @@ function FlowUnplannedForm({ id, locked, lockedReason, onSaved, onCancel }) {
     if (locked && !isAddReasonValid(effectiveReason)) {
       return toast.error(carried
         ? "Enter the edit reason at the top of the activity screen first."
-        : `Add reason required (min ${ADD_REASON_MIN} chars) on a locked DR.`);
+        : LOCKED_REASON_SHORT_TEXT);
     }
     setBusy(true);
     try {

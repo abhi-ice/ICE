@@ -1,0 +1,64 @@
+/* Phone daily report: every control at least 44 x 44 px, and long words
+   wrap (12/08/2026 findings 41 and 46). Phones only: desktop is unchanged.
+   "body" in front of each rule makes it win over the older phone rules in
+   index.css without !important. */
+@media (max-width: 767.98px) {
+  /* Activity screen: close (back to the start screen) */
+  body .dr-flow-steps-x { min-width: 44px; min-height: 44px; }
+
+  /* Report start screen: back to the list */
+  body .dr-flow-back[data-testid="dr-flow-back-list"] { min-height: 44px; min-width: 44px; }
+
+  /* Export menu button on the start screen and on Review */
+  body .dr-flow [data-testid^="dr-flow"][data-testid$="-toggle"] { min-height: 44px; min-width: 44px; }
+
+  /* Open delays carried from earlier reports: Resolve */
+  body [data-testid^="carried-delay-resolve-"] { min-height: 44px; }
+
+  /* Issue chips (Delay, RFI, Safety, QC, Delivery, Coord) */
+  body .dr-flow-qa { min-height: 44px; padding-left: 13px; padding-right: 13px; }
+
+  /* Weather condition, company and trade chips */
+  body .dr-flow-chip { min-height: 44px; }
+
+  /* Review: edit pencil */
+  body .dr-flow-rev-edit { min-width: 44px; min-height: 44px; }
+
+  /* Photo tiles: bigger tiles so the pin and delete buttons can be 44 px
+     (a small round mark in the corner, the rest of the 44 px is clear) */
+  body .dr-flow-thumb, body .dr-flow-thumb-add { width: 96px; height: 96px; }
+  body .dr-flow-thumb-pin, body .dr-flow-thumb-del {
+    width: 44px; height: 44px; top: 0; border-radius: 0;
+    background: transparent; color: #e2e8f0;
+  }
+  body .dr-flow-thumb-pin { left: 0; }
+  body .dr-flow-thumb-del { right: 0; }
+  body .dr-flow-thumb-pin::before, body .dr-flow-thumb-del::before {
+    content: ""; position: absolute; top: 5px; width: 24px; height: 24px; border-radius: 999px;
+    background: rgba(15, 23, 42, .74); z-index: -1;
+  }
+  body .dr-flow-thumb-pin::before { left: 5px; }
+  body .dr-flow-thumb-del::before { right: 5px; background: rgba(190, 18, 60, .82); }
+  body .dr-flow-thumb-pin.on::before { background: #10b981; }
+  body .dr-flow-thumb-pin.on { color: #04121c; }
+  body .dr-flow-thumb-pin > svg, body .dr-flow-thumb-del > svg {
+    position: absolute; top: 11px;
+  }
+  body .dr-flow-thumb-pin > svg { left: 11px; }
+  body .dr-flow-thumb-del > svg { right: 11px; }
+
+  /* Crew "+ Add" and the photo review button on the activity screen */
+  body [data-testid="dr-flow-crew-add"], body .dr-flow-ai-row .dr-flow-ai-run,
+  body [data-testid="dr-flow-ai-run"] { min-height: 44px; }
+
+  /* Reports list: New daily report, Upload template, each report card's
+     open button, delete icon */
+  body [data-testid="dr-new-button"], body [data-testid="dr-upload-template-button"] { min-height: 44px; }
+  body [data-testid^="open-dr-m-"] { min-height: 44px; }
+  body [data-testid^="delete-dr-m-"] { min-width: 44px; min-height: 44px; }
+
+  /* A very long unbroken word in an activity name wraps instead of being
+     cut off at the right edge */
+  body .dr-flow-actname, body .dr-flow-subline, body .dr-flow-rev-name,
+  body .dr-flow-big-t, body .dr-flow-big-s { overflow-wrap: anywhere; word-break: break-word; min-width: 0; }
+}
