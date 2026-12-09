@@ -21,6 +21,7 @@ import JigsawField from "./JigsawField";
 import FieldLabel from "./FieldLabel";
 import { getUser } from "../../lib/auth";
 import { EDIT_REQUEST_NEEDED_TEXT } from "../../lib/drPermissions";
+import { lockedReasonText, OUTCOME_ONLY_NO_REASON } from "../../lib/lockedReportText";
 import { whenOnReportDay } from "../../lib/dateUtil";
 
 const CHANNELS = ["email", "phone", "in_person", "formal_letter",
@@ -166,14 +167,14 @@ export default function CoordinationEventForm({ projectId, initial, linkedDailyR
     // for admin/PM is the safety net.
     if (isLocked && !initial?.id && !coordIsReasonValid(lockedAddReason)) {
       toast.error(
-        `Add reason required (min ${COORD_REASON_MIN} chars) when logging a coordination event on a locked daily report.`,
+        lockedReasonText(COORD_REASON_MIN),
       );
       return;
     }
     // Bug #54 -- field-edit gate for locked-DR coordination events.
     if (needsEditReason && !editReasonValid) {
       toast.error(
-        `Edit reason required (min ${COORD_REASON_MIN} chars) for field changes on a locked daily report. Outcome-only changes are exempt.`,
+        lockedReasonText(COORD_REASON_MIN, OUTCOME_ONLY_NO_REASON),
       );
       return;
     }
@@ -436,7 +437,7 @@ export default function CoordinationEventForm({ projectId, initial, linkedDailyR
             rows={2}
             value={editReason}
             onChange={(e) => setEditReason(e.target.value)}
-            placeholder="Why this edit is needed (min 10 chars)"
+            placeholder="Why this change is needed (at least 10 characters)"
             className="mt-1 w-full p-2 rounded border border-slate-200 text-sm" />
           <div className="text-xs text-slate-500 text-right">
             {(editReason || "").trim().length} / {COORD_REASON_MIN} min
@@ -462,9 +463,9 @@ export default function CoordinationEventForm({ projectId, initial, linkedDailyR
             || (needsEditReason && !editReasonValid)}
           title={
             isLocked && !initial?.id && !coordIsReasonValid(lockedAddReason)
-              ? `Add reason required (min ${COORD_REASON_MIN} chars) on a locked DR.`
+              ? lockedReasonText(COORD_REASON_MIN)
               : (needsEditReason && !editReasonValid
-                ? `Edit reason required (min ${COORD_REASON_MIN} chars) for field changes on a locked DR.`
+                ? lockedReasonText(COORD_REASON_MIN, OUTCOME_ONLY_NO_REASON)
                 : undefined)
           }
           className="h-9 px-4 rounded bg-blue-600 text-white text-sm hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed">
@@ -472,7 +473,7 @@ export default function CoordinationEventForm({ projectId, initial, linkedDailyR
             ? "Saving…"
             : (initial?.id
                 ? "Save changes"
-                : (isLocked ? "Log event (post-submit)" : "Log event"))}
+                : (isLocked ? "Log event on submitted report" : "Log event"))}
         </button>
       </div>
     </div>

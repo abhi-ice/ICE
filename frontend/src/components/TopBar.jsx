@@ -1,8 +1,9 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { ChevronDown, LogOut, User2, Trash2, Sun, Moon, Building2, Menu } from "lucide-react";
 import { getUser, getTenant, clearAuth } from "../lib/auth";
 import { toast } from "./ui/sonner";
-import { useProjects } from "../lib/projects";
+import { useProjects, followProjectOf } from "../lib/projects";
+import { subscribeDailyReportId } from "../lib/copilotContext";
 import { useTheme } from "../lib/theme";
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem,
@@ -24,6 +25,16 @@ export default function TopBar({ navOpen = false, onToggleNav }) {
   const [tenant] = useState(getTenant());
   const { projects, activeId, setActiveId } = useProjects();
   const { theme, toggle: toggleTheme } = useTheme();
+
+  // Regression 12/08/2026 (#17): when a daily report is open, the project
+  // picker shows that report's project (a link can open a report from a
+  // project other than the one chosen here).
+  useEffect(() => subscribeDailyReportId((drId) => {
+    if (!drId || String(drId).startsWith("offline-")) return;
+    api.get(`/daily-reports/${drId}`)
+      .then(({ data }) => { if (data?.project_id) followProjectOf(data.project_id); })
+      .catch(() => { /* the report page shows its own error */ });
+  }), []);
 
   const initials = (user?.full_name || "U")
     .split(" ")
@@ -96,13 +107,9 @@ export default function TopBar({ navOpen = false, onToggleNav }) {
       <div className="flex-1 max-md:hidden" aria-hidden="true" />
 
       <div className="flex items-center gap-2.5">
-        {/* v4: subtle save-state indicator (placeholder until wired to
-            DR autosave state — for now indicates the app is healthy). */}
-        <div className="v4-save-state hidden lg:inline-flex max-lg:!hidden" title="Your work is auto-saved">
-          <span className="dot"></span>
-          <span>All changes saved</span>
-        </div>
-
+        {/* Regression 12/08/2026 (#17, #56): the fixed "All changes saved"
+            label was never connected to real saving, so it could say
+            "saved" while a change was still waiting. Removed. */}
         {/* v4: light/dark theme toggle */}
         <button
           data-testid="theme-toggle"

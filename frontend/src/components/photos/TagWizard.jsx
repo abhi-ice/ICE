@@ -18,6 +18,7 @@ import { toast } from "../ui/sonner";
 import { isDrActivityComplete } from "../../lib/taskCompletion";
 import { localTodayISO } from "../../lib/dateUtil";
 import { EDIT_REQUEST_NEEDED_TEXT } from "../../lib/drPermissions";
+import { lockedReasonText } from "../../lib/lockedReportText";
 
 // Map AI-suggested event type values to the wizard's EVENT_TYPES.value.
 // AI returns "qc_issue" / "safety_event" / etc.; wizard fields are
@@ -272,7 +273,7 @@ export default function TagWizard({ open, onOpenChange, tray, projectId, onTagge
       if (isLocked) {
         if (!tagIsReasonValid(lockedAddReason)) {
           toast.error(
-            `Add reason required (min ${TAG_REASON_MIN} chars) when tagging a photo on a locked daily report.`,
+            lockedReasonText(TAG_REASON_MIN),
           );
           setBusy(false);
           return;
@@ -281,7 +282,7 @@ export default function TagWizard({ open, onOpenChange, tray, projectId, onTagge
       }
       const res = await api.post("/photo-tags", payload);
       toast.success(lockedAddReason
-        ? "Photo tagged (post-submit). Audit chain captured."
+        ? "Photo tagged. The change is kept in the report's history."
         : "Photo tagged");
       onTagged?.(res.data);
       onOpenChange(false);

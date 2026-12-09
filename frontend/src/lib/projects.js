@@ -13,6 +13,26 @@ export function setActiveProjectId(id) {
   window.dispatchEvent(new Event("ice:active_project_changed"));
 }
 
+// Regression 12/08/2026 (#17): the top-bar project picker kept showing the
+// previously picked project while a report from another project was open
+// (for example through a link). followProjectOf() switches the picker to
+// the open record's project; the switch is marked so the page that owns
+// the open record (Daily reports) knows not to close it, which it does for
+// a switch the user makes in the picker.
+let followTarget = null;
+export function followProjectOf(projectId) {
+  if (!projectId || projectId === getActiveProjectId()) return false;
+  followTarget = projectId;
+  setActiveProjectId(projectId);
+  return true;
+}
+/** True (once) when the switch to `id` came from followProjectOf. */
+export function consumeFollowSwitch(id) {
+  if (!id || followTarget !== id) return false;
+  followTarget = null;
+  return true;
+}
+
 export function useProjects() {
   const [projects, setProjects] = useState([]);
   const [loading, setLoading] = useState(true);

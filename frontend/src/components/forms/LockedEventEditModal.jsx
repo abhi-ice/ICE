@@ -35,6 +35,7 @@ import JigsawField from "./JigsawField";
 import FieldLabel from "./FieldLabel";
 import { getUser } from "../../lib/auth";
 import { EDIT_REQUEST_NEEDED_TEXT } from "../../lib/drPermissions";
+import { lockedReasonText, STATUS_ONLY_NO_REASON, LOCKED_EDIT_BANNER } from "../../lib/lockedReportText";
 // CPM Part J-6 (2026-05-15) -- per-task RFI impact input. Rendered
 // via FieldEditor when a field carries type: "per_task_impacts".
 import PerTaskImpactsInput from "./PerTaskImpactsInput";
@@ -194,8 +195,7 @@ export default function LockedEventEditModal({
     }
     if (reasonRequired && !reasonValid) {
       toast.error(
-        `Edit reason must be at least ${REASON_MIN} characters for field changes. ` +
-        `Status-only changes (close / resolve) are exempt.`,
+        lockedReasonText(REASON_MIN, STATUS_ONLY_NO_REASON),
       );
       return;
     }
@@ -217,8 +217,8 @@ export default function LockedEventEditModal({
       await api.patch(patchUrl, body);
       toast.success(
         isFieldEdit
-          ? "Edit saved. Audit log captured before/after."
-          : "Status updated. Audit log captured the transition.",
+          ? "Change saved. It is kept in the report's history."
+          : "Status updated. It is kept in the report's history.",
       );
       onSaved?.();
       close();
@@ -261,7 +261,7 @@ export default function LockedEventEditModal({
       const status = e.response?.status;
       const detail = e.response?.data?.detail;
       if (status === 409) {
-        toast.error(detail || "You already have a pending request for this DR.");
+        toast.error(detail || "You already have a request waiting for this report.");
       } else {
         toast.error(detail?.message || detail || e.message || "Request failed");
       }
@@ -274,28 +274,22 @@ export default function LockedEventEditModal({
         <DialogHeader>
           <DialogTitle>
             {mode === "edit"
-              ? (title || `Edit ${eventType} (post-submit)`)
+              ? (title || `Edit ${eventType}`)
               : `Request edit access for this ${eventType}`}
           </DialogTitle>
         </DialogHeader>
         {mode === "edit" ? (
           <div className="space-y-3 text-sm">
             <div className="bg-amber-50 border border-amber-200 rounded p-2 text-xs text-amber-900">
-              <div className="font-semibold mb-1">Edit posture — post-submit window</div>
-              <p>
-                The parent daily report is locked. Your edit will be
-                captured in the audit log with before/after snapshots and
-                surfaced in the TIA. {reasonRequired
-                  ? `Reason is required (min ${REASON_MIN} characters) for field changes.`
-                  : `Status-only changes (resolve / close / answer) are exempt from the reason requirement -- the status-specific note field replaces it for audit purposes.`
+              <div className="font-semibold mb-1">Changing a submitted report</div>
+              <p data-testid="locked-edit-reason-hint">
+                {reasonRequired
+                  ? lockedReasonText(REASON_MIN)
+                  : STATUS_ONLY_NO_REASON + " The note you type with the status is kept instead."
                 }
               </p>
-              <p className="mt-1">
-                As the report's author you can change it at any time, even
-                after it is approved; it stays approved and this change is
-                kept in its history. To add something that was missed
-                (a delay, RFI, quality or safety item, delivery, photo or
-                activity row), use the add button on that section.
+              <p className="mt-1" data-testid="locked-edit-banner">
+                {LOCKED_EDIT_BANNER}
               </p>
             </div>
             {fields.map((f) => (
@@ -314,8 +308,8 @@ export default function LockedEventEditModal({
               <textarea data-testid="locked-edit-reason" maxLength={500}
                 value={reason} onChange={(e) => setReason(e.target.value)}
                 placeholder={reasonRequired
-                  ? `Why this edit is needed (min ${REASON_MIN} characters).`
-                  : `Optional: explain the resolve/close. Will be appended to the audit row alongside the note field.`
+                  ? `Why this change is needed (at least ${REASON_MIN} characters).`
+                  : `Optional: why you are closing or resolving it. Kept in the report's history with the note.`
                 }
                 className="w-full p-2 rounded border border-slate-200 text-sm h-20" />
               <div className="text-xs text-slate-500 text-right">
@@ -339,7 +333,7 @@ export default function LockedEventEditModal({
                   !hasAnyChange
                     ? "No changes to save."
                     : (!reasonOk
-                      ? `Edit reason must be at least ${REASON_MIN} characters for field changes.`
+                      ? lockedReasonText(REASON_MIN)
                       : undefined)
                 }
                 className="bg-blue-600 hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed">
@@ -358,7 +352,7 @@ export default function LockedEventEditModal({
               <FieldLabel className="field-label" required>Why do you need to edit?</FieldLabel>
               <textarea data-testid="locked-edit-request-reason" maxLength={500}
                 value={requestReason} onChange={(e) => setRequestReason(e.target.value)}
-                placeholder={`Describe what you need to fix (min ${REASON_MIN} characters).`}
+                placeholder={`Describe what you need to fix (at least ${REASON_MIN} characters).`}
                 className="w-full p-2 rounded border border-slate-200 text-sm h-24" />
               <div className="text-xs text-slate-500 text-right">
                 {(requestReason || "").trim().length} / {REASON_MIN} min

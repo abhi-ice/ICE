@@ -18,6 +18,7 @@ import { formatDateDisplay, taskSlipDays } from "../lib/dateUtil";
 import { dayIndex as ganttDayIndex, shiftIsoDate, barGeometry } from "../lib/ganttMath";
 import { canWriteSchedule } from "../lib/scheduleEdit";
 import { useCurrentUser } from "../lib/drPermissions";
+import { canManageProjects } from "../lib/rolePermissions";
 
 const DAY_PX = 32; // pixels per day in Gantt
 const ROW_H = 32;
@@ -42,7 +43,12 @@ const isPaperwork = (t) => PAPERWORK_CATEGORIES.has(t.work_category);
 export default function Lookahead() {
   const { activeId, projects } = useProjects();
   // 2026-11-30: only the schedule write roles can drag bars to reschedule.
-  const canEditSchedule = canWriteSchedule(useCurrentUser()?.role);
+  const lookaheadUser = useCurrentUser();
+  const canEditSchedule = canWriteSchedule(lookaheadUser?.role);
+  // Regression 12/08/2026 #23: only an admin or project manager may upload
+  // the client's look-ahead form (the server refuses everyone else), so
+  // "Upload client template" is hidden from other roles.
+  const canUploadClientTemplate = canManageProjects(lookaheadUser);
   const [days, setDays] = useState(14);
   const [rows, setRows] = useState([]);
   const [view, setView] = useState("list");
@@ -247,7 +253,7 @@ export default function Lookahead() {
             <CalendarRange className="h-5 w-5 text-blue-600" />
             <h1 className="text-2xl font-semibold tracking-tight">{days}-day lookahead</h1>
           </div>
-          <p className="text-sm text-slate-500">Date-bounded query · {fieldCount} field activities{paperCount ? ` · ${paperCount} paperwork` : ""}</p>
+          <p className="text-sm text-slate-500" data-testid="lookahead-range-label">{days % 7 === 0 ? `Next ${days / 7} week${days === 7 ? "" : "s"}` : `Next ${days} days`} · {fieldCount} field activities{paperCount ? ` · ${paperCount} paperwork` : ""}</p>
         </div>
         <div className="flex max-md:flex-wrap items-center gap-2">
           {[7, 14, 21, 28].map((d) => (
@@ -298,6 +304,7 @@ export default function Lookahead() {
             filenameHint={(fmt) => `lookahead_${(activeId || "").slice(0, 8)}.${fmt.replace(/^(grid|client)-/, "")}`}
             disabled={!activeId}
           />
+          {(clientTemplate || canUploadClientTemplate) && (
           <Link
             to={activeId ? `/projects/${activeId}/lookahead-template` : "#"}
             data-testid="lookahead-client-template-link"
@@ -306,6 +313,7 @@ export default function Lookahead() {
           >
             {clientTemplate ? "Client template" : "Upload client template"}
           </Link>
+          )}
         </div>
       </div>
 

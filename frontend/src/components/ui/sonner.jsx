@@ -2,29 +2,49 @@ import { useTheme } from "next-themes"
 import { Toaster as Sonner, toast } from "sonner"
 
 // Round 4 (2026-07-06) — error prompts, field-tested rules:
-//   * NEVER auto-dismiss: the super reads it and closes it (X) when done.
-//     Success/info toasts keep their normal timed dismissal.
 //   * Clearly distinct from the green action buttons (richColors renders
-//     errors on a red surface) and positioned TOP-center on phones so they
-//     can't hide behind the sticky footer buttons.
-//   * Minimal: same compact toast, just persistent + closable.
+//     errors on a red surface), always with a close (X) button.
+//   * Minimal: same compact toast.
 // Patching toast.error on the sonner module instance covers every caller —
 // including files importing { toast } from "sonner" directly.
-const _error = toast.error.bind(toast);
-toast.error = (message, opts = {}) => _error(message, {
-  duration: Infinity,
-  closeButton: true,
-  ...opts,
-});
+//
+// Regression 12/08/2026 #42: on phones an error that never went away sat on
+// top of the enlarged photo's Delete / Close bar and the activity screen's
+// close X, and taps went to the message instead. Now, on phones:
+//   * messages appear at the top but BELOW the header area
+//     (PHONE_TOP_OFFSET), clear of the top bars of full-screen views and of
+//     the Submit / Export bars at the bottom;
+//   * an error closes by itself after PHONE_ERROR_DURATION_MS (long enough
+//     to read a one-line message) and can still be closed with X or swiped.
+// On desktop, errors still stay until closed (bottom-right, where they cover
+// no page controls; the daily-report bottom bar lifts them, see index.css).
+export const PHONE_QUERY = "(max-width: 767.98px)";
+export const PHONE_ERROR_DURATION_MS = 8000;
+export const PHONE_TOP_OFFSET = "calc(env(safe-area-inset-top, 0px) + 76px)";
 
-const IS_PHONE = typeof window !== "undefined"
-  && typeof window.matchMedia === "function"
-  && window.matchMedia("(max-width: 767.98px)").matches;
+export function isPhoneScreen() {
+  return typeof window !== "undefined"
+    && typeof window.matchMedia === "function"
+    && window.matchMedia(PHONE_QUERY).matches;
+}
+
+/** Options every error toast gets (the caller's own options win). */
+export function errorToastOptions(opts = {}, phone = isPhoneScreen()) {
+  return {
+    duration: phone ? PHONE_ERROR_DURATION_MS : Infinity,
+    closeButton: true,
+    ...opts,
+  };
+}
+
+const _error = toast.error.bind(toast);
+toast.error = (message, opts = {}) => _error(message, errorToastOptions(opts));
 
 const Toaster = ({
   ...props
 }) => {
   const { theme = "system" } = useTheme()
+  const phone = isPhoneScreen();
 
   return (
     <Sonner
@@ -32,7 +52,10 @@ const Toaster = ({
       className="toaster group"
       richColors
       closeButton
-      position={IS_PHONE ? "top-center" : "bottom-right"}
+      position={phone ? "top-center" : "bottom-right"}
+      // Sonner uses mobileOffset below 600px wide and offset above it.
+      mobileOffset={phone ? { top: PHONE_TOP_OFFSET } : undefined}
+      offset={phone ? { top: PHONE_TOP_OFFSET } : undefined}
       toastOptions={{
         classNames: {
           toast:

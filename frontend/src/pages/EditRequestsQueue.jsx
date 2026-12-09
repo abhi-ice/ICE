@@ -1,17 +1,19 @@
 // Addition 4 -- Admin/PM approval queue for edit requests. Since
-// 12/07/2026 a report's author may change their own submitted or approved
-// report at any time (with a reason), so requests are rarely needed; the
-// queue stays for older requests and special cases. Each request shows: requester, DR date, event type +
+// 12/09/2026 every daily-report writer role may change any report on its
+// project at any time (with a reason on a submitted or approved report),
+// so requests are rarely needed; the queue stays for older requests and
+// keeps a record of them. Each request shows: requester, DR date, event type +
 // id, reason, time-since-filed, Approve/Deny buttons.
 //
 // Non-admin users see this page filtered to their OWN requests
 // (read-only -- approve/deny disabled).
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { Check, X, Clock, ListChecks, RefreshCw } from "lucide-react";
+import { Check, X, ListChecks, RefreshCw } from "lucide-react";
 import api from "../lib/api";
 import { toast } from "../components/ui/sonner";
 import { Button } from "../components/ui/button";
+import { EDIT_REQUESTS_PAGE_TEXT, EDIT_REQUEST_APPROVED_TEXT } from "../lib/lockedReportText";
 
 const STATUS_FILTERS = [
   { value: "pending", label: "Pending" },
@@ -21,7 +23,7 @@ const STATUS_FILTERS = [
 ];
 
 const EVENT_LABEL = {
-  delay: "Delay", rfi: "RFI", qc: "QC issue", safety: "Safety event",
+  delay: "Delay", rfi: "RFI", qc: "Quality issue", safety: "Safety event",
   photo: "Photo", coordination: "Coordination", delivery: "Delivery",
   activity: "Grid activity",
 };
@@ -68,11 +70,12 @@ export default function EditRequestsQueue() {
         review_note: (noteByRow[id] || "").trim() || null,
       });
       toast.success(action === "approve"
-        ? "Request approved. The person who asked can now make the change."
+        ? EDIT_REQUEST_APPROVED_TEXT
         : "Request denied.");
       reload();
     } catch (e) {
-      toast.error(e.response?.data?.detail?.message || e.response?.data?.detail || `${action} failed`);
+      toast.error(e.response?.data?.detail?.message || e.response?.data?.detail
+        || (action === "approve" ? "Could not approve the request." : "Could not deny the request."));
     } finally {
       setBusyById((p) => { const n = new Set(p); n.delete(id); return n; });
     }
@@ -87,11 +90,8 @@ export default function EditRequestsQueue() {
             <ListChecks className="h-5 w-5 text-slate-700" />
             <h1 className="text-xl font-semibold text-slate-800">Edit requests</h1>
           </div>
-          <p className="text-sm text-slate-500 page-desc">
-            Requests to change a daily report that was already submitted.
-            The person who wrote a report can change it at any time with a
-            reason, so they don't need a request. Approving one lets the
-            person who asked make the change for the next hour.
+          <p className="text-sm text-slate-500 page-desc" data-testid="edit-requests-desc">
+            {EDIT_REQUESTS_PAGE_TEXT}
           </p>
         </div>
         <button data-testid="edit-requests-reload" onClick={reload}
@@ -120,7 +120,7 @@ export default function EditRequestsQueue() {
             <tr>
               <th>Filed</th>
               <th>Requester</th>
-              <th>DR / event</th>
+              <th>Daily report / item</th>
               <th>Reason</th>
               <th>Status</th>
               <th>Reviewer notes / actions</th>
@@ -129,16 +129,12 @@ export default function EditRequestsQueue() {
           <tbody>
             {rows.map((r) => {
               const isPending = r.status === "pending";
-              const expired = (
-                r.status === "approved"
-                && r.edit_window_expires_at
-                && new Date(r.edit_window_expires_at).getTime() < Date.now()
-              );
+              // No time window any more (12/09/2026): an approved request
+              // is simply "approved", never "expired".
               const statusPill = isPending ? "pill-amber"
-                : r.status === "approved" && !expired ? "pill-green"
-                : r.status === "approved" ? "pill-slate"  // expired
+                : r.status === "approved" ? "pill-green"
                 : "pill-red";
-              const statusText = expired ? "expired" : r.status;
+              const statusText = r.status;
               return (
                 <tr key={r.id} data-testid={`edit-request-row-${r.id}`}>
                   <td className="text-xs whitespace-nowrap">
@@ -151,7 +147,7 @@ export default function EditRequestsQueue() {
                       {EVENT_LABEL[r.event_type] || r.event_type}
                     </Link>
                     <div className="text-xs text-slate-400 font-mono">
-                      DR {r.daily_report_id?.slice(0, 8)} · ev {r.event_id?.slice(0, 8)}
+                      Report {r.daily_report_id?.slice(0, 8)} · item {r.event_id?.slice(0, 8)}
                     </div>
                   </td>
                   <td className="text-xs max-w-[320px]"
@@ -186,12 +182,6 @@ export default function EditRequestsQueue() {
                       <div className="text-xs text-slate-500 space-y-0.5">
                         <div>By {r.reviewed_by?.slice(0, 8) || "—"} · {_ageLabel(r.reviewed_at)}</div>
                         {r.review_note && <div className="italic">"{r.review_note}"</div>}
-                        {r.status === "approved" && (
-                          <div className="font-mono text-xs">
-                            <Clock className="inline h-3 w-3 mr-0.5" />
-                            window {expired ? "expired" : "expires"} {_ageLabel(r.edit_window_expires_at)}
-                          </div>
-                        )}
                       </div>
                     )}
                   </td>

@@ -24,6 +24,7 @@ import JigsawField from "./JigsawField";
 import FieldLabel from "./FieldLabel";
 import { getUser } from "../../lib/auth";
 import { EDIT_REQUEST_NEEDED_TEXT } from "../../lib/drPermissions";
+import { lockedReasonText, STATUS_ONLY_NO_REASON } from "../../lib/lockedReportText";
 import { sectionLabel } from "../../lib/sectionLabel";
 // Bucket D Corrective (2026-05-08) -- DrActivityPicker import removed.
 // The duplicate "Affected activities (optional)" picker that briefly
@@ -283,7 +284,7 @@ export default function DelayForm({ projectId, reportDate, dailyReportId, initia
     // safety net but the UI insists every add captures intent.
     if (isLocked && !initial?.id && !isReasonValid(lockedAddReason)) {
       toast.error(
-        `Add reason required (min ${REASON_MIN} chars) when logging a delay on a locked daily report.`,
+        lockedReasonText(REASON_MIN),
       );
       return;
     }
@@ -292,7 +293,7 @@ export default function DelayForm({ projectId, reportDate, dailyReportId, initia
     // through Bug #49's exemption and don't need a reason.
     if (needsEditReason && !editReasonValid) {
       toast.error(
-        `Edit reason required (min ${REASON_MIN} chars) for field changes on a locked daily report. Status-only changes (resolve/close) are exempt.`,
+        lockedReasonText(REASON_MIN, STATUS_ONLY_NO_REASON),
       );
       return;
     }
@@ -610,7 +611,7 @@ export default function DelayForm({ projectId, reportDate, dailyReportId, initia
             rows={2}
             value={editReason}
             onChange={(e) => setEditReason(e.target.value)}
-            placeholder="Why this edit is needed (min 10 chars)"
+            placeholder="Why this change is needed (at least 10 characters)"
             className="mt-1 w-full p-2 rounded border border-slate-200 text-sm" />
           <div className="text-xs text-slate-500 text-right">
             {(editReason || "").trim().length} / {REASON_MIN} min
@@ -631,15 +632,15 @@ export default function DelayForm({ projectId, reportDate, dailyReportId, initia
             || (needsEditReason && !editReasonValid)}
           title={
             isLocked && !initial?.id && !isReasonValid(lockedAddReason)
-              ? `Add reason required (min ${REASON_MIN} chars) on a locked DR.`
+              ? lockedReasonText(REASON_MIN)
               : (needsEditReason && !editReasonValid
-                ? `Edit reason required (min ${REASON_MIN} chars) for field changes on a locked DR.`
+                ? lockedReasonText(REASON_MIN, STATUS_ONLY_NO_REASON)
                 : undefined)
           }
           className="h-9 px-4 rounded bg-blue-600 text-white text-sm hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed">
           {initial?.id
             ? "Save changes"
-            : (isLocked ? "Add delay (post-submit)" : "Add delay")}
+            : (isLocked ? "Add delay to submitted report" : "Add delay")}
         </button>
         {onCancel && (
           <button data-testid="delay-form-cancel" type="button" onClick={onCancel} className="h-9 px-3 rounded border border-slate-200 bg-white text-sm hover:bg-slate-50">

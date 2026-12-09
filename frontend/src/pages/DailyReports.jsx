@@ -12,7 +12,7 @@
 import { useEffect, useState, useCallback, useRef } from "react";
 import { useNavigate, Link, useLocation } from "react-router-dom";
 import api, { extractApiError } from "../lib/api";
-import { useProjects } from "../lib/projects";
+import { useProjects, consumeFollowSwitch } from "../lib/projects";
 import { setActiveDailyReportId, subscribeDescriptionInsert } from "../lib/copilotContext";
 import { localTodayISO, localTomorrowISO, localISODate, formatDateDisplay, formatDateTimeDisplay, whenOnReportDay } from "../lib/dateUtil";
 import { createReportForDate, isReportStartCancelled } from "../lib/todaysDr";
@@ -399,7 +399,10 @@ export default function DailyReports() {
   useEffect(() => {
     const prev = prevActiveRef.current;
     prevActiveRef.current = activeId;
-    if (prev && activeId && prev !== activeId && openId) setOpenId(null);
+    // A switch made because the open report belongs to another project
+    // (followProjectOf, from the top bar) keeps the report open.
+    if (prev && activeId && prev !== activeId && openId
+      && !consumeFollowSwitch(activeId)) setOpenId(null);
   }, [activeId, openId]);
 
   const load = useCallback(() => {
