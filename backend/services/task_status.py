@@ -564,6 +564,120 @@ async def _exact_resolved_delay_impacts(db, tenant_id: str, task_id: str) -> lis
     return out
 
 
+# Batch forms of the two helpers above (12/09/2026 regression fix). The
+# walk below used to call both helpers for EVERY task -- four database round
+# trips per task, run twice by the delay impact preview, and inline in every
+# delay save, submit and approve. On a few-hundred-task project that was
+# thousands of round trips (about 6 s alone, and requests queued behind each
+# other under load). These load the same records in one query per
+# collection and return exactly what the per-task helpers return for each
+# task: the same status filters, the same 50-records-per-task cap, the same
+# summation order (delays, then RFIs, then submittals). The single-task
+# helpers stay for other callers.
+_PER_TASK_CAP = 50
+
+
+def _impact_days_for(doc: dict, task_id: str) -> list:
+    out = []
+    for imp in (doc.get("per_task_impacts") or []):
+        if imp.get("task_id") == task_id:
+            try:
+                out.append(float(imp.get("projected_impact_days") or 0))
+            except Exception:
+                pass
+    return out
+
+
+def _linked_set(doc: dict) -> set:
+    v = doc.get("linked_task_ids")
+    if isinstance(v, str):
+        return {v}
+    return set(v or [])
+
+
+async def _open_blocker_impacts_for_tasks(db, tenant_id: str, task_ids: list) -> dict:
+    """{task_id: float} -- _open_blocker_impact_for_task for many tasks."""
+    ids = list(dict.fromkeys(t for t in task_ids if t))
+    if not ids:
+        return {}
+    id_set = set(ids)
+    parts: dict = {tid: ([], [], []) for tid in ids}   # delays, rfis, submittals
+    seen: dict = {tid: [0, 0, 0] for tid in ids}
+
+    for d in await db.delays.find(
+        tenant_filter(tenant_id, {"linked_task_ids": {"$in": ids},
+                                  "status": {"$in": ["open", "in_progress"]}}),
+        {"_id": 0, "per_task_impacts": 1, "linked_task_ids": 1},
+    ).to_list(None):
+        for tid in _linked_set(d) & id_set:
+            if seen[tid][0] < _PER_TASK_CAP:
+                seen[tid][0] += 1
+                parts[tid][0].extend(_impact_days_for(d, tid))
+
+    for r in await db.rfis.find(
+        tenant_filter(tenant_id, {"linked_task_ids": {"$in": ids},
+                                  "status": {"$in": ["draft", "sent", "in_review"]}}),
+        {"_id": 0, "per_task_impacts": 1, "linked_task_ids": 1},
+    ).to_list(None):
+        for tid in _linked_set(r) & id_set:
+            if seen[tid][1] < _PER_TASK_CAP:
+                seen[tid][1] += 1
+                parts[tid][1].extend(_impact_days_for(r, tid))
+
+    for sub in await db.submittals.find(
+        tenant_filter(tenant_id, {"schedule_activity_id": {"$in": ids},
+                                  "status": {"$in": ["submitted", "in_review"]},
+                                  "sla_status": "breached"}),
+        {"_id": 0, "per_task_impacts": 1, "schedule_activity_id": 1},
+    ).to_list(None):
+        tid = sub.get("schedule_activity_id")
+        if tid in id_set and seen[tid][2] < _PER_TASK_CAP:
+            seen[tid][2] += 1
+            parts[tid][2].extend(_impact_days_for(sub, tid))
+
+    out: dict = {}
+    for tid in ids:
+        total = 0.0
+        for lst in parts[tid]:
+            for v in lst:
+                total += v
+        out[tid] = total
+    return out
+
+
+def _exact_impact_entry(d: dict, task_id: str) -> tuple:
+    days = d.get("actual_impact_days")
+    if days is None:
+        days = sum(float(i.get("projected_impact_days") or 0)
+                   for i in (d.get("per_task_impacts") or []) if i.get("task_id") == task_id)
+    raw = d.get("impact_start_date") or d.get("logged_date") or d.get("date")
+    try:
+        anchor = date.fromisoformat(str(raw)[:10]) if raw else None
+    except ValueError:
+        anchor = None
+    return (float(days or 0), anchor)
+
+
+async def _exact_resolved_delay_impacts_for_tasks(db, tenant_id: str, task_ids: list) -> dict:
+    """{task_id: [(days, anchor)]} -- _exact_resolved_delay_impacts for many
+    tasks (every task id gets a list, empty when nothing applies)."""
+    ids = list(dict.fromkeys(t for t in task_ids if t))
+    out: dict = {tid: [] for tid in ids}
+    if not ids:
+        return out
+    id_set = set(ids)
+    for d in await db.delays.find(
+        tenant_filter(tenant_id, {"linked_task_ids": {"$in": ids}, "status": "resolved",
+                                  "push_model": "exact"}),
+        {"_id": 0, "actual_impact_days": 1, "per_task_impacts": 1,
+         "impact_start_date": 1, "logged_date": 1, "date": 1, "linked_task_ids": 1},
+    ).to_list(None):
+        for tid in _linked_set(d) & id_set:
+            if len(out[tid]) < _PER_TASK_CAP:
+                out[tid].append(_exact_impact_entry(d, tid))
+    return out
+
+
 async def compute_projected_finish_dates(
     db, tenant_id: str, project_id: str, *,
     actor_id: Optional[str] = None,
@@ -571,6 +685,7 @@ async def compute_projected_finish_dates(
     data_date: Optional[date] = None,
     extra_impacts: Optional[dict] = None,
     dry_run: bool = False,
+    with_baseline: bool = False,
 ) -> dict:
     """Phase 4 — walk the dependency graph forward, computing each
     task's IMPACTED start / finish date when open blockers push it.
@@ -645,6 +760,11 @@ async def compute_projected_finish_dates(
     working_days_between.
 
     Returns {recomputed: int, changed: list[task_id]}.
+
+    dry_run=True returns {computed, tasks} and writes nothing. With
+    with_baseline=True as well, it also returns "baseline": the same walk
+    WITHOUT extra_impacts, from the same loaded data (the delay impact
+    preview needs both, 12/09/2026, and used to load everything twice).
     """
     # Enterprise CPM ("Diagram 2", 2026-06-29) -- double-application guard
     # (judge m4). When the project runs on the enterprise engine, the
@@ -725,13 +845,19 @@ async def compute_projected_finish_dates(
 
     # Per-task own_impact (open-blocker sum across delays + RFIs +
     # over-SLA submittals). One walk per task.
+    # Loaded in one query per collection (12/09/2026), not four per task.
+    _task_ids = [t["id"] for t in tasks]
+    _open_sums = await _open_blocker_impacts_for_tasks(db, tenant_id, _task_ids)
+    _exact = await _exact_resolved_delay_impacts_for_tasks(db, tenant_id, _task_ids)
     own_impact: dict[str, float] = {}
     impacts_by_task: dict[str, list] = {}
+    own_impact_base: dict[str, float] = {}
     for t in tasks:
-        own_impact[t["id"]] = await _open_blocker_impact_for_task(db, tenant_id, t["id"])
+        own_impact[t["id"]] = _open_sums.get(t["id"], 0.0)
+        own_impact_base[t["id"]] = own_impact[t["id"]]
         if extra_impacts:
             own_impact[t["id"]] += float(extra_impacts.get(t["id"]) or 0)
-        impacts_by_task[t["id"]] = await _exact_resolved_delay_impacts(db, tenant_id, t["id"])
+        impacts_by_task[t["id"]] = _exact.get(t["id"], [])
 
     # Working-day helpers + the shared CPM per-edge implied-start
     # derivation. Local import keeps the services.cpm <-> services.
@@ -963,7 +1089,20 @@ async def compute_projected_finish_dates(
 
     if dry_run:
         # Impact preview: hand back the would-be dates, write nothing.
-        return {"computed": computed, "tasks": tasks}
+        out = {"computed": computed, "tasks": tasks}
+        if with_baseline:
+            # Same walk without the what-if days. compute() reads only
+            # own_impact / computed (plus the shared read-only data), so
+            # resetting both and walking again gives exactly what a second
+            # call without extra_impacts would.
+            out["computed"] = dict(computed)
+            own_impact.clear()
+            own_impact.update(own_impact_base)
+            computed.clear()
+            for t in tasks:
+                compute(t)
+            out["baseline"] = dict(computed)
+        return out
 
     changed: list[str] = []
     for t in tasks:

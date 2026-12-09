@@ -644,6 +644,13 @@ async def compute_cpm(tenant_id: str, project_id: str) -> dict:
             critical += 1
         if float_days < 0:
             negative_float_count += 1
+        # 12/09/2026: write only what changed. This runs inline in every
+        # delay save, submit and approve; one write per task (most of them
+        # unchanged) made saves take seconds, and minutes under load.
+        if (t.get("is_critical_path") is is_cp
+                and type(t.get("total_float_days")) is int
+                and t.get("total_float_days") == float_days):
+            continue
         await db.tasks.update_one(
             tenant_filter(tenant_id, {"id": t["id"]}),
             {"$set": {"is_critical_path": is_cp, "total_float_days": float_days}},

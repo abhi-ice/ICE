@@ -47,7 +47,9 @@ def _matches(row, q):
         if isinstance(v, dict):
             if "$ne" in v and rv == v["$ne"]:
                 return False
-            if "$in" in v and rv not in v["$in"]:
+            # Mongo semantics: a stored list matches $in when any element does.
+            if "$in" in v and not (any(x in v["$in"] for x in rv) if isinstance(rv, list)
+                                   else rv in v["$in"]):
                 return False
             if "$nin" in v and rv in v["$nin"]:
                 return False

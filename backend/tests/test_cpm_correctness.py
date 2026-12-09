@@ -164,10 +164,21 @@ def _matches(row, query):
             # Operator subset.
             if "$ne" in v and rv == v["$ne"]:
                 return False
-            if "$in" in v and rv not in v["$in"]:
-                return False
-            if "$nin" in v and rv in v["$nin"]:
-                return False
+            # Mongo semantics on a stored list: $in matches when ANY
+            # element is in the set, $nin when none is (the batch loaders
+            # in services.task_status query linked_task_ids this way).
+            if "$in" in v:
+                if isinstance(rv, list):
+                    if not any(x in v["$in"] for x in rv):
+                        return False
+                elif rv not in v["$in"]:
+                    return False
+            if "$nin" in v:
+                if isinstance(rv, list):
+                    if any(x in v["$nin"] for x in rv):
+                        return False
+                elif rv in v["$nin"]:
+                    return False
             if "$gte" in v and (rv is None or rv < v["$gte"]):
                 return False
             if "$lte" in v and (rv is None or rv > v["$lte"]):

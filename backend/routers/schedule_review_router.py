@@ -409,12 +409,15 @@ async def delay_impact_preview(project_id: str, payload: ImpactPreviewIn, ctx: d
     extra: dict = {}
     for i in payload.impacts:
         extra[i.task_id] = extra.get(i.task_id, 0) + i.days
+    # One load of the schedule and its delays for both walks (with and
+    # without the new days); 12/09/2026 -- it used to load everything twice.
     res = await compute_projected_finish_dates(db, ctx["tenant_id"], project_id,
-                                               extra_impacts=extra, dry_run=True)
+                                               extra_impacts=extra, dry_run=True,
+                                               with_baseline=True)
     if "computed" not in res:
         return {"supported": False, "moves": [], "message": "This project's schedule engine recalculates on its own; no preview available."}
     tasks = res["tasks"]
-    base = (await compute_projected_finish_dates(db, ctx["tenant_id"], project_id, dry_run=True))["computed"]
+    base = res["baseline"]
     info = {t["id"]: t for t in await db.tasks.find(
         tenant_filter(ctx["tenant_id"], {"project_id": project_id, "status": {"$ne": "deleted"}}),
         {"_id": 0, "id": 1, "activity_code": 1, "description": 1, "display_name": 1,
