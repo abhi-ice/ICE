@@ -227,11 +227,17 @@ async def _claim_full_request(db) -> bool:
 async def _claim_one_time_backfill(db) -> bool:
     """True exactly once per database (across replicas)."""
     now = _now()
-    try:
-        await db[SEARCH_STATE].insert_one({"_id": BACKFILL_ID, "started_at": now})
-        return True
-    except DuplicateKeyError:
-        pass
+    # Look first (12/09/2026): an insert that hits the existing record is
+    # caught here, but the database logs it as an error every tick.
+    existing = await db[SEARCH_STATE].find_one({"_id": BACKFILL_ID}, {"_id": 1, "done_at": 1})
+    if existing is None:
+        try:
+            await db[SEARCH_STATE].insert_one({"_id": BACKFILL_ID, "started_at": now})
+            return True
+        except DuplicateKeyError:
+            pass
+    elif existing.get("done_at") is not None:
+        return False
     # A run that started long ago and never finished (crash, deploy) is redone.
     res = await db[SEARCH_STATE].update_one(
         {"_id": BACKFILL_ID, "done_at": None, "started_at": {"$lt": now - timedelta(hours=2)}},
@@ -251,15 +257,26 @@ def _local_now() -> datetime:
 async def _claim_nightly(db, day: str) -> Optional[dict]:
     """Claim tonight's run. Returns the previous state row, or None when
     another replica already ran (or is running) tonight."""
-    try:
+    # 12/09/2026: the old single upsert filtered on last_day != today, so
+    # after tonight's run every tick (once a minute) tried to insert a second
+    # "nightly" record and the database logged a duplicate-key error. Now:
+    # read the record; when it exists, claim it with an update only (still
+    # atomic across replicas); insert only when there is no record yet.
+    state = await db[SEARCH_STATE].find_one({"_id": NIGHTLY_ID})
+    if state is not None:
+        if state.get("last_day") == day:
+            return None
         prev = await db[SEARCH_STATE].find_one_and_update(
             {"_id": NIGHTLY_ID, "last_day": {"$ne": day}},
             {"$set": {"last_day": day, "started_at": _now()}},
-            upsert=True,
         )
+        return prev  # None when another replica claimed it first
+    try:
+        await db[SEARCH_STATE].insert_one(
+            {"_id": NIGHTLY_ID, "last_day": day, "started_at": _now()})
     except DuplicateKeyError:
         return None
-    return prev or {}
+    return {}
 
 
 async def nightly_tick(db) -> Optional[str]:

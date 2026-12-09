@@ -15,7 +15,10 @@ check, and nothing else changes.
 from __future__ import annotations
 
 import logging
+import os
 import re
+import time
+from collections import deque
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -40,6 +43,42 @@ def _check_date(name: str, value: Optional[str]) -> Optional[str]:
     return value
 
 
+# Per-person limit (12/09/2026). Each search makes paid embedding and
+# reranking calls, and nothing limited how often one person could call it.
+# A sliding one-minute window per user, kept in memory: the api runs as a
+# single process (serve.py), so one counter covers every request.
+SEARCH_WINDOW_S = 60.0
+SEARCH_TOO_MANY = "Too many searches in a short time. Wait a moment and try again."
+_search_calls: dict = {}
+
+
+def _search_limit_per_minute() -> int:
+    try:
+        return max(1, int(os.environ.get("SEARCH_EVERYTHING_PER_MINUTE") or 30))
+    except ValueError:
+        return 30
+
+
+def _check_search_rate(user_id: str, now: Optional[float] = None) -> None:
+    """Count one search for this user; 429 once the window is full."""
+    now = time.monotonic() if now is None else now
+    limit = _search_limit_per_minute()
+    calls = _search_calls.get(user_id)
+    if calls is None:
+        calls = _search_calls[user_id] = deque()
+    while calls and now - calls[0] >= SEARCH_WINDOW_S:
+        calls.popleft()
+    if len(calls) >= limit:
+        retry = max(1, int(SEARCH_WINDOW_S - (now - calls[0])) + 1)
+        raise HTTPException(429, SEARCH_TOO_MANY, headers={"Retry-After": str(retry)})
+    calls.append(now)
+    # Keep the table small: forget people with no recent searches.
+    if len(_search_calls) > 5000:
+        for uid in [u for u, c in _search_calls.items()
+                    if not c or now - c[-1] >= SEARCH_WINDOW_S]:
+            _search_calls.pop(uid, None)
+
+
 @router.get("/search/everything")
 async def search_everything_endpoint(
     q: str = Query(..., min_length=1, max_length=500),
@@ -62,6 +101,7 @@ async def search_everything_endpoint(
     # query's vector and reuses the assignments already read for this
     # request, so it adds no waiting.
     await require_project_if_given(ctx, project_id)
+    _check_search_rate(str(((ctx or {}).get("user") or {}).get("id") or ""))
     kinds = [k.strip() for k in (kind or "").split(",") if k.strip()] or None
     return await search_everything(
         get_db(), ctx, q, project_id=project_id or None, kinds=kinds,

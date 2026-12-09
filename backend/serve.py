@@ -32,6 +32,29 @@ class _RedactTokens(logging.Filter):
         return True
 
 
+class _OnlyFailedRequests(logging.Filter):
+    """Keep only failed requests (status 400 and up) in the access log.
+
+    One line per request made Railway's log rate limit drop lines under load
+    (12/08/2026: 12,607 lines lost), and real errors can be among the lost
+    lines. Railway's own HTTP log still lists every request. Set
+    ACCESS_LOG_ALL=1 to log every request again."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        args = record.args
+        # uvicorn: (client_addr, method, full_path, http_version, status_code)
+        if isinstance(args, tuple) and len(args) >= 5:
+            try:
+                return int(args[4]) >= 400
+            except (TypeError, ValueError):
+                return True
+        return True
+
+
+def _access_log_all() -> bool:
+    return (os.environ.get("ACCESS_LOG_ALL") or "").strip().lower() in ("1", "true", "yes", "on")
+
+
 def main() -> None:
     port = int(os.environ.get("PORT") or 8000)
     sock = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
@@ -52,6 +75,8 @@ def main() -> None:
     server = uvicorn.Server(config)
     for name in ("uvicorn.access", "uvicorn.error"):
         logging.getLogger(name).addFilter(_RedactTokens())
+    if not _access_log_all():
+        logging.getLogger("uvicorn.access").addFilter(_OnlyFailedRequests())
     server.run(sockets=[sock])
 
 
