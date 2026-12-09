@@ -5793,9 +5793,9 @@ function GuidedDrFlow({
   // reason, and the add/submit controls are hidden. The server refuses
   // their saves anyway (403 role_read_only). lockedStatus stays the real
   // "submitted/approved" state for the labels.
-  // 2026-11-16: also view-only on a draft someone else started (only its
-  // author, an admin or a project manager may change it; the server
-  // refuses everyone else), with a banner that says who started it.
+  // 12/09/2026: authorship never makes a report view only — every writer
+  // role may change any draft, submitted or approved report (a reason is
+  // asked on submitted / approved ones).
   const drPerms = useDailyReportPermissions(report);
   const viewOnly = drPerms.viewOnly;
   const locked = lockedStatus || viewOnly;
@@ -6496,6 +6496,7 @@ function GuidedDrFlow({
           sheet={sheet} setSheet={setSheet}
           id={id} project={project} report={report} grid={grid}
           locked={locked} reload={reload} lockedReason={lockedReason}
+          onRemoveCrew={deletePresence}
         />
         {weatherSheet}
         {/* No-work-day dialog (reuses the parent's state + handler) */}
@@ -6599,7 +6600,7 @@ function GuidedDrFlow({
                     if (locked && !lockedReasonOk) { toast.info("Type the reason at the top of the screen first, then tap the crew to change it."); return; }
                     setSheet({ kind: "crewEdit", activity: r, crew: p, onRemove: () => deletePresence(p.id) });
                   }}
-                  title={viewOnly ? "View only" : "Tap to edit names or remove"}>
+                  title={viewOnly ? "View only" : (locked && !lockedReasonOk) ? "Type the reason at the top of the screen first" : "Tap to edit"}>
                   <CheckCircle2 className="h-3.5 w-3.5 dr-flow-ck" />
                   <span className="dr-flow-crewtext">
                     {(p.company_name || p.trade)}{p.headcount ? ` · ${p.headcount}×${p.hours_per_person || 0}h` : ""}
@@ -6615,7 +6616,7 @@ function GuidedDrFlow({
                   gates so the whole activity unlocks together (not just some
                   cards). Previously gated on !locked only, so a submitted DR
                   hid Add crew even after the reason was written. */}
-              {(!locked || lockedReasonOk) && (
+              {!viewOnly && (!locked || lockedReasonOk) && (
                 <button type="button" className="dr-flow-addc" data-testid="dr-flow-crew-add"
                   onClick={() => setSheet({ kind: "crew", activity: r })}>
                   <Plus className="h-3.5 w-3.5" /> Add
@@ -6695,6 +6696,7 @@ function GuidedDrFlow({
           sheet={sheet} setSheet={setSheet}
           id={id} project={project} report={report} grid={grid}
           locked={locked} reload={reload} lockedReason={lockedReason}
+          onRemoveCrew={deletePresence}
         />
       </div>
     );
@@ -6734,6 +6736,7 @@ function GuidedDrFlow({
           sheet={sheet} setSheet={setSheet}
           id={id} project={project} report={report} grid={grid}
           locked={locked} reload={reload} lockedReason={lockedReason}
+          onRemoveCrew={deletePresence}
         />
       </div>
     );
@@ -7340,7 +7343,7 @@ function FlowNoWorkDialog({ noWorkModal, setNoWorkModal, submitNoWorkDay, busy }
 //     into every create as add_reason — the forms never re-prompt.
 function FlowSheets({
   sheet, setSheet, id, project, report, grid,
-  locked, reload, lockedReason,
+  locked, reload, lockedReason, onRemoveCrew,
 }) {
   const kind = sheet?.kind;
   const activity = sheet?.activity;
@@ -7882,25 +7885,35 @@ function FlowDeliveryForm({ id, project, activity, reportDate, locked, lockedRea
   );
 }
 
-// Crew edit (phone) — tap a saved crew: change the worker count and names
-// (fill in names on crews logged before names existed), or remove it.
-// PATCHes the crew row; names follow the worker count.
+// Crew edit (phone) — tap a saved crew to change its company, trade, worker
+// count, hours each, worker names and notes (12/09/2026: hours, company,
+// trade and notes added). PATCHes the crew row; the server recalculates
+// total hours and trims the names to the worker count. Names are optional
+// here so an older crew saved without names can still be corrected.
+// Removing the crew is a separate button, never the tap on the chip.
 function FlowCrewEditForm({ crew, editReason, onSaved, onCancel, onRemove }) {
   const startCount = editStartCount(crew);
+  const [company, setCompany] = useState(() => crew.company_name || crew.sub_name || "");
+  const [trade, setTrade] = useState(() => crew.trade || "");
   const [headcount, setHeadcount] = useState(startCount);
+  const [hours, setHours] = useState(() => Number(crew.hours_per_person) || 8);
   const [names, setNames] = useState(() => [...(crew.worker_names || [])]);
+  const [notes, setNotes] = useState(() => crew.notes || "");
   const [busy, setBusy] = useState(false);
+  const sizeProblem = crewSizeProblem(headcount, hours);
   const save = async () => {
-    const sizeProblem = crewSizeProblem(headcount);
+    if (!trade.trim()) return toast.error("Trade is required");
     if (sizeProblem) return toast.error(sizeProblem);
-    const blankNames = missingNames(names, headcount);
-    if (blankNames > 0) return toast.error(blankNames === 1 ? "Type the name of every worker (1 name is blank)" : `Type the name of every worker (${blankNames} names are blank)`);
     setBusy(true);
     try {
-      const body = { worker_names: cleanNames(names, headcount) };
-      // Send the count only when it differs from the saved one (a
-      // names-only edit never changes the crew's hours).
-      if (Number(headcount) !== (Number(crew.headcount) || 0)) body.headcount = Number(headcount) || 1;
+      const body = {
+        trade: trade.trim(),
+        company_name: company.trim(),
+        headcount: Number(headcount) || 1,
+        hours_per_person: Number(hours) || 0,
+        worker_names: cleanNames(names, headcount).filter(Boolean),
+        notes: notes.trim(),
+      };
       // On a submitted or approved report the change carries the reason.
       if (editReason) body.edit_reason = editReason.trim();
       const res = await api.patch(`/daily-presence/${crew.id}`, body);
@@ -7912,28 +7925,55 @@ function FlowCrewEditForm({ crew, editReason, onSaved, onCancel, onRemove }) {
   };
   return (
     <div className="dr-flow-form">
-      <div className="dr-flow-muted-note">
-        {[crew.company_name, crew.trade].filter(Boolean).join(" · ")} · {crew.hours_per_person || 0}h each
+      <div className="dr-flow-fld">
+        <label>Company</label>
+        <input type="text" value={company} data-testid="dr-flow-crewedit-company"
+          placeholder="Company name" onChange={(e) => setCompany(e.target.value)} />
       </div>
       <div className="dr-flow-fld">
-        <label>Workers *</label>
-        <div className="dr-flow-stp">
-          <button type="button" aria-label="Fewer workers" onClick={() => setHeadcount((n) => Math.max(CREW_LIMITS.minWorkers, (Number(n) || 0) - 1))}>−</button>
-          <span className="dr-flow-stp-val" data-testid="dr-flow-crewedit-headcount">{headcount}</span>
-          <button type="button" aria-label="More workers" onClick={() => setHeadcount((n) => Math.min(CREW_LIMITS.maxWorkers, Math.max(CREW_LIMITS.minWorkers, (Number(n) || 0) + 1)))}>+</button>
+        <label>Trade *</label>
+        <div className="dr-flow-chipset">
+          {tradeOptions(trade, COMMON_TRADES).map((t) => (
+            <button key={t} type="button" className={`dr-flow-chip${trade === t ? " on" : ""}`}
+              onClick={() => setTrade(t)}>{t}</button>
+          ))}
         </div>
       </div>
+      <div className="dr-flow-row2">
+        <div className="dr-flow-fld">
+          <label>Workers *</label>
+          <div className="dr-flow-stp">
+            <button type="button" aria-label="Fewer workers" onClick={() => setHeadcount((n) => Math.max(CREW_LIMITS.minWorkers, (Number(n) || 0) - 1))}>−</button>
+            <span className="dr-flow-stp-val" data-testid="dr-flow-crewedit-headcount">{headcount}</span>
+            <button type="button" aria-label="More workers" onClick={() => setHeadcount((n) => Math.min(CREW_LIMITS.maxWorkers, Math.max(CREW_LIMITS.minWorkers, (Number(n) || 0) + 1)))}>+</button>
+          </div>
+        </div>
+        <div className="dr-flow-fld">
+          <label>Hours each *</label>
+          <div className="dr-flow-stp">
+            <button type="button" aria-label="Fewer hours" onClick={() => setHours((n) => Math.max(CREW_LIMITS.minHours, (Number(n) || 0) - 0.5))}>−</button>
+            <span className="dr-flow-stp-val" data-testid="dr-flow-crewedit-hours">{hours}</span>
+            <button type="button" aria-label="More hours" onClick={() => setHours((n) => Math.min(CREW_LIMITS.maxHours, Math.max(CREW_LIMITS.minHours, (Number(n) || 0) + 0.5)))}>+</button>
+          </div>
+        </div>
+      </div>
+      {sizeProblem && <div className="dr-flow-muted-note dr-flow-crew-problem" role="alert">{sizeProblem}</div>}
       <div className="dr-flow-fld">
-        <label>Worker names *</label>
+        <label>Worker names</label>
         <WorkerNamesInput count={headcount} value={names} onChange={setNames} testid="dr-flow-crewedit-names" />
       </div>
-      <button type="button" className="dr-flow-crewedit-remove" data-testid="dr-flow-crewedit-remove" onClick={onRemove}>
+      <div className="dr-flow-fld">
+        <label>Notes</label>
+        <input type="text" value={notes} data-testid="dr-flow-crewedit-notes"
+          placeholder="Optional" onChange={(e) => setNotes(e.target.value)} />
+      </div>
+      <button type="button" className="dr-flow-crewedit-remove" data-testid="dr-flow-crewedit-remove" disabled={busy} onClick={onRemove}>
         Remove this crew
       </button>
       <div className="dr-flow-sheet-foot">
         <button className="dr-flow-sheet-cancel" onClick={onCancel}>Cancel</button>
         <button className="dr-flow-sheet-save" data-testid="dr-flow-crewedit-save" disabled={busy} onClick={save}>
-          {busy ? "Saving…" : "Save"}
+          {busy ? "Saving…" : "Save crew"}
         </button>
       </div>
     </div>

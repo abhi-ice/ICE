@@ -670,32 +670,47 @@ export default function DrGuidedDesktop({
     };
   };
 
-  // Edit a saved crew's workers and names (fill in names on crews logged
-  // before names existed, fix a typo, or someone left early). PATCHes the
-  // same crew row; names follow the worker count.
-  const FLOW_crewEdit = (m, c) => ({
-    title: "Edit crew", sub: [c.company_name || "(company not named)", c.trade].filter(Boolean).join(" · "),
-    save: "Save names", saving: "Saving…",
-    steps: [
-      { q: "How many workers?", gloss: "Workers on this activity. Lowering it drops the last names.",
-        fields: [{ k: "hc", label: "Workers", t: "stepper", def: editStartCount(c), min: 1, stp: 1, req: 1,
-                   check: (v) => crewSizeProblem(v) }] },
-      { q: "Worker names", gloss: "One name per worker, for the sign-in sheet and certified payroll.",
-        fields: [{ k: "names", label: "Worker names", t: "names", countKey: "hc", req: 1, def: [...(c.worker_names || [])] }] },
-    ],
-    onSave: async (a) => {
-      if (needReason()) throw new Error("reason");
-      const hc = Number(a.hc) || 1;
-      const body = { worker_names: cleanNames(a.names, hc).filter(Boolean) };
-      // Send the count only when it differs from the saved one, so a
-      // names-only edit never changes the crew's hours.
-      if (hc !== (Number(c.headcount) || 0)) body.headcount = hc;
-      const res = await api.patch(`/daily-presence/${c.id}`, { ...body, ...editReasonPatch }).catch((e) => { toast.error(fmtErr(e, "Edit crew")); throw e; });
-      savedToast(res, "Crew updated.");
-      touch(m.row.id);
-      reload();
-    },
-  });
+  // Edit a saved crew (12/09/2026): company, trade, workers, hours each,
+  // worker names and notes. PATCHes the same crew row; the server
+  // recalculates total hours and trims the names to the worker count. On a
+  // submitted / approved report the reason goes with the save. Names are
+  // optional here so an older crew saved without names can still be
+  // corrected.
+  const FLOW_crewEdit = (m, c) => {
+    const tradeOpts = c.trade && !OPT.trade.some((o) => (o.value !== undefined ? o.value : o) === c.trade)
+      ? [c.trade, ...OPT.trade] : OPT.trade;
+    return {
+      title: "Edit crew", sub: m.row.activity_description, save: "Save crew", saving: "Saving…",
+      steps: [
+        { q: "Company", gloss: "The company name — your own crew or a subcontractor.",
+          fields: [{ k: "co", label: "Company", t: "text", ph: "e.g. Metro Flooring LLC", def: c.company_name || c.sub_name || "" }] },
+        { q: "Trade", gloss: "Which trade was this crew? Start typing to filter.",
+          fields: [{ k: "trade", label: "Trade", t: "chips", opts: tradeOpts, req: 1, def: c.trade || undefined }] },
+        { q: "How big was the crew?", gloss: "Workers on this activity, and the hours each one worked. Lowering the workers drops the last names.",
+          fields: [{ k: "hc", label: "Workers", t: "stepper", def: editStartCount(c), min: 1, stp: 1, req: 1,
+                     check: (v) => crewSizeProblem(v) },
+                   { k: "hr", label: "Hours each", t: "stepper", def: Number(c.hours_per_person) || 8, min: 0.5, max: 24, stp: 0.5, req: 1,
+                     check: (v) => (crewSizeProblem(1, v)) }] },
+        { q: "Worker names", optional: 1, gloss: "One name per worker, for the sign-in sheet and certified payroll.",
+          fields: [{ k: "names", label: "Worker names", t: "names", countKey: "hc", def: [...(c.worker_names || [])] }] },
+        { q: "Notes — optional", optional: 1, gloss: "Anything the office should know about this crew?",
+          fields: [{ k: "cnotes", label: "Notes", t: "text", ph: "e.g. left early for another job at 2 PM", def: c.notes || "" }] },
+      ],
+      onSave: async (a) => {
+        if (needReason()) throw new Error("reason");
+        const hc = Number(a.hc) || 1;
+        const res = await api.patch(`/daily-presence/${c.id}`, {
+          trade: a.trade || c.trade || "", company_name: (a.co || "").trim(),
+          headcount: hc, hours_per_person: Number(a.hr) || 8,
+          worker_names: cleanNames(a.names, hc).filter(Boolean),
+          notes: (a.cnotes || "").trim(), ...editReasonPatch,
+        }).catch((e) => { toast.error(lockedSaveErrorText(e, "The crew change")); throw e; });
+        savedToast(res, "Crew updated.");
+        touch(m.row.id);
+        reload();
+      },
+    };
+  };
 
   const FLOW_delay = (m) => ({
     title: "Log delay", sub: `Attached to ${m.row.activity_description}`, save: "Log delay", saving: "Logging…",
@@ -1556,7 +1571,7 @@ export default function DrGuidedDesktop({
                   {m.crew.map((c) => (
                     <span className="crewchip" key={c.id}>
                       <button type="button" className="crewedit" data-testid={`crew-edit-${c.id}`}
-                        title="Edit workers and names"
+                        title="Edit this crew"
                         onClick={() => openFlow(FLOW_crewEdit(m, c))}>
                         {[c.company_name || "(company not named)", c.trade].filter(Boolean).join(" · ")} · {c.headcount} × {c.hours_per_person}h
                         {(c.worker_names || []).length ? ` · ${trunc(c.worker_names.join(", "), 60)}` : ""}
