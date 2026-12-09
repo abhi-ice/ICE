@@ -741,7 +741,6 @@ async def update_work_item(wi_id: str, payload: WorkItemUpdate, ctx: dict = Depe
 # ============================================================
 # WEATHER (Open-Meteo proxy — substitute for NOAA per master prompt §10)
 # ============================================================
-# project-scope: tenant-level (public weather lookup by coordinates)
 #
 # 12/09/2026 regression fixes:
 #   * The provider call used to run requests.get(timeout=10) directly inside
@@ -783,6 +782,7 @@ def _fetch_open_meteo(lat: float, lng: float) -> dict:
     return r.json()
 
 
+# project-scope: tenant-level (public weather lookup by coordinates)
 @router.get("/weather/now")
 async def weather_now(lat: float = Query(..., ge=-90, le=90),
                       lng: float = Query(..., ge=-180, le=180),
