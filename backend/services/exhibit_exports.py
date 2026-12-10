@@ -687,7 +687,8 @@ async def render_photo_evidence_pack(
         return cached[0], cached[1], f"photo_evidence_{project_id[:8]}.{fmt}"
 
     if fmt == "pdf":
-        blob = render_photo_pack_pdf(payload)
+        from services.pdf_safety import arun_pdf
+        blob = await arun_pdf(render_photo_pack_pdf, payload)
         ct = "application/pdf"
         ext = "pdf"
     elif fmt == "docx":

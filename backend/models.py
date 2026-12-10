@@ -1462,6 +1462,14 @@ def _plain_error(msg: str):
     return PydanticCustomError("plain_message", "{message}", {"message": msg})
 
 
+# Longest crew text the screens and PDFs need (12/10/2026: a 60,000-
+# character trade took over three minutes to print and held up every other
+# PDF export).
+TRADE_MAX = 120
+NAME_MAX = 200
+NOTES_MAX = 2000
+
+
 class _CrewHoursFields(StrictModel):
     """Shared checks for the crew add / edit bodies (12/09/2026): plain
     messages instead of the parser's, workers whole numbers >= 1, hours
@@ -1510,9 +1518,9 @@ class CrewHourGroup(StrictModel):
 
 class DailyPresenceCreate(_CrewHoursFields):
     daily_report_id: str
-    trade: str
+    trade: str = Field(max_length=TRADE_MAX)
     sub_id: Optional[str] = None  # crew_id or external sub identifier
-    company_name: Optional[str] = None
+    company_name: Optional[str] = Field(default=None, max_length=NAME_MAX)
     headcount: int = 0
     hours_per_person: float = 8.0
     # 12/09/2026: workers who worked different hours, e.g.
@@ -1520,36 +1528,36 @@ class DailyPresenceCreate(_CrewHoursFields):
     # 20 rows). When given, headcount / hours_per_person / total_hours are
     # worked out from it.
     hour_groups: Optional[List[CrewHourGroup]] = None
-    notes: Optional[str] = None
+    notes: Optional[str] = Field(default=None, max_length=NOTES_MAX)
     # Bucket C3b Phase 3 — granular fields. Older callers (existing
     # PresencePanel) just send trade + headcount + hours; that still
     # works and lands as an aggregate row with shift=first by default.
     zone_id: Optional[str] = None       # FK to locations
-    zone_name: Optional[str] = None     # denormalized (or free-text fallback)
+    zone_name: Optional[str] = Field(default=None, max_length=NAME_MAX)     # denormalized (or free-text fallback)
     shift: Optional[PresenceShift] = "first"
     schedule_activity_id: Optional[str] = None  # link to specific task
-    sub_name: Optional[str] = None      # alias the spec uses; we'll fill company_name from this if provided
+    sub_name: Optional[str] = Field(default=None, max_length=NAME_MAX)      # alias the spec uses; we'll fill company_name from this if provided
     # Required (10-500 characters) when the report is already submitted or
     # approved (12/08/2026). Not saved on the crew row.
     add_reason: Optional[str] = Field(default=None, max_length=500)
 
 
 class DailyPresenceUpdate(_CrewHoursFields):
-    trade: Optional[str] = None
+    trade: Optional[str] = Field(default=None, max_length=TRADE_MAX)
     sub_id: Optional[str] = None
-    company_name: Optional[str] = None
+    company_name: Optional[str] = Field(default=None, max_length=NAME_MAX)
     headcount: Optional[int] = None
     hours_per_person: Optional[float] = None
     # 12/09/2026: see DailyPresenceCreate. Sending headcount or
     # hours_per_person without hour_groups turns the crew back into a
     # simple "workers x hours each" crew (the rows are cleared).
     hour_groups: Optional[List[CrewHourGroup]] = None
-    notes: Optional[str] = None
+    notes: Optional[str] = Field(default=None, max_length=NOTES_MAX)
     zone_id: Optional[str] = None
-    zone_name: Optional[str] = None
+    zone_name: Optional[str] = Field(default=None, max_length=NAME_MAX)
     shift: Optional[PresenceShift] = None
     schedule_activity_id: Optional[str] = None
-    sub_name: Optional[str] = None
+    sub_name: Optional[str] = Field(default=None, max_length=NAME_MAX)
     # Required (10-500 characters) when the report is already submitted or
     # approved (12/08/2026). Not saved on the crew row. `reason` is accepted
     # as another name for it (12/09/2026, the crew edit sheet).

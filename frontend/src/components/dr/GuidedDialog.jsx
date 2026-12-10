@@ -14,7 +14,8 @@
 // Flow schema (identical to the mockup):
 //   {title, sub, save, saving?, steps:[{q, gloss?, optional?, when?(a),
 //     fields:[{k,label,t,opts?,req?,ph?,def?,min?,max?,int?,stp?,mini?,tasks?,
-//              check?(value) -> error text | null, fmt?(value) -> summary text}]}],
+//              check?(value) -> error text | null, fmt?(value) -> summary text,
+//              onChange?(value) -> called as the value is typed}]}],
 //     onSave(answers) -> may return a Promise}
 // A stepper field only accepts a number (a comma works as the decimal
 // point), at least `min`, at most `max`, and a whole number when `int`.
@@ -250,7 +251,16 @@ function FlowRunner({ flow, fromChooser, onClose, closeReq }) {
     && !fieldError(fd, answers[fd.k]));
   const canNext = onSum || stepValid(s);
 
-  const set = (k, v) => { dirtyRef.current = true; setAnswers((p) => ({ ...p, [k]: v })); };
+  const set = (k, v) => {
+    dirtyRef.current = true;
+    setAnswers((p) => ({ ...p, [k]: v }));
+    // A field may mirror its value outside the dialog as it is typed (the
+    // reason box on a submitted report keeps the page's reason in step).
+    for (const st of flow.steps) {
+      const fd = st.fields.find((x) => x.k === k);
+      if (fd && typeof fd.onChange === "function") { try { fd.onChange(v); } catch { /* ignore */ } break; }
+    }
+  };
 
   const next = async () => {
     if (busy || busyRef.current) return;

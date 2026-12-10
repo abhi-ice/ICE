@@ -47,6 +47,13 @@ export function lockedReasonMissingText(status) {
   return `This report was already ${was}. Type the reason for the change at the top first (at least ${FLOW_REASON_MIN} characters).`;
 }
 
+/** The same, for a panel that has its own reason box at its top (the crew
+ *  panel, 12/10/2026). */
+export function crewReasonMissingText(status) {
+  const was = status === "approved" ? "approved" : "submitted";
+  return `This report was already ${was}. Type the reason for the change in the reason box first (at least ${FLOW_REASON_MIN} characters).`;
+}
+
 // Spec B — compact locked-DR reason card at the top of each activity screen.
 export function LockedReasonCard({ value, onChange, status }) {
   const ok = isFlowReasonValid(value);

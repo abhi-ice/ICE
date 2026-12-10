@@ -22,6 +22,12 @@ def validation_detail(errors) -> str:
             text = ("This screen sent information the server does not "
                     f"accept ({path}). Reload the page to get the latest "
                     "version of the app, then try again.")
+        elif etype == "string_too_long":
+            # 12/10/2026: plain wording for text past its limit.
+            limit = (e.get("ctx") or {}).get("max_length")
+            name = (path_parts[-1] if path_parts else "text").replace("_", " ")
+            text = (f"The {name} is too long" +
+                    (f" (at most {limit} characters)." if limit else "."))
         else:
             text = f"{path}: {msg}"
         if text not in msgs:

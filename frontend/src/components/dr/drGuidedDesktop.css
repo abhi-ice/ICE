@@ -88,6 +88,9 @@ html[data-theme="dark"] .drgx, html.dark .drgx{
   background:var(--open-bg);border:1px solid var(--open-line);color:var(--open-fg)}
 .drgx .saved{margin-left:auto;color:var(--brand-primary-strong);font-size:14px;font-weight:600;
   padding-bottom:4px;white-space:nowrap}
+/* 12/10/2026: the label follows the real save state (lib/saveState) */
+.drgx .saved.is-pending,.drgx .saved.is-offline{color:var(--open-fg)}
+.drgx .saved.is-failed{color:var(--blocker-fg)}
 
 /* ---------- generic card ---------- */
 .drgx .card{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-card);
@@ -185,6 +188,9 @@ html[data-theme="dark"] .drgx, html.dark .drgx{
 .drgx .crewchip .crewedit{border:0;background:transparent;padding:0;font:inherit;color:inherit;
   text-align:left;cursor:pointer;min-height:28px}
 .drgx .crewchip .crewedit:hover{text-decoration:underline}
+/* 12/10/2026: crews changed on this device while offline, until they sync */
+.drgx .crewchip.queued{border-style:dashed;opacity:.8;padding-right:16px;cursor:default}
+.drgx .crewchip.queued-edit{border-style:dashed}
 .drgx .lchip{display:inline-flex;align-items:center;gap:8px;border-radius:var(--radius-pill);
   padding:9px 16px;font-size:15px;font-weight:600;border:1px solid transparent;min-height:44px}
 .drgx .lchip.prob{background:var(--blocker-bg);color:var(--blocker-fg);border-color:var(--blocker-line)}

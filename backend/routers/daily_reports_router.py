@@ -2908,9 +2908,12 @@ async def patch_presence(presence_id: str, payload: DailyPresenceUpdate, ctx: di
         updates.pop("hour_groups", None)
         if doc.get("hour_groups") or "hour_groups" in raw:
             updates["hour_groups"] = None
-        new_hc = updates.get("headcount", doc.get("headcount") or 0)
-        new_hp = updates.get("hours_per_person", doc.get("hours_per_person") or 0)
-        updates["total_hours"] = round(float(new_hc) * float(new_hp), 2)
+        if "headcount" in updates or "hours_per_person" in updates:
+            new_hc = updates.get("headcount", doc.get("headcount") or 0)
+            new_hp = updates.get("hours_per_person", doc.get("hours_per_person") or 0)
+            updates["total_hours"] = round(float(new_hc) * float(new_hp), 2)
+        # Only the rows cleared: the crew keeps its real total (12/10/2026;
+        # workers x the rounded average would change 20.6 h to 20.61 h).
     if updates:
         # Backfill project_id if missing on legacy rows.
         if not doc.get("project_id") and dr and dr.get("project_id"):

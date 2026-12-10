@@ -15,6 +15,7 @@ import api from "../lib/api";
 import NotificationsBell from "./NotificationsBell";
 import GlobalSearch from "./GlobalSearch";
 import MobileSearch from "./MobileSearch";
+import { useSaveState } from "../lib/saveState";
 
 // TopBar (2026-05-24 rev 3) — 56px height, larger search field + avatar.
 // Profile dropdown given a proper structured header card with the
@@ -24,6 +25,7 @@ export default function TopBar({ navOpen = false, onToggleNav }) {
   const [tenant] = useState(getTenant());
   const { projects, activeId, setActiveId } = useProjects();
   const { theme, toggle: toggleTheme } = useTheme();
+  const saveState = useSaveState();
 
   const initials = (user?.full_name || "U")
     .split(" ")
@@ -96,11 +98,13 @@ export default function TopBar({ navOpen = false, onToggleNav }) {
       <div className="flex-1 max-md:hidden" aria-hidden="true" />
 
       <div className="flex items-center gap-2.5">
-        {/* v4: subtle save-state indicator (placeholder until wired to
-            DR autosave state — for now indicates the app is healthy). */}
-        <div className="v4-save-state hidden lg:inline-flex max-lg:!hidden" title="Your work is auto-saved">
+        {/* v4: save-state indicator (12/10/2026: real state — saving,
+            waiting to sync, offline, or a change that was not saved;
+            lib/saveState). */}
+        <div className={`v4-save-state is-${saveState.tone} hidden lg:inline-flex max-lg:!hidden`}
+          title={saveState.title} data-testid="save-state" role="status" aria-live="polite">
           <span className="dot"></span>
-          <span>All changes saved</span>
+          <span>{saveState.text}</span>
         </div>
 
         {/* v4: light/dark theme toggle */}

@@ -21,14 +21,18 @@ import { getUser } from "../../lib/auth";
 import { localTodayISO } from "../../lib/dateUtil";
 import { queuePhoto } from "../../lib/drPhotoQueue";
 import { compressImage } from "../../lib/imageCompress";
-import { drainOfflineQueue, PROGRESS_DROP_EVENT } from "../../lib/drOfflineSync";
+import { drainOfflineQueue, getQueue, PROGRESS_DROP_EVENT } from "../../lib/drOfflineSync";
+import { queuedCrewChanges, applyQueuedCrews, crewSaveErrorText, isCrewAlreadyGone } from "../../lib/drQueuedCrews";
+import { useSaveState } from "../../lib/saveState";
 import { useDailyReportPermissions, changedAfterApprovalText, lockedSaveErrorText } from "../../lib/drPermissions";
 import DrVoiceNotes from "./DrVoiceNotes";
 import GuidedDialog from "./GuidedDialog";
 import {
   crewHoursLabel, crewRecreatePayload, crewSizeFromRow, crewSizeSummary, defaultCrewSize, validateCrewSize,
 } from "../../lib/crewHours";
-import { COMMON_TRADES, LockedReasonCard, isFlowReasonValid, lockedReasonMissingText } from "./drFlowShared";
+import {
+  COMMON_TRADES, LockedReasonCard, isFlowReasonValid, lockedReasonMissingText, lockedReasonTitle,
+} from "./drFlowShared";
 import "./drGuidedDesktop.css";
 import { sectionLabel } from "../../lib/sectionLabel";
 import { isFieldCreatedCode } from "../../lib/fieldActivityCode";
@@ -241,6 +245,35 @@ export default function DrGuidedDesktop({
   const [pctDraft, setPctDraft] = useState({});      // rowId -> local slider value while dragging
   const [lockedReason, setLockedReason] = useState("");
   const commitTimers = useRef({});
+  // Crews changed while offline (12/10/2026): the screen reads the copy of
+  // the report saved on this device, which does not have them. Lay this
+  // report's waiting crew changes on top (lib/drQueuedCrews, shared with
+  // the phone screen): adds show as "waiting to sync", removals disappear,
+  // edits show their new values. goneIds: crews the server says are
+  // already removed (a removal answered "not found").
+  const [crewChanges, setCrewChanges] = useState(null);
+  const [goneIds, setGoneIds] = useState(() => new Set());
+  useEffect(() => {
+    const refresh = () => {
+      try { setCrewChanges(queuedCrewChanges(getQueue() || [], id)); } catch { /* ignore */ }
+    };
+    refresh();
+    window.addEventListener("ice-offline-queue-changed", refresh);
+    window.addEventListener("online", refresh);
+    window.addEventListener("offline", refresh);
+    return () => {
+      window.removeEventListener("ice-offline-queue-changed", refresh);
+      window.removeEventListener("online", refresh);
+      window.removeEventListener("offline", refresh);
+    };
+  }, [id]);
+  const presenceShown = useMemo(() => applyQueuedCrews(presence, crewChanges, goneIds),
+    [presence, crewChanges, goneIds]);
+  const markCrewGone = (crewId) => setGoneIds((s0) => {
+    if (s0.has(crewId)) return s0;
+    const n = new Set(s0); n.add(crewId); return n;
+  });
+  const saveState = useSaveState();
   const barRef = useRef(null);
 
   const role = getUser()?.role;
@@ -285,7 +318,7 @@ export default function DrGuidedDesktop({
     const build = (r) => {
     const sod = r.pct_complete_start_of_day ?? 0;
     const pct = pctDraft[r.id] !== undefined ? pctDraft[r.id] : (r.pct_complete_end_of_day ?? sod);
-    const crew = (presence || []).filter((p) => p.schedule_activity_id && p.schedule_activity_id === r.schedule_activity_id);
+    const crew = presenceShown.filter((p) => p.schedule_activity_id && p.schedule_activity_id === r.schedule_activity_id);
     const rowPhotos = (photos || []).filter((p) => p.daily_report_activity_id === r.id);
     const issues = listIssuesForTask(r.schedule_activity_id, issueBags);
     const gate = r.slider_gate;
@@ -310,7 +343,7 @@ export default function DrGuidedDesktop({
     // the Unplanned work section and stay out of the "N of M" count.
     return [cardRows.map(build), unplannedRows.map(build)];
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [cardRows, unplannedRows, presence, photos, delays, safetyEvents, qcIssues, rfis, deliveries, coordEvents, pctDraft, overrides, touched]);
+  }, [cardRows, unplannedRows, presenceShown, photos, delays, safetyEvents, qcIssues, rfis, deliveries, coordEvents, pctDraft, overrides, touched]);
 
   // Crews not tied to any activity on this report (no task, or a task
   // that isn't one of today's activities — e.g. added from the old manpower
@@ -319,8 +352,8 @@ export default function DrGuidedDesktop({
   // they can be edited, tied to an activity, or removed.
   const unlinkedCrew = useMemo(() => {
     const taskIds = new Set(activities.map((r) => r.schedule_activity_id).filter(Boolean));
-    return (presence || []).filter((p) => !p.schedule_activity_id || !taskIds.has(p.schedule_activity_id));
-  }, [presence, activities]);
+    return presenceShown.filter((p) => !p._queued && (!p.schedule_activity_id || !taskIds.has(p.schedule_activity_id)));
+  }, [presenceShown, activities]);
   const unlinkedModel = { row: { id: null, activity_description: "Not tied to an activity" } };
 
   const updatedCount = model.filter((m) => m.updated).length;
@@ -529,12 +562,43 @@ export default function DrGuidedDesktop({
 
   /* ---------- flows (real payloads — same endpoints as the mobile flow) ---------- */
   // Refuse at the door on a locked report, not after five answered questions.
-  const openFlow = (flow, fromChooserAct) => {
-    if (needReason()) return;
+  // A flow that asks for the reason itself (reasonInside, the crew flows)
+  // opens anyway.
+  const openFlow = (flow, fromChooserAct, { reasonInside = false } = {}) => {
+    if (!reasonInside && needReason()) return;
     setDlg({
       kind: "flow", flow, flowKey: `${flow.title}-${Date.now()}`,
       fromChooser: fromChooserAct ? () => openChooser(fromChooserAct) : undefined,
     });
+  };
+
+  // The reason box inside the crew dialogs (12/10/2026). On a submitted or
+  // approved report a crew add, change or removal needs a reason; it used
+  // to be typed only in the box at the top of the page, which the dialog
+  // covers. When that reason is not filled in yet, the dialog asks for it
+  // first, prefilled from the page and kept in step with it (what is typed
+  // here fills the page's box too, so the next change reuses it). Next and
+  // Save stay disabled until it is at least 10 characters.
+  const crewReasonSteps = () => {
+    if (!locked || lockedReasonOk) return [];
+    return [{
+      q: lockedReasonTitle(report?.status),
+      gloss: "Why is this report changing after it was sent? Used for every change you make on this report, and kept in its history.",
+      fields: [{
+        k: "why", label: "Reason for the change", t: "textarea", req: 1, def: lockedReason || "",
+        ph: "Why is this changing after submit?",
+        check: (v) => (isFlowReasonValid(v) ? null
+          : `At least 10 characters (${String(v || "").trim().length} so far).`),
+        onChange: (v) => setLockedReason(String(v || "").slice(0, 500)),
+      }],
+    }];
+  };
+  // The reason a crew dialog saves with: the one typed in the dialog, else
+  // the page's. Null when the report is not locked; false when missing.
+  const crewReasonFrom = (a) => {
+    if (!locked) return null;
+    const why = String((a && a.why !== undefined ? a.why : lockedReason) || "").trim();
+    return isFlowReasonValid(why) ? why : false;
   };
 
   // Crew size step (12/09/2026): "workers × hours each", or rows of
@@ -548,6 +612,7 @@ export default function DrGuidedDesktop({
   const FLOW_crew = (m) => ({
     title: "Add crew", sub: m.row.activity_description, save: "Add crew", saving: "Adding…",
     steps: [
+      ...crewReasonSteps(),
       { q: "Company", gloss: "Type the company name — your own crew or a subcontractor.",
         fields: [{ k: "co", label: "Company", t: "text", ph: "e.g. Metro Flooring LLC" }] },
       { q: "Trade", gloss: "Which trade was this crew? Start typing to filter.",
@@ -559,18 +624,19 @@ export default function DrGuidedDesktop({
         fields: [{ k: "cnotes", label: "Notes", t: "text", ph: "e.g. left early for another job at 2 PM" }] },
     ],
     onSave: async (a) => {
-      if (needReason()) throw new Error("reason");
+      const why = crewReasonFrom(a);
+      if (why === false) { toast.error(lockedReasonMissingText(report?.status)); throw new Error("reason"); }
       // Crew rows attach to the activity via its schedule task — without
       // one the save would succeed but never display (invisible dupes).
-      if (!m.row.schedule_activity_id) { toast.error("This activity has no linked schedule task"); throw new Error("no-task"); }
+      if (!m.row.schedule_activity_id) { toast.error("This activity is not linked to the schedule, so a crew can't be added to it."); throw new Error("no-task"); }
       const size = validateCrewSize(a.size);
       if (!size.ok) { toast.error(size.error); throw new Error("size"); }
       const res = await api.post(`/daily-reports/${id}/presence`, {
         trade: a.trade, company_name: (a.co || "").trim(), ...size.payload,
         notes: (a.cnotes || "").trim(),
         schedule_activity_id: m.row.schedule_activity_id || null, shift: "first",
-        daily_report_id: id, ...addReasonPatch,
-      }).catch((e) => { toast.error(lockedSaveErrorText(e, "The crew")); throw e; });
+        daily_report_id: id, ...(why ? { add_reason: why } : {}),
+      }).catch((e) => { toast.error(crewSaveErrorText(e, "The crew", { existing: false })); throw e; });
       savedToast(res, "Crew added.");
       touch(m.row.id);
       reload();
@@ -591,6 +657,7 @@ export default function DrGuidedDesktop({
     return {
       title: "Edit crew", sub: m.row.activity_description, save: "Save crew", saving: "Saving…",
       steps: [
+        ...crewReasonSteps(),
         { q: "Company", gloss: "The company name — your own crew or a subcontractor.",
           fields: [{ k: "co", label: "Company", t: "text", ph: "e.g. Metro Flooring LLC", def: c.company_name || c.sub_name || "" }] },
         { q: "Trade", gloss: "Which trade was this crew? Start typing to filter.",
@@ -607,16 +674,26 @@ export default function DrGuidedDesktop({
           fields: [{ k: "cnotes", label: "Notes", t: "text", ph: "e.g. left early for another job at 2 PM", def: c.notes || "" }] },
       ],
       onSave: async (a) => {
-        if (needReason()) throw new Error("reason");
+        const why = crewReasonFrom(a);
+        if (why === false) { toast.error(lockedReasonMissingText(report?.status)); throw new Error("reason"); }
         const size = validateCrewSize(a.size);
         if (!size.ok) { toast.error(size.error); throw new Error("size"); }
-        const res = await api.patch(`/daily-presence/${c.id}`, {
-          trade: a.trade || c.trade || "", company_name: (a.co || "").trim(),
-          ...size.payload,
-          notes: (a.cnotes || "").trim(),
-          ...(unlinked && a.act ? { schedule_activity_id: a.act } : {}),
-          ...editReasonPatch,
-        }).catch((e) => { toast.error(lockedSaveErrorText(e, "The crew change")); throw e; });
+        let res;
+        try {
+          res = await api.patch(`/daily-presence/${c.id}`, {
+            trade: a.trade || c.trade || "", company_name: (a.co || "").trim(),
+            ...size.payload,
+            notes: (a.cnotes || "").trim(),
+            ...(unlinked && a.act ? { schedule_activity_id: a.act } : {}),
+            ...(why ? { edit_reason: why } : {}),
+          });
+        } catch (e) {
+          toast.error(crewSaveErrorText(e, "The crew change"));
+          // Already removed (another tab, or a removal that synced): take
+          // it off the screen, close the dialog and show the latest crews.
+          if (isCrewAlreadyGone(e)) { markCrewGone(c.id); reload(); return; }
+          throw e;
+        }
         savedToast(res, "Crew updated.");
         if (m.row.id) touch(m.row.id);
         reload();
@@ -627,13 +704,15 @@ export default function DrGuidedDesktop({
   // Remove a crew (12/09/2026): removed at once, with an Undo that adds it
   // back (same company, trade, workers and hours). Nothing waits on a timer,
   // so the removal can't be lost by closing the page.
-  const removeCrew = async (c, rowId) => {
-    if (needReason()) return;
+  // 12/10/2026: offline, the crew leaves the screen at once (the waiting
+  // removal is laid over the saved copy); a removal answered "not found"
+  // means the crew is already gone, so it leaves the screen with no error.
+  // On a locked report with no reason yet, a small dialog asks for it.
+  const doRemoveCrew = async (c, rowId, reason) => {
     // One DELETE per chip — a double-click's second call would 404 and
     // toast an error over a clean removal.
     if (crewDelBusy.current.has(c.id)) return;
     crewDelBusy.current.add(c.id);
-    const reason = locked ? (lockedReason || "").trim() : null;
     try {
       const res = await api.delete(`/daily-presence/${c.id}`, reason ? { params: { reason } } : undefined);
       if (rowId) touch(rowId);
@@ -649,13 +728,39 @@ export default function DrGuidedDesktop({
                 ...(reason ? { add_reason: reason } : {}),
               });
               savedToast(back, "Crew put back.");
-            } catch (e3) { toast.error(lockedSaveErrorText(e3, "Putting the crew back")); }
+            } catch (e3) { toast.error(crewSaveErrorText(e3, "Putting the crew back", { existing: false })); }
             reload();
           },
         },
       });
-    } catch (e2) { toast.error(lockedSaveErrorText(e2, "Removing the crew")); }
-    finally { crewDelBusy.current.delete(c.id); }
+    } catch (e2) {
+      if (isCrewAlreadyGone(e2)) {
+        markCrewGone(c.id);
+        if (rowId) touch(rowId);
+        toast("Crew removed.");
+        reload();
+      } else {
+        toast.error(crewSaveErrorText(e2, "Removing the crew"));
+      }
+    } finally { crewDelBusy.current.delete(c.id); }
+  };
+  const removeCrew = (c, rowId) => {
+    if (c?._queued) return; // waiting to sync: nothing on the server yet
+    if (locked && !lockedReasonOk) {
+      const label = [c.company_name || "(company not named)", c.trade, crewHoursLabel(c)].filter(Boolean).join(" · ");
+      openFlow({
+        title: "Remove crew", sub: label, save: "Remove crew", saving: "Removing…",
+        steps: crewReasonSteps(),
+        onSave: async (a) => {
+          const why = crewReasonFrom(a);
+          if (why === false) { toast.error(lockedReasonMissingText(report?.status)); throw new Error("reason"); }
+          await doRemoveCrew(c, rowId, why);
+        },
+      }, undefined, { reasonInside: true });
+      return;
+    }
+    const reason = locked ? (lockedReason || "").trim() : null;
+    doRemoveCrew(c, rowId, reason);
   };
 
   const FLOW_delay = (m) => ({
@@ -1498,8 +1603,17 @@ export default function DrGuidedDesktop({
             <div className="rc">
               {m.crew.length === 0 ? <span className="none">No crew added yet.</span> : (
                 <div className="chiprow">
-                  {m.crew.map((c) => (
-                    <span className="crewchip" key={c.id}>
+                  {m.crew.map((c) => c._queued ? (
+                    // Added on this device while offline: shown until it
+                    // syncs, so nobody adds the same crew twice.
+                    <span className="crewchip queued" key={c.id} data-testid={`crew-queued-${c.id}`}
+                      title="Saved on this device — will sync when you're back online">
+                      {[c.company_name || "(company not named)", c.trade, crewHoursLabel(c)].filter(Boolean).join(" · ")}
+                      {" · waiting to sync"}
+                    </span>
+                  ) : (
+                    <span className={`crewchip${c._queuedEdit ? " queued-edit" : ""}`} key={c.id}
+                      title={c._queuedEdit ? "Changed on this device — will sync when you're back online" : undefined}>
                       {viewOnly ? (
                         <>
                           {[c.company_name || "(company not named)", c.trade, crewHoursLabel(c)].filter(Boolean).join(" · ")}
@@ -1507,7 +1621,7 @@ export default function DrGuidedDesktop({
                         </>
                       ) : (
                         <button type="button" className="crewedit" data-testid={`crew-edit-${c.id}`}
-                          title="Edit this crew" onClick={() => openFlow(FLOW_crewEdit(m, c))}>
+                          title="Edit this crew" onClick={() => openFlow(FLOW_crewEdit(m, c), undefined, { reasonInside: true })}>
                           {[c.company_name || "(company not named)", c.trade, crewHoursLabel(c)].filter(Boolean).join(" · ")}
                           {c.notes ? ` · “${trunc(c.notes, 22)}”` : ""}
                         </button>
@@ -1523,7 +1637,7 @@ export default function DrGuidedDesktop({
               )}
             </div>
             <div className="ra">
-              <button className="btn small" onClick={() => openFlow(FLOW_crew(m))}>Add</button>
+              <button className="btn small" onClick={() => openFlow(FLOW_crew(m), undefined, { reasonInside: true })}>Add</button>
             </div>
           </div>
 
@@ -1696,7 +1810,10 @@ export default function DrGuidedDesktop({
                 <div className="nowork" data-testid="drgx-no-work-heading">{noWorkHeading(report)}</div>
               )}
             </div>
-            <div className="saved">{viewOnly ? "View only" : "Saved automatically"}</div>
+            <div className={`saved is-${viewOnly ? "view" : saveState.tone}`} data-testid="drgx-save-state"
+              title={viewOnly ? undefined : saveState.title} role="status" aria-live="polite">
+              {viewOnly ? "View only" : (saveState.tone === "saved" ? "Saved automatically" : saveState.text)}
+            </div>
           </div>
         </div>
         {(!online || queueSize > 0) && (
@@ -1821,7 +1938,7 @@ export default function DrGuidedDesktop({
                     <>{[c.company_name || "(company not named)", c.trade, crewHoursLabel(c)].filter(Boolean).join(" · ")}</>
                   ) : (
                     <button type="button" className="crewedit" data-testid={`crew-edit-${c.id}`}
-                      title="Edit this crew" onClick={() => openFlow(FLOW_crewEdit(unlinkedModel, c))}>
+                      title="Edit this crew" onClick={() => openFlow(FLOW_crewEdit(unlinkedModel, c), undefined, { reasonInside: true })}>
                       {[c.company_name || "(company not named)", c.trade, crewHoursLabel(c)].filter(Boolean).join(" · ")}
                       {c.notes ? ` · “${trunc(c.notes, 22)}”` : ""}
                     </button>

@@ -810,7 +810,8 @@ async def render_format(
     if cached:
         blob = cached
     elif fmt == "pdf":
-        blob = _render_pdf_bytes(report)
+        from services.pdf_safety import arun_pdf
+        blob = await arun_pdf(_render_pdf_bytes, report)
     elif fmt == "docx":
         blob = _render_docx_bytes(report)
     elif fmt == "json":

@@ -66,13 +66,38 @@ def safe_css(css_string: str):
     return CSS(string=css_string, url_fetcher=safe_url_fetcher)
 
 
+# How long an export waits for the one before it (12/10/2026). Past this
+# it gives up with a plain message instead of waiting forever.
+RENDER_WAIT_SECONDS = 120
+PDF_BUSY_MESSAGE = ("Another PDF is still being made. Please try again in "
+                    "a minute.")
+
+
+class PdfBusyError(RuntimeError):
+    """The PDF renderer stayed busy past RENDER_WAIT_SECONDS."""
+
+
 def render_pdf(html_string: str, **write_pdf_kwargs) -> bytes:
     """Render an HTML string to PDF bytes with outside fetches refused."""
     from weasyprint import HTML
-    with _RENDER_LOCK:
+    if not _RENDER_LOCK.acquire(timeout=RENDER_WAIT_SECONDS):
+        raise PdfBusyError(PDF_BUSY_MESSAGE)
+    try:
         return HTML(string=html_string, url_fetcher=safe_url_fetcher).write_pdf(
             **write_pdf_kwargs,
         )
+    finally:
+        _RENDER_LOCK.release()
+
+
+async def arun_pdf(fn, *args, **kwargs):
+    """Run a synchronous function that renders a PDF (it calls render_pdf)
+    on the PDF thread, so the server keeps answering other requests while
+    it works (12/10/2026: some exports rendered on the main thread and
+    froze the whole server during a long render)."""
+    loop = asyncio.get_running_loop()
+    return await loop.run_in_executor(
+        _PDF_EXECUTOR, functools.partial(fn, *args, **kwargs))
 
 
 async def arender_pdf(html_string: str, **write_pdf_kwargs) -> bytes:

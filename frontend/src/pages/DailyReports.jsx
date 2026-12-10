@@ -18,6 +18,7 @@ import { localTodayISO, localISODate, formatDateDisplay } from "../lib/dateUtil"
 // Offline round 2 (2026-07-06): provisional DR create + queued-save detection.
 import { createDrOffline } from "../lib/drOfflineCreate";
 import { resolveOfflineId, getQueue, getQueueSize, drainOfflineQueue } from "../lib/drOfflineSync";
+import { queuedCrewChanges, applyQueuedCrews, crewSaveErrorText, isCrewAlreadyGone } from "../lib/drQueuedCrews";
 import { listPending as listPendingVoiceClips } from "../lib/drVoiceQueue";
 import { warmOfflineCache } from "../lib/drPrefetch";
 import { primeOfflineGet, readCachedGet } from "../lib/api";
@@ -100,7 +101,7 @@ import {
 // sheet and the Manpower Log share one list. LockedReasonCard +
 // isFlowReasonValid drive the locked-DR (spec B) reason plumbing on the
 // flow's activity screens.
-import { COMMON_TRADES, LockedReasonCard, isFlowReasonValid, lockedReasonMissingText } from "../components/dr/drFlowShared";
+import { COMMON_TRADES, LockedReasonCard, isFlowReasonValid, lockedReasonMissingText, crewReasonMissingText } from "../components/dr/drFlowShared";
 import CrewSizeInput from "../components/dr/CrewSizeInput";
 import {
   crewHoursLabel, crewTotalHours, crewHeadcount, sumCrewHours, sumCrewHeadcount, crewRecreatePayload,
@@ -781,6 +782,34 @@ function DailyReportDetail({ id, intakeMode = "manual", onBack }) {
     }
   }, [id]);
   useEffect(() => { reload(); }, [reload]);
+
+  // 12/10/2026: after changes saved on this device sync, read the report
+  // again. Before, the screen kept showing the copy saved on the device
+  // (crews added offline missing, crews removed offline still listed, and
+  // touching a leftover gave "not found") until the page was reloaded by
+  // hand. The queues announce every change; once the request queue stops
+  // growing while online (a sync sent something) the report is re-read,
+  // debounced so a burst of syncs costs one read. Both the phone and the
+  // desktop screens use this.
+  useEffect(() => {
+    let t = null;
+    let lastSize = (() => { try { return getQueueSize(); } catch { return 0; } })();
+    const onQueueChanged = (ev) => {
+      let size = lastSize;
+      try { size = getQueueSize(); } catch { /* ignore */ }
+      setQueueSize(size);
+      const grew = ev?.detail?.source === "requests" && size > lastSize;
+      lastSize = size;
+      if (grew || (typeof navigator !== "undefined" && !navigator.onLine)) return;
+      clearTimeout(t);
+      t = setTimeout(() => { if (navigator.onLine) reload(); }, 1200);
+    };
+    window.addEventListener("ice-offline-queue-changed", onQueueChanged);
+    return () => {
+      clearTimeout(t);
+      window.removeEventListener("ice-offline-queue-changed", onQueueChanged);
+    };
+  }, [reload]);
 
   // 2026-02-XX (Abhi) -- weather auto-fill on first open. Fires once
   // per DR-detail mount IF every weather field is empty AND the
@@ -5807,8 +5836,13 @@ function GuidedDrFlow({
   // Queued v7 voice notes (offline) — counted into the sync chip and used
   // to decide whether the landing shows the Voice notes section.
   const [voiceNotePending, setVoiceNotePending] = useState(0);
-  // Crew adds waiting in the offline queue for this report.
-  const [queuedCrews, setQueuedCrews] = useState([]);
+  // Crew changes waiting in the offline queue for this report (adds show
+  // as "waiting to sync", removals disappear, edits show their new values;
+  // lib/drQueuedCrews, shared with the desktop screen).
+  const [crewChanges, setCrewChanges] = useState(null);
+  const presenceShown = applyQueuedCrews(presence, crewChanges);
+  const queuedCrews = presenceShown.filter((p) => p._queued);
+  const savedCrews = presenceShown.filter((p) => !p._queued);
   // Spec D: only voice-note-as-record rows surface in the flow (intake
   // memos with other kinds stay a separate feature).
   const voiceNoteRows = (voiceAnnotations || []).filter((v) => v.kind === "voice_note");
@@ -5834,12 +5868,9 @@ function GuidedDrFlow({
       ].filter(Boolean));
       const queueAll = getQueue() || [];
       // Crews added offline (queued POST .../presence) show as "waiting to
-      // sync" chips, so nobody adds the same crew twice thinking it failed.
-      setQueuedCrews(queueAll
-        .filter((r) => r.method === "POST" && !!id
-          && (r.url || "").includes(`/daily-reports/${id}/presence`)
-          && r.data && typeof r.data === "object")
-        .map((r) => ({ ...r.data, id: r.id, _queued: true })));
+      // sync" chips, so nobody adds the same crew twice thinking it failed;
+      // crews removed or changed offline show that too.
+      setCrewChanges(queuedCrewChanges(queueAll, id));
       total += queueAll.filter((r) => {
         const hay = `${r.url || ""}|${r.data ? JSON.stringify(r.data) : ""}`;
         if (!!id && hay.includes(id)) return true;
@@ -6089,7 +6120,7 @@ function GuidedDrFlow({
               });
               flowSavedToast(back, "Crew put back.");
             } catch (e) {
-              toast.error(lockedSaveErrorText(e, "Putting the crew back"));
+              toast.error(crewSaveErrorText(e, "Putting the crew back", { existing: false }));
             }
             setOff(false);
             reload();
@@ -6099,8 +6130,16 @@ function GuidedDrFlow({
       reload();
       return true;
     } catch (e) {
+      // "Not found": the crew is already gone (removed in another tab, or
+      // by a removal saved offline that has since synced). That is what was
+      // asked for, so it stays off the list, with no error (12/10/2026).
+      if (isCrewAlreadyGone(e)) {
+        toast("Crew removed.");
+        reload();
+        return true;
+      }
       setOff(false);
-      toast.error(lockedSaveErrorText(e, "Removing the crew"));
+      toast.error(crewSaveErrorText(e, "Removing the crew"));
       return false;
     }
   };
@@ -6217,7 +6256,7 @@ function GuidedDrFlow({
   // phone, so they could not be changed or removed — yet they still count
   // in the manpower and the exports.
   const activityTaskIds = new Set(activities.map((g) => g.schedule_activity_id).filter(Boolean));
-  const unlinkedCrew = (presence || []).filter((p) => !p.schedule_activity_id || !activityTaskIds.has(p.schedule_activity_id));
+  const unlinkedCrew = savedCrews.filter((p) => !p.schedule_activity_id || !activityTaskIds.has(p.schedule_activity_id));
   const unlinkedCrewBlock = unlinkedCrew.length > 0 ? (
     <div data-testid="dr-flow-unlinked-crew">
       <div className="dr-flow-rowlbl">Crew not tied to an activity ({unlinkedCrew.length})</div>
@@ -6510,7 +6549,7 @@ function GuidedDrFlow({
   if (typeof screen === "number" && screen < N) {
     const r = activities[screen];
     const st = flowStatusOf(r);
-    const thisPresence = (presence || []).filter((p) => p.schedule_activity_id && p.schedule_activity_id === r.schedule_activity_id);
+    const thisPresence = savedCrews.filter((p) => p.schedule_activity_id && p.schedule_activity_id === r.schedule_activity_id);
     const thisQueuedCrews = queuedCrews.filter((p) => p.schedule_activity_id && p.schedule_activity_id === r.schedule_activity_id);
     // Photos are tagged to a grid row via daily_report_activity_id (the
     // photo-tag event ref uploadActivityPhotos writes).
@@ -6754,7 +6793,7 @@ function GuidedDrFlow({
         )}
         {activities.map((r, i) => {
           const st = flowStatusOf(r);
-          const crewN = (presence || []).filter((p) => p.schedule_activity_id && p.schedule_activity_id === r.schedule_activity_id).length;
+          const crewN = presenceShown.filter((p) => p.schedule_activity_id && p.schedule_activity_id === r.schedule_activity_id).length;
           const issuesN = countIssuesForTask(r.schedule_activity_id, { delays, safetyEvents, qcIssues, rfis, deliveries });
           const photoN = (photos || []).filter((p) => p.daily_report_activity_id === r.id).length;
           return (
@@ -7903,6 +7942,17 @@ function FlowCrewForm({
   const tradeChoices = trade && !COMMON_TRADES.includes(trade) ? [trade, ...COMMON_TRADES] : COMMON_TRADES;
   const reasonOk = !locked || isFlowReasonValid(reason);
   const sizeCheck = validateCrewSize(size);
+  // The reason box in this panel (12/10/2026): on a phone the panel covers
+  // the reason box at the top of the page, so the panel has its own. It
+  // shows and changes the SAME reason (prefilled from the page, and what is
+  // typed here is used for the next change too).
+  const reasonBoxRef = useRef(null);
+  const goToReason = () => {
+    const ta = reasonBoxRef.current && reasonBoxRef.current.querySelector("textarea");
+    if (!ta) return;
+    try { ta.scrollIntoView({ behavior: "smooth", block: "center" }); } catch { /* ignore */ }
+    try { ta.focus({ preventScroll: true }); } catch { ta.focus(); }
+  };
   useEffect(() => {
     if (!project?.id) return;
     Promise.all([
@@ -7917,7 +7967,7 @@ function FlowCrewForm({
   const save = async () => {
     if (!trade.trim()) return toast.error("Pick the trade first.");
     if (!sizeCheck.ok) return toast.error(sizeCheck.error);
-    if (!reasonOk) return toast.error(lockedReasonMissingText(reportStatus));
+    if (!reasonOk) { goToReason(); return toast.error(crewReasonMissingText(reportStatus)); }
     const reasonText = locked ? (reason || "").trim() : null;
     setBusy(true);
     if (editing) {
@@ -7933,7 +7983,9 @@ function FlowCrewForm({
         flowSavedToast(res, "Crew updated");
         onSaved();
       } catch (e) {
-        toast.error(lockedSaveErrorText(e, "The crew change"));
+        toast.error(crewSaveErrorText(e, "The crew change"));
+        // Already removed: close the sheet and show the latest crews.
+        if (isCrewAlreadyGone(e)) onSaved();
       } finally { setBusy(false); }
       return;
     }
@@ -7952,11 +8004,11 @@ function FlowCrewForm({
       flowSavedToast(res, "Crew added");
       onSaved();
     } catch (e) {
-      toast.error(lockedSaveErrorText(e, "The crew"));
+      toast.error(crewSaveErrorText(e, "The crew", { existing: false }));
     } finally { setBusy(false); }
   };
   const remove = async () => {
-    if (!reasonOk) { toast.error(lockedReasonMissingText(reportStatus)); return; }
+    if (!reasonOk) { goToReason(); toast.error(crewReasonMissingText(reportStatus)); return; }
     setRemoving(true);
     try { await onRemove(); } finally { setRemoving(false); }
   };
@@ -7967,7 +8019,9 @@ function FlowCrewForm({
           anything can be saved (shared with the reason box on the activity
           screen, so it is typed once). */}
       {locked && setReason && (
-        <LockedReasonCard value={reason} onChange={setReason} status={reportStatus} />
+        <div ref={reasonBoxRef} data-testid="dr-flow-crew-reason">
+          <LockedReasonCard value={reason} onChange={setReason} status={reportStatus} />
+        </div>
       )}
       <div className="dr-flow-fld">
         <label>Company</label>
@@ -8016,9 +8070,10 @@ function FlowCrewForm({
         </div>
       )}
       {locked && !reasonOk && (
-        <div className="dr-flow-muted-note" data-testid="dr-flow-crew-reason-hint" style={{ color: "#f59e0b", marginBottom: 8 }}>
-          Type the reason above (at least 10 characters) to {editing ? "save or remove this crew" : "add this crew"}.
-        </div>
+        <button type="button" className="dr-flow-reason-hint" data-testid="dr-flow-crew-reason-hint"
+          onClick={goToReason}>
+          Type the reason in the box at the top of this panel (at least 10 characters) to {editing ? "save or remove this crew" : "add this crew"}.
+        </button>
       )}
       <div className="dr-flow-sheet-foot">
         <button className="dr-flow-sheet-cancel" onClick={onCancel}>Cancel</button>

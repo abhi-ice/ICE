@@ -299,6 +299,48 @@ try {
   } catch { /* no document */ }
 } catch { /* non-window env */ }
 
+// Save-state label (12/10/2026): count daily report changes on their way
+// to the server and remember whether the last one was refused, so the top
+// bar can say "Saving…", "A change was not saved" or "N changes waiting to
+// sync" instead of a fixed "All changes saved" (lib/saveState). Registered
+// LAST, so it sees the final outcome: a change queued offline arrives here
+// as the queue's "saved on this device" answer, not as an error. Replays of
+// queued changes are counted as "waiting", not here. A removal answered
+// "not found" means the thing is already gone, so it is not a failure.
+import { noteSaveStart, noteSaveEnd, noteSyncRefused } from "./saveState";
+import { isQueueable } from "./drOfflineSync";
+const tracksSave = (cfg) => !!cfg && cfg.headers?.["X-Drain-Replay"] !== "1"
+  && isQueueable(cfg.method, cfg.url || "");
+client.interceptors.request.use((cfg) => {
+  try {
+    if (tracksSave(cfg)) { cfg.__iceSaveTracked = true; noteSaveStart(); }
+  } catch { /* never blocks a request */ }
+  return cfg;
+});
+client.interceptors.response.use(
+  (r) => {
+    try { if (r?.config?.__iceSaveTracked) { r.config.__iceSaveTracked = false; noteSaveEnd(true); } }
+    catch { /* ignore */ }
+    return r;
+  },
+  (err) => {
+    try {
+      const cfg = err?.config;
+      if (cfg?.__iceSaveTracked) {
+        cfg.__iceSaveTracked = false;
+        const goneAlready = String(cfg.method || "").toUpperCase() === "DELETE" && err?.response?.status === 404;
+        const canceled = err?.code === "ERR_CANCELED" || err?.name === "CanceledError";
+        noteSaveEnd(goneAlready || canceled);
+      }
+    } catch { /* ignore */ }
+    return Promise.reject(err);
+  },
+);
+try {
+  window.addEventListener(REFUSED_DROP_EVENT, () => noteSyncRefused());
+  window.addEventListener(ROLE_READ_ONLY_DROP_EVENT, () => noteSyncRefused());
+} catch { /* non-window env */ }
+
 // Round 3 (2026-07-06) — tenant-wide offline warm-up: yesterday/today/
 // tomorrow + 5 recent reports per project, plus schedule tasks (offline
 // grid synthesis) and subcontractors. Runs after load and on reconnect.

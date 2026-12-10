@@ -574,12 +574,23 @@ async def voice_extract(
                      dr_id, trade, company)
             continue
         presence_keys_seen.add(key)
-        headcount = int(cp["headcount"]) if cp.get("headcount") else 0
-        hours_per = float(cp["hours_per_person"]) if cp.get("hours_per_person") else 8.0
+        # Same worker and hour checks as a crew typed by hand (12/10/2026):
+        # whole workers 1 or more, hours 0-24. A crew that fails is skipped.
+        from services.crew_hours import parse_workers, parse_hours
+        try:
+            headcount = parse_workers(cp.get("headcount") or 0)
+            hours_per = parse_hours(cp["hours_per_person"], decimals=2) \
+                if cp.get("hours_per_person") not in (None, "") else 8.0
+        except (ValueError, TypeError):
+            log.info("dr_voice: skipping crew with bad workers/hours on dr=%s", dr_id)
+            continue
+        if headcount < 1:
+            continue
         linked_code = (cp.get("linked_activity_code") or "").strip() or None
         linked_task = code_to_task.get(linked_code) if linked_code else None
+        presence_id = _new_id()
         await db.daily_presence.insert_one({
-            "id": _new_id(),
+            "id": presence_id,
             "tenant_id": tenant_id,
             "daily_report_id": dr_id,
             "project_id": dr.get("project_id"),
@@ -595,6 +606,18 @@ async def voice_extract(
             "created_at": now,
             "created_by": actor_id,
         })
+        try:
+            from audit import write_audit
+            await write_audit(
+                tenant_id=tenant_id, table_name="daily_presence", op="INSERT",
+                record_id=presence_id, before=None,
+                after={"daily_report_id": dr_id, "trade": str(cp["trade_code"])[:32],
+                       "company_name": cp.get("company_name"), "headcount": headcount,
+                       "hours_per_person": hours_per, "source": "voice_intake"},
+                actor_id=actor_id, request_id=_new_id(),
+            )
+        except Exception:
+            log.warning("dr_voice: crew history entry failed on dr=%s", dr_id, exc_info=True)
         applied["crew_presence"] += 1
         if linked_task:
             crew_task_ids.append(linked_task)

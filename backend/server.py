@@ -1095,6 +1095,19 @@ from services.progress_ratchet import (  # noqa: E402
 )
 app.add_exception_handler(ProgressOutOfRangeError, progress_out_of_range_handler)
 
+# The PDF renderer stayed busy past its wait limit (12/10/2026): a plain
+# "try again in a minute" instead of a request that hangs forever.
+from services.pdf_safety import PdfBusyError, PDF_BUSY_MESSAGE  # noqa: E402
+
+
+async def _pdf_busy_handler(request: Request, exc: PdfBusyError):
+    return JSONResponse(status_code=503, content={"detail": PDF_BUSY_MESSAGE,
+                                                  "code": "pdf_busy"},
+                        headers={"Retry-After": "60"})
+
+
+app.add_exception_handler(PdfBusyError, _pdf_busy_handler)
+
 
 @app.exception_handler(RequestValidationError)
 async def validation_exception_handler(request: Request, exc: RequestValidationError):

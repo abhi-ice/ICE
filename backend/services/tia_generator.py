@@ -1363,7 +1363,8 @@ async def generate_tia(
 
         json_bytes = _render_json(data)
         docx_bytes = _render_docx(data)
-        pdf_bytes = _render_pdf(data, generation_id)
+        from services.pdf_safety import arun_pdf
+        pdf_bytes = await arun_pdf(_render_pdf, data, generation_id)
 
         # Persist artifacts
         json_path = make_path(tenant_id, "tia", "json")

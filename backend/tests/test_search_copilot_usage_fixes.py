@@ -447,3 +447,36 @@ def test_search_everything_is_always_on(monkeypatch):
     # Emergency off by server variable only.
     monkeypatch.setenv("FF_SEARCH_EVERYTHING", "0")
     assert feature_flags.search_everything_enabled() is False
+
+
+# ------------------------------------------------ 12/10/2026 assistant crews
+def test_record_presence_uses_app_checks(db):  # noqa: F811
+    """The assistant's crew goes through the app's crew route: 30 hours
+    each is refused with the app's plain message and nothing is saved."""
+    ctx = {**_ctx("super1"), "project_id": P1, "daily_report_id": "dr1"}
+    out = run(ct._tool_record_presence(ctx, {"trade": "Carpentry", "headcount": 2,
+                                             "hours_per_person": 30}))
+    assert "error" in out and "24" in out["error"], out
+    assert not db.daily_presence.docs
+
+
+def test_record_presence_saves_a_valid_crew(db, monkeypatch):  # noqa: F811
+    drr = importlib.import_module("routers.daily_reports_router")
+    for mod in ("routers.daily_reports_router", "services.edit_permissions"):
+        monkeypatch.setattr(importlib.import_module(mod), "get_db", lambda: db)
+    audits = []
+
+    async def _audit(**kw):
+        audits.append(kw)
+    monkeypatch.setattr(drr, "write_audit", _audit)
+
+    async def _after(*a, **k):
+        return None
+    monkeypatch.setattr(drr, "_after_presence_change", _after)
+    ctx = {**_ctx("super1"), "project_id": P1, "daily_report_id": "dr1"}
+    out = run(ct._tool_record_presence(ctx, {"trade": "Carpentry", "headcount": 2,
+                                             "hours_per_person": 7.5}))
+    assert "created" in out, out
+    row = db.daily_presence.docs[0]
+    assert row["headcount"] == 2 and row["total_hours"] == 15.0
+    assert any(a.get("table_name") == "daily_presence" for a in audits)

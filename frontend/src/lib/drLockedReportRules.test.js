@@ -162,7 +162,9 @@ describe("desktop and phone report screens send the reason", () => {
     expect(desk).toMatch(/daily-presence\/\$\{c\.id\}`, reason \? \{ params: \{ reason \} \}/);
     expect(desk).toMatch(/photo-tags\/\$\{photoId\}`,\s*locked \? \{ params: \{ reason/);
     expect(desk).toMatch(/notes: notesText, \.\.\.\(locked \? \{ edit_reason: lockedReason\.trim\(\) \} : \{\}\)/);
-    expect(desk).toMatch(/daily-reports\/\$\{id\}\/presence`[\s\S]{0,400}\.\.\.addReasonPatch/);
+    // 12/10/2026: the crew dialogs carry the reason typed in the dialog
+    // (prefilled from, and kept in step with, the page's reason box).
+    expect(desk).toMatch(/daily-reports\/\$\{id\}\/presence`[\s\S]{0,400}\.\.\.\(why \? \{ add_reason: why \} : \{\}\)/);
     expect(phone).toMatch(/const reason = locked \? lockedReason\.trim\(\) : null;/);
     expect(phone).toMatch(/daily-presence\/\$\{rid\}`, reason \? \{ params: \{ reason \} \}/);
     expect(phone).toMatch(/const reasonText = locked \? \(reason \|\| ""\)\.trim\(\) : null;/);
@@ -298,8 +300,8 @@ describe("crew edit", () => {
   const phone = read("pages/DailyReports.jsx");
   test("desktop: clicking a crew opens the edit dialog and saves with PATCH and the reason", () => {
     expect(desk).toMatch(/const FLOW_crewEdit = \(m, c\)/);
-    expect(desk).toMatch(/openFlow\(FLOW_crewEdit\(m, c\)\)/);
-    expect(desk).toMatch(/api\.patch\(`\/daily-presence\/\$\{c\.id\}`, \{[\s\S]{0,200}\.\.\.size\.payload,[\s\S]{0,200}\.\.\.editReasonPatch/);
+    expect(desk).toMatch(/openFlow\(FLOW_crewEdit\(m, c\), undefined, \{ reasonInside: true \}\)/);
+    expect(desk).toMatch(/api\.patch\(`\/daily-presence\/\$\{c\.id\}`, \{[\s\S]{0,200}\.\.\.size\.payload,[\s\S]{0,200}\.\.\.\(why \? \{ edit_reason: why \} : \{\}\)/);
   });
   test("phone: tapping a crew opens the edit sheet, not removal; Remove is its own button", () => {
     expect(phone).toMatch(/setSheet\(\{ kind: "crewEdit", activity: activityRow, crew: p \}\)/);
@@ -319,9 +321,9 @@ describe("crew add / remove on phone and desktop, mixed hours", () => {
   const phone = read("pages/DailyReports.jsx");
   const dlg = read("components/dr/GuidedDialog.jsx");
   test("phone crew sheet asks for the reason itself and keeps Save off until it is long enough", () => {
-    expect(phone).toMatch(/\{locked && setReason && \(\s*<LockedReasonCard value=\{reason\} onChange=\{setReason\}/);
+    expect(phone).toMatch(/\{locked && setReason && \(\s*<div ref=\{reasonBoxRef\}[^>]*>\s*<LockedReasonCard value=\{reason\} onChange=\{setReason\}/);
     expect(phone).toMatch(/disabled=\{busy \|\| removing \|\| !reasonOk \|\| !sizeCheck\.ok\}/);
-    expect(phone).toMatch(/toast\.error\(lockedSaveErrorText\(e, "The crew"\)\)/);
+    expect(phone).toMatch(/toast\.error\(crewSaveErrorText\(e, "The crew", \{ existing: false \}\)\)/);
   });
   test("phone removal happens at once with an Undo that adds the crew back", () => {
     expect(phone).not.toMatch(/deleteWithUndo\(\{\s*label: "Crew removed"/);
@@ -343,5 +345,40 @@ describe("crew add / remove on phone and desktop, mixed hours", () => {
     expect(desk).toMatch(/crewHoursLabel\(c\)/);
     expect(phone).not.toMatch(/\(p\.headcount \|\| 0\) \* \(p\.hours_per_person \|\| 0\)/);
     expect(phone).not.toMatch(/\(r\.headcount \|\| 0\) \* \(r\.hours_per_person \|\| 0\), 0\)/);
+  });
+});
+
+// 12/10/2026 (regression 12/10): the crew panels ask for the reason
+// themselves, crews changed offline show on the desktop screen, the screen
+// is read again after a sync, and the save label tells the real state.
+describe("crew reason box, offline crews and the save label", () => {
+  const desk = read("components/dr/DrGuidedDesktop.jsx");
+  const phone = read("pages/DailyReports.jsx");
+  const topbar = read("components/TopBar.jsx");
+  const dlg = read("components/dr/GuidedDialog.jsx");
+  test("desktop crew add, change and removal ask for the reason inside the dialog, in step with the page", () => {
+    expect(desk).toMatch(/const FLOW_crew = \(m\) => \(\{[\s\S]{0,200}\.\.\.crewReasonSteps\(\)/);
+    expect(desk).toMatch(/const FLOW_crewEdit = \(m, c\)[\s\S]{0,700}\.\.\.crewReasonSteps\(\)/);
+    expect(desk).toMatch(/title: "Remove crew"[\s\S]{0,120}steps: crewReasonSteps\(\)/);
+    expect(desk).toMatch(/onChange: \(v\) => setLockedReason\(/);
+    expect(desk).toMatch(/def: lockedReason \|\| ""/);
+    expect(dlg).toMatch(/typeof fd\.onChange === "function"/);
+  });
+  test("the phone crew panel points to its own reason box", () => {
+    expect(phone).not.toMatch(/Type the reason above/);
+    expect(phone).toMatch(/data-testid="dr-flow-crew-reason-hint"/);
+  });
+  test("both screens lay waiting crew changes over the saved copy", () => {
+    expect(desk).toMatch(/applyQueuedCrews\(presence, crewChanges, goneIds\)/);
+    expect(phone).toMatch(/applyQueuedCrews\(presence, crewChanges\)/);
+    expect(desk).toMatch(/isCrewAlreadyGone\(e2\)[\s\S]{0,80}markCrewGone\(c\.id\)/);
+  });
+  test("the report is read again after a sync", () => {
+    expect(phone).toMatch(/t = setTimeout\(\(\) => \{ if \(navigator\.onLine\) reload\(\); \}, 1200\)/);
+  });
+  test("the save label is not fixed text", () => {
+    expect(topbar).not.toMatch(/<span>All changes saved<\/span>/);
+    expect(topbar).toMatch(/useSaveState\(\)/);
+    expect(desk).toMatch(/useSaveState\(\)/);
   });
 });

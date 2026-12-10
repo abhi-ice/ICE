@@ -45,7 +45,11 @@ def _num(v: Any) -> Optional[float]:
     elif isinstance(v, str):
         t = v.strip()
         if t.count(",") == 1 and "." not in t:
-            t = t.replace(",", ".")
+            # "1,000" is a thousands separator, not 1 (12/10/2026); "4,6"
+            # is a decimal comma.
+            whole, frac = t.split(",")
+            t = (whole + frac) if (len(frac) == 3 and whole.strip("-+").isdigit()) \
+                else t.replace(",", ".")
         try:
             f = float(t)
         except ValueError:
@@ -84,6 +88,8 @@ def parse_hours(v: Any, *, decimals: int = 1) -> float:
     if f <= 0 or f > MAX_HOURS_PER_DAY:
         raise ValueError(HOURS_RANGE)
     r = round(f, decimals)
+    if r <= 0:
+        raise ValueError(HOURS_RANGE)
     if abs(r - f) > 1e-6:
         raise ValueError(HOURS_ONE_DECIMAL if decimals == 1
                          else "Hours can have at most two decimal places.")
