@@ -5405,3 +5405,11 @@ html[data-theme="dark"] .copilot-artifact-preview {
   }
   .dr-flow-thumb-del-q { font-size: 12px; font-weight: 700; }
 }
+
+/* Phone top bar save status (12/11/2026): below 480px show only the dot and
+   a number so the bell and account menu are never pushed off screen. */
+.save-state-tiny { display: none; font-weight: 700; }
+@media (max-width: 479px) {
+  [data-testid="save-state-phone"] .save-state-long { display: none; }
+  [data-testid="save-state-phone"] .save-state-tiny { display: inline; }
+}

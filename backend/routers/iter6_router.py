@@ -364,6 +364,29 @@ async def export_daily_report_pdf(
 
     photo_uris = await asyncio.gather(*(_gated_uri(p) for p in photos))
 
+    # Photo dates in the project's local time, e.g. "12/11/2026 3:24 PM"
+    # (12/11/2026: the raw timestamp was wider than a card and ran into the
+    # next one in the 4-across layout).
+    try:
+        from services.site_time import project_tz as _ptz_fn
+        _photo_tz = await _ptz_fn(db, ctx["tenant_id"], dr.get("project_id"))
+    except Exception:
+        _photo_tz = None
+
+    def _photo_when(v) -> str:
+        if not v:
+            return "—"
+        try:
+            d = datetime.fromisoformat(str(v).replace("Z", "+00:00"))
+            if d.tzinfo is None:
+                d = d.replace(tzinfo=timezone.utc)
+            from zoneinfo import ZoneInfo
+            d = d.astimezone(ZoneInfo(_photo_tz or "America/New_York"))
+            h = d.hour % 12 or 12
+            return f"{d.month:02d}/{d.day:02d}/{d.year} {h}:{d.minute:02d} {'AM' if d.hour < 12 else 'PM'}"
+        except Exception:
+            return str(v)[:16]
+
     photo_cards: list[str] = []
     for p, uri in zip(photos, photo_uris):
         raw_caption = p.get("caption") or ""
@@ -372,7 +395,7 @@ async def export_daily_report_pdf(
         if isinstance(raw_caption, str) and raw_caption.strip().lower().startswith("[dev stub]"):
             raw_caption = ""
         caption = _html_escape(raw_caption or "No caption")
-        captured = _html_escape(p.get("captured_at") or "—")
+        captured = _html_escape(_photo_when(p.get("captured_at")))
         if uri:
             img_tag = f"<img src='{uri}' alt='photo'/>"
         else:
@@ -438,7 +461,8 @@ td {{ padding: 5px 6px; border-bottom: 1px solid #e2e8f0; vertical-align: top; w
 .reminder {{ background: #fffbea; border-left: 3px solid #d97706; padding: 6px 10px; margin: 4px 0; font-size: 9pt; }}
 h2 {{ font-size: 11pt; margin: 18px 0 6px; color: #1e293b; border-bottom: 1px solid #cbd5e1; padding-bottom: 4px; }}
 .audience {{ float: right; font-size: 8pt; color: #94a3b8; }}
-.photo-grid {{ display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }}
+.photo-grid {{ display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; align-items: flex-start; }}
+.photo-meta {{ overflow-wrap: anywhere; }}
 .photo-card {{ width: 30%; box-sizing: border-box; border: 1px solid #e2e8f0; border-radius: 4px; padding: 4px; background: #fff; page-break-inside: avoid; }}
 .photo-card img {{ width: 100%; height: auto; display: block; border-radius: 2px; }}
 .photo-grid.many .photo-card {{ width: 23%; padding: 3px; }}

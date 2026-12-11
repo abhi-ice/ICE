@@ -113,9 +113,13 @@ export default function TopBar({ navOpen = false, onToggleNav }) {
         {saveState.short && saveState.tone !== "saving" && saveState.tone !== "saved" ? (
           <div className={`v4-save-state is-${saveState.tone} lg:!hidden`}
             title={saveState.title} data-testid="save-state-phone" role="status" aria-live="polite"
-            style={{ padding: "0 2px", fontSize: 11, whiteSpace: "nowrap", maxWidth: 120, overflow: "hidden" }}>
+            aria-label={saveState.text}
+            style={{ padding: "0 2px", fontSize: 11, whiteSpace: "nowrap", maxWidth: 120, overflow: "hidden", flexShrink: 1, minWidth: 0 }}>
             <span className="dot"></span>
-            <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{saveState.short}</span>
+            {/* Narrow phones (12/11/2026): only the dot and a number, so the
+                bell and account buttons stay on screen. */}
+            <span className="save-state-long" style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{saveState.short}</span>
+            <span className="save-state-tiny">{saveState.tiny}</span>
           </div>
         ) : null}
 

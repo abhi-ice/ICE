@@ -71,29 +71,29 @@ export function describeSaveState({ online = true, pending = 0, held = 0, saving
   if (!online) {
     return p > 0
       ? { tone: "offline", text: `Offline · ${plural(p, "change", "changes")} waiting to sync`,
-        short: `Offline · ${p} to sync`,
+        short: `Offline · ${p} to sync`, tiny: String(p),
         title: "You're offline. Your changes are saved on this device and sync when you reconnect." }
-      : { tone: "offline", text: "Offline", short: "Offline",
+      : { tone: "offline", text: "Offline", short: "Offline", tiny: "Off",
         title: "You're offline. New changes are saved on this device and sync when you reconnect." };
   }
   if (saving > 0) {
-    return { tone: "saving", text: "Saving…", short: "Saving…", title: "Your latest change is being saved." };
+    return { tone: "saving", text: "Saving…", short: "Saving…", tiny: "…", title: "Your latest change is being saved." };
   }
   if (failed) {
-    return { tone: "failed", text: "A change was not saved", short: "Not saved",
+    return { tone: "failed", text: "A change was not saved", short: "Not saved", tiny: "!",
       title: "Your last change was not saved. Check the message on screen and try again." };
   }
   if (h > 0) {
     return { tone: "failed", text: `${plural(h, "change", "changes")} not sent`,
-      short: `${h} not sent`,
+      short: `${h} not sent`, tiny: String(h),
       title: "Some changes are kept on this device and were not sent. See the message on screen." };
   }
   if (p > 0) {
     return { tone: "pending", text: `${plural(p, "change", "changes")} waiting to sync`,
-      short: `${p} to sync`,
+      short: `${p} to sync`, tiny: String(p),
       title: "These changes are saved on this device and are being sent now." };
   }
-  return { tone: "saved", text: "All changes saved", short: "", title: "Your work is saved automatically." };
+  return { tone: "saved", text: "All changes saved", short: "", tiny: "", title: "Your work is saved automatically." };
 }
 
 async function countWaiting() {
