@@ -923,7 +923,26 @@ async def inject_dr_into_template(
         ) from e
 
     latency_ms = int((datetime.now(timezone.utc) - started).total_seconds() * 1000)
-    mapping = _parse_json_object(resp if isinstance(resp, str) else str(resp))
+    raw = resp if isinstance(resp, str) else str(resp)
+    mapping = _parse_json_object(raw)
+    if not mapping:
+        # 12/11/2026: now and then the answer can't be read (cut off, or
+        # text around the JSON). Log its shape and ask once more.
+        log.warning("dr_template_export: unreadable mapping (len=%d) start=%r end=%r",
+                    len(raw or ""), (raw or "")[:300], (raw or "")[-300:])
+        try:
+            chat = _new_chat(f"dr-template-{request_id}-retry", SYSTEM_PROMPT)
+            resp = await chat.send_message(UserMessage(
+                text=user_text + "\n\nYour last answer could not be read. Return ONLY the "
+                                 "JSON object, starting with { and ending with }."))
+            raw = resp if isinstance(resp, str) else str(resp)
+            mapping = _parse_json_object(raw)
+            if not mapping:
+                log.warning("dr_template_export: retry unreadable too (len=%d) start=%r end=%r",
+                            len(raw or ""), (raw or "")[:300], (raw or "")[-300:])
+        except Exception:
+            log.warning("dr_template_export: retry failed", exc_info=True)
+        latency_ms = int((datetime.now(timezone.utc) - started).total_seconds() * 1000)
     await _track_usage(tenant_id, request_id, latency_ms, ok=bool(mapping))
 
     if not mapping:
