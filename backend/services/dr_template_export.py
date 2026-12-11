@@ -32,11 +32,14 @@ fall back to the prior heuristic engine (per spec).
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 from datetime import datetime, date as date_cls, timezone
 from io import BytesIO
 from typing import Any, Optional
+
+log = logging.getLogger(__name__)
 
 from services.anthropic_compat import LlmChat, UserMessage
 from services.ai_models import claude_model
@@ -323,6 +326,116 @@ def _extract_template_snapshot(wb) -> dict:
                 key=lambda a: (int(re.sub(r"\D", " ", a).split()[0]), a))[:300],
         }
     return sheets
+
+
+
+# ---- Crew table growth ------------------------------------------------
+# A blank client form has a fixed number of crew rows (often 4 to 6). When the
+# day had more companies than that, the last ones were dropped (12/11/2026).
+# Before the AI sees the form, add rows to the crew table so every company
+# fits. Only an EMPTY table of identical boxes under a crew/worker header is
+# grown; anything else in the form is left exactly as it is.
+_CREW_HEADER_WORDS = ("worker", "crew", "contractor", "company", "manpower", "trade",
+                      "subcontractor", "labor", "men")
+_MAX_CREW_ROWS = 60
+
+
+def _row_signature(ws, row: int):
+    return tuple(sorted((r.min_col, r.max_col) for r in ws.merged_cells.ranges
+                        if r.min_row == row and r.max_row == row))
+
+
+def _row_is_empty(ws, row: int, max_col: int) -> bool:
+    for col in range(1, max_col + 1):
+        v = ws.cell(row=row, column=col).value
+        if v is not None and str(v).strip():
+            return False
+    return True
+
+
+def _find_crew_table(ws):
+    """(first_row, last_row) of the empty crew table, or None."""
+    max_row = min(ws.max_row or 0, 400)
+    max_col = min(ws.max_column or 0, 60)
+    row = 1
+    while row <= max_row:
+        sig = _row_signature(ws, row)
+        if not sig or not _row_is_empty(ws, row, max_col):
+            row += 1
+            continue
+        end = row
+        while (end + 1 <= max_row and _row_signature(ws, end + 1) == sig
+               and _row_is_empty(ws, end + 1, max_col)):
+            end += 1
+        if end - row + 1 >= 3:
+            # Rows of the same table above that hold sample data belong to it.
+            # (The header row itself often has the same boxes; it stops here.)
+            def _is_header(r):
+                text = " ".join(str(ws.cell(row=r, column=c).value or "")
+                                for c in range(1, max_col + 1)).lower()
+                return any(w in text for w in _CREW_HEADER_WORDS)
+            while row - 1 >= 1 and _row_signature(ws, row - 1) == sig and not _is_header(row - 1):
+                row -= 1
+            header = " ".join(
+                str(ws.cell(row=r, column=c).value or "")
+                for r in range(max(1, row - 2), row)
+                for c in range(1, max_col + 1)).lower()
+            if any(w in header for w in _CREW_HEADER_WORDS):
+                return row, end
+        row = end + 1
+    return None
+
+
+def _grow_crew_table(wb, needed_rows: int) -> None:
+    from copy import copy
+    from openpyxl.worksheet.cell_range import CellRange
+    if not needed_rows or needed_rows > _MAX_CREW_ROWS:
+        return
+    for ws in wb.worksheets:
+        found = _find_crew_table(ws)
+        if not found:
+            continue
+        first, last = found
+        have = last - first + 1
+        if needed_rows <= have:
+            return
+        extra = needed_rows - have
+        at = last + 1
+        max_col = ws.max_column or 1
+        # openpyxl moves cell values and styles but not boxes or row heights.
+        below = [CellRange(str(r)) for r in list(ws.merged_cells.ranges) if r.min_row >= at]
+        for r in below:
+            ws.unmerge_cells(str(r))
+        heights = {r: ws.row_dimensions[r].height for r in range(at, (ws.max_row or at) + 1)}
+        ws.insert_rows(at, extra)
+        for r in sorted(heights, reverse=True):
+            ws.row_dimensions[r + extra].height = heights[r]
+        for r in below:
+            r.shift(row_shift=extra)
+            ws.merge_cells(r.coord)
+        sig = _row_signature(ws, last)
+        for i in range(extra):
+            new_row = at + i
+            ws.row_dimensions[new_row].height = ws.row_dimensions[last].height
+            for col in range(1, max_col + 1):
+                src = ws.cell(row=last, column=col)
+                dst = ws.cell(row=new_row, column=col)
+                if src.has_style:
+                    dst._style = copy(src._style)
+            for c0, c1 in sig:
+                ws.merge_cells(start_row=new_row, start_column=c0, end_row=new_row, end_column=c1)
+        try:
+            pa = ws.print_area
+            if pa:
+                import re as _re
+                def _bump(m):
+                    n = int(m.group(2))
+                    return f"{m.group(1)}{n + extra if n >= at else n}"
+                ws.print_area = _re.sub(r"(\$?[A-Z]+\$?)(\d+)", _bump,
+                                        pa if isinstance(pa, str) else ",".join(pa))
+        except Exception:
+            pass
+        return
 
 
 # ---- DR data snapshot ------------------------------------------------
@@ -665,7 +778,11 @@ WORKER COUNTS (every form)
   and total_hours), and crew_totals adds up the whole day. ALWAYS take worker counts
   and hours from company_totals / crew_totals. NEVER count or add crew_presence rows
   yourself: two rows that look the same are two separate crews, not a duplicate.
-- A form with one row per company gets one row per entry in company_totals.
+- A form with one row per company gets one row per entry in company_totals. Every
+  company must appear; never drop one.
+- Crew rows come only from company_totals (or, when it is empty, from activities
+  that have a headcount). Never fill a crew row from the project's contractor or
+  owner name; with no crews and no activity headcount, leave the crew rows empty.
 - Write a worker count the same way on every row of the form:
   * when the form has its own column or box for the company name, the count cell
     holds only the number, as a JSON number (5, not "5 men");
@@ -773,12 +890,17 @@ async def inject_dr_into_template(
     from services.xlsx_safe import set_text_cell
 
     wb = load_workbook(BytesIO(template_bytes))
-    template_snapshot = _extract_template_snapshot(wb)
     dr_snapshot = _build_dr_snapshot(
         dr=dr, project=project, activities=activities,
         presence=presence or [], delays=delays or [],
         signer_name=signer_name, site_log=site_log,
     )
+    # Room for every company before the AI sees the form (12/11/2026).
+    try:
+        _grow_crew_table(wb, len(dr_snapshot.get("company_totals") or []))
+    except Exception:
+        log.warning("dr_template_export: crew table growth skipped", exc_info=True)
+    template_snapshot = _extract_template_snapshot(wb)
 
     user_text = (
         "TEMPLATE (per-worksheet, only non-empty cells listed):\n"

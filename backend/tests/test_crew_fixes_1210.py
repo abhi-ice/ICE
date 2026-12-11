@@ -132,3 +132,44 @@ def test_client_form_snapshot_adds_up_workers_per_company():
     assert snap["crew_totals"]["headcount"] == 15
     assert snap["crew_totals"]["total_hours"] == 120
     assert snap["weather"]["precipitation_text"] == "0.00 in"
+
+
+def _va_like_form(rows=6):
+    from openpyxl import Workbook
+    wb = Workbook(); ws = wb.active; ws.title = "Daily Log"
+    ws["A8"] = "CONTRACTOR / BRANCH OF WORK"; ws.merge_cells("A8:B8")
+    ws["C8"] = "SKILLED WORKERS"; ws["E8"] = "LOCATION AND DESCRIPTION OF WORK"; ws.merge_cells("E8:H8")
+    for r in range(9, 9 + rows):
+        ws.merge_cells(f"A{r}:B{r}"); ws.merge_cells(f"E{r}:H{r}")
+        ws.row_dimensions[r].height = 40
+    end = 9 + rows
+    ws[f"A{end}"] = "DELIVERY OF MATERIALS: "; ws.merge_cells(f"A{end}:H{end}")
+    ws[f"A{end + 1}"] = "NOTES: "; ws.merge_cells(f"A{end + 1}:H{end + 1}")
+    ws.print_area = f"A1:H{end + 1}"
+    return wb
+
+
+def test_client_form_crew_table_grows_for_more_companies():
+    from services.dr_template_export import _grow_crew_table, _find_crew_table
+    wb = _va_like_form(6)
+    ws = wb.active
+    assert _find_crew_table(ws) == (9, 14)
+    _grow_crew_table(wb, 9)
+    assert _find_crew_table(ws) == (9, 17)
+    assert ws["A18"].value == "DELIVERY OF MATERIALS: "
+    assert ws["A19"].value == "NOTES: "
+    merged = {str(r) for r in ws.merged_cells.ranges}
+    assert {"A17:B17", "E17:H17", "A18:H18", "A19:H19"} <= merged
+    assert ws.row_dimensions[17].height == 40
+    assert "19" in str(ws.print_area)
+
+
+def test_client_form_crew_table_left_alone_when_it_fits_or_has_data():
+    from services.dr_template_export import _grow_crew_table, _find_crew_table
+    wb = _va_like_form(6)
+    _grow_crew_table(wb, 4)
+    assert _find_crew_table(wb.active) == (9, 14)
+    wb = _va_like_form(6)
+    wb.active["A9"] = "Old Co"  # a sample row still counts as one of the table's rows
+    _grow_crew_table(wb, 9)
+    assert wb.active["A18"].value == "DELIVERY OF MATERIALS: "
