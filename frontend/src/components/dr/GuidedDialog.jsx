@@ -155,16 +155,24 @@ function FieldInput({ fd, value, showDone, onSet, onToggleDone, solo }) {
     case "file":
       return (
         <div className="fdrop">
-          <div style={{ fontWeight: 700, marginBottom: 4 }}>Drop a photo here, or pick a file</div>
+          <div style={{ fontWeight: 700, marginBottom: 4 }}>
+            {fd.multiple ? "Pick photos from this computer" : "Pick a photo from this computer"}
+          </div>
           <div className="hint" style={{ margin: "0 0 10px" }}>
-            Photos are usually added from your phone. You can also pick a file from this computer.
+            {fd.multiple
+              ? "Hold Ctrl (or Shift) to pick several photos at once."
+              : "Photos are usually added from your phone. You can also pick a file from this computer."}
           </div>
           <input type="file" accept="image/*" className="gi" style={{ padding: 10 }} multiple={!!fd.multiple}
             onChange={(e) => {
               const files = Array.from(e.target.files || []);
               onSet(fd.k, files.length ? (fd.multiple ? files : files[0]) : undefined);
             }} data-testid={`gf-${fd.k}`} />
-          <div className="hint">{hasVal(value) ? dispVal(Array.isArray(value) ? value.map((f) => f.name) : value) : ""}</div>
+          <div className="hint" data-testid={`gf-${fd.k}-picked`}>
+            {Array.isArray(value) && value.length > 1
+              ? `${value.length} photos picked: ${value.slice(0, 5).map((f) => f.name).join(", ")}${value.length > 5 ? ` and ${value.length - 5} more` : ""}`
+              : (hasVal(value) ? dispVal(Array.isArray(value) ? value.map((f) => f.name) : value) : "")}
+          </div>
         </div>
       );
     case "taskimpact": {

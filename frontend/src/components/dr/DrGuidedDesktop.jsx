@@ -204,6 +204,9 @@ const WeatherIcon = () => (
 );
 
 /* ================================================================== */
+// Most photos one desktop "Add photos" dialog takes at once (12/11/2026).
+const MAX_BATCH_PHOTOS = 30;
+
 export default function DrGuidedDesktop({
   id, report, project, grid, presence, photos, voiceAnnotations,
   delays, safetyEvents, qcIssues, rfis, deliveries,
@@ -982,81 +985,96 @@ export default function DrGuidedDesktop({
   });
 
   const FLOW_photo = (m) => {
-    // Tray upload is idempotent PER DIALOG: if the tag step fails and the
-    // super hits Save again, we must not upload the same bytes twice.
-    // Keyed to the picked file so going Back and choosing another photo
-    // invalidates the cached id.
-    let trayId = null, trayFor = null;
+    // Several photos in one go (12/11/2026). Each picked file is uploaded to
+    // the tray once per dialog: if a later step fails and the super hits
+    // Save again, files that already reached the tray are not uploaded twice
+    // (keyed to the picked File object, so picking again starts fresh).
+    const trayIds = new Map();
+    const tagged = new Set();
     return {
-    title: "Photos", sub: m.row.activity_description, save: "Add photo", saving: "Uploading…",
+    title: "Photos", sub: m.row.activity_description, save: "Add photos", saving: "Uploading…",
     steps: [
-      { q: "Add a photo", gloss: "Photos are usually added from your phone. You can also pick a file from this computer. Pick one to continue.",
-        fields: [{ k: "pfile", label: "Photo", t: "file", req: 1 }] },
-      { q: "Add a caption", gloss: "A few words about the photo — you can leave it blank.",
-        fields: [{ k: "cap", label: "Caption", t: "text", ph: "A few words about the photo" }] },
-      { q: "Tag this photo — optional", optional: 1, gloss: "Helps the office file it. Skip if you're not sure.",
-        fields: [{ k: "pevent", label: "What was happening in the photo?", mini: "(the event it belongs to)", t: "choice", opts: OPT.photoEvent },
-                 { k: "pclass", label: "Where should the office file it?", mini: "(the report section)", t: "choice", opts: OPT.photoClass }] },
+      { q: "Add photos", gloss: `Pick one or more photos from this computer (up to ${MAX_BATCH_PHOTOS} at a time). Photos are usually added from your phone.`,
+        fields: [{ k: "pfile", label: "Photos", t: "file", req: 1, multiple: 1 }] },
+      { q: "Add a caption", gloss: "A few words about the photos — used for every photo you picked. You can leave it blank.",
+        fields: [{ k: "cap", label: "Caption", t: "text", ph: "A few words about the photos" }] },
+      { q: "Tag these photos — optional", optional: 1, gloss: "Helps the office file them. Skip if you're not sure.",
+        fields: [{ k: "pevent", label: "What was happening in the photos?", mini: "(the event they belong to)", t: "choice", opts: OPT.photoEvent },
+                 { k: "pclass", label: "Where should the office file them?", mini: "(the report section)", t: "choice", opts: OPT.photoClass }] },
     ],
     onSave: async (a) => {
       if (needReason()) throw new Error("reason");
-      const file = a.pfile;
+      const all = (Array.isArray(a.pfile) ? a.pfile : (a.pfile ? [a.pfile] : []));
+      if (all.length > MAX_BATCH_PHOTOS) {
+        toast.error(`Pick at most ${MAX_BATCH_PHOTOS} photos at a time.`);
+        throw new Error("too many");
+      }
+      const files = all.filter((f) => !tagged.has(f));
       const photoClass = a.pclass || "progress";
-      let blob = file;
-      try { blob = await compressImage(file); } catch (e) { blob = file; }
-      try {
-        if (trayId && trayFor !== file) { trayId = null; trayFor = null; }
-        if (!trayId) {
-          const fd = new FormData();
-          fd.append("file", blob, file.name || "photo.jpg");
-          fd.append("project_id", project.id);
-          fd.append("capture_source", "manual_upload");
-          const up = await api.post(`/photo-tray`, fd, { headers: { "Content-Type": "multipart/form-data" } });
-          trayId = up.data.id; trayFor = file;
-        }
-        const tag = await api.post(`/photo-tags`, {
-          tray_photo_id: trayId, daily_report_id: id,
-          daily_report_activity_id: m.row.id, photo_class: photoClass, ...addReasonPatch,
-        });
-        if (tag?.data?._offline) {
-          toast.success("Photo uploaded — it will appear on the report when you reconnect.");
-          touch(m.row.id);
-          reload();
-          return;
-        }
-        const cap = (a.cap || "").trim();
-        let capSaved = true;
-        if (cap && tag?.data?.id) {
-          // On a submitted report the caption is a change too: it needs the
-          // reason, and a refusal is shown instead of being swallowed.
-          try {
-            await api.patch(`/photos/${tag.data.id}`, { caption: cap, ...editReasonPatch });
-          } catch (e) {
-            capSaved = false;
-            toast.error(fmtErr(e, "Save the photo caption"));
+      const cap = (a.cap || "").trim();
+      const n = files.length;
+      let added = 0, queued = 0, capFailed = 0;
+      const failed = [];
+      const progressId = n > 1 ? toast.loading(`Uploading photo 1 of ${n}…`) : null;
+      for (let k = 0; k < n; k++) {
+        const file = files[k];
+        if (progressId) toast.loading(`Uploading photo ${k + 1} of ${n}…`, { id: progressId });
+        let blob = file;
+        try { blob = await compressImage(file); } catch (e) { blob = file; }
+        try {
+          if (!trayIds.has(file)) {
+            const fd = new FormData();
+            fd.append("file", blob, file.name || "photo.jpg");
+            fd.append("project_id", project.id);
+            fd.append("capture_source", "manual_upload");
+            const up = await api.post(`/photo-tray`, fd, { headers: { "Content-Type": "multipart/form-data" } });
+            trayIds.set(file, up.data.id);
           }
-        }
-        toast.success(capSaved ? "Photo added." : "Photo added without its caption.");
-        touch(m.row.id);
-        reload();
-      } catch (e) {
-        // Full offline queue ONLY when the tray upload itself never landed —
-        // if the tray already has the bytes, queueing the blob again would
-        // produce a duplicate photo on reconnect.
-        if (!e?.response && !trayId) {
-          await queuePhoto({
-            blob, mimeType: blob.type || file.type || "image/jpeg",
-            dailyReportId: id, projectId: project.id,
-            activityRowId: m.row.id, taskId: m.row.schedule_activity_id,
-            caption: (a.cap || "").trim() || null, photoClass,
+          const tag = await api.post(`/photo-tags`, {
+            tray_photo_id: trayIds.get(file), daily_report_id: id,
+            daily_report_activity_id: m.row.id, photo_class: photoClass, ...addReasonPatch,
           });
-          toast.success("Photo saved offline — it will upload when you reconnect.");
-          touch(m.row.id);
-          reload();
-          return;
+          tagged.add(file);
+          if (tag?.data?._offline) { queued += 1; continue; }
+          added += 1;
+          if (cap && tag?.data?.id) {
+            // On a submitted report the caption is a change too: it needs
+            // the reason, and a refusal is counted instead of swallowed.
+            try {
+              await api.patch(`/photos/${tag.data.id}`, { caption: cap, ...editReasonPatch });
+            } catch (e) { capFailed += 1; }
+          }
+        } catch (e) {
+          // Full offline queue ONLY when the tray upload itself never landed —
+          // if the tray already has the bytes, queueing the blob again would
+          // produce a duplicate photo on reconnect.
+          if (!e?.response && !trayIds.has(file)) {
+            await queuePhoto({
+              blob, mimeType: blob.type || file.type || "image/jpeg",
+              dailyReportId: id, projectId: project.id,
+              activityRowId: m.row.id, taskId: m.row.schedule_activity_id,
+              caption: cap || null, photoClass,
+            });
+            tagged.add(file);
+            queued += 1;
+            continue;
+          }
+          failed.push({ file, err: e });
         }
-        toast.error(fmtErr(e, "Add photo"));
-        throw e;
+      }
+      if (progressId) toast.dismiss(progressId);
+      if (added || queued) { touch(m.row.id); reload(); }
+      const plural = (c, w) => `${c} ${w}${c === 1 ? "" : "s"}`;
+      if (added) {
+        toast.success(n === 1 && !capFailed ? "Photo added."
+          : `${plural(added, "photo")} added${capFailed ? ` (${capFailed} without the caption)` : ""}.`);
+      }
+      if (queued) {
+        toast.success(`${plural(queued, "photo")} saved on this device — ${queued === 1 ? "it" : "they"} will upload when you reconnect.`);
+      }
+      if (failed.length) {
+        toast.error(`${plural(failed.length, "photo")} could not be added: ${fmtErr(failed[0].err, "Add photo")}. Press Save to try ${failed.length === 1 ? "it" : "them"} again.`);
+        throw failed[0].err;
       }
     },
     };

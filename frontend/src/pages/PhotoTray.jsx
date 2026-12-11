@@ -70,24 +70,47 @@ export default function PhotoTray() {
 
   useEffect(() => { load(); }, [load]);
 
+  // Several photos at once (12/11/2026): uploaded one after another with a
+  // running count; a failure doesn't stop the rest.
   const onUpload = async (e) => {
-    const file = e.target.files?.[0];
-    if (!file || !activeId) return;
-    setUploading(true);
-    try {
-      const fd = new FormData();
-      fd.append("file", file);
-      fd.append("project_id", activeId);
-      fd.append("capture_source", "manual_upload");
-      const r = await api.post("/photo-tray", fd, { headers: { "Content-Type": "multipart/form-data" } });
-      toast.success(`Uploaded (${r.data.status})`);
-      load();
-    } catch (e) {
-      toast.error(e.response?.data?.detail || "Upload failed");
-    } finally {
-      setUploading(false);
-      e.target.value = "";
+    const input = e.target;
+    const files = Array.from(input.files || []);
+    if (!files.length || !activeId) return;
+    if (files.length > 30) {
+      toast.error("Pick at most 30 photos at a time.");
+      input.value = "";
+      return;
     }
+    setUploading(true);
+    const n = files.length;
+    const progressId = n > 1 ? toast.loading(`Uploading photo 1 of ${n}…`) : null;
+    let ok = 0;
+    const failed = [];
+    try {
+      for (let k = 0; k < n; k++) {
+        if (progressId) toast.loading(`Uploading photo ${k + 1} of ${n}…`, { id: progressId });
+        try {
+          const fd = new FormData();
+          fd.append("file", files[k]);
+          fd.append("project_id", activeId);
+          fd.append("capture_source", "manual_upload");
+          await api.post("/photo-tray", fd, { headers: { "Content-Type": "multipart/form-data" } });
+          ok += 1;
+        } catch (err) {
+          failed.push({ name: files[k].name, msg: err.response?.data?.detail || "Upload failed" });
+        }
+      }
+    } finally {
+      if (progressId) toast.dismiss(progressId);
+      setUploading(false);
+      input.value = "";
+    }
+    if (ok) toast.success(ok === 1 ? "Photo uploaded." : `${ok} photos uploaded.`);
+    if (failed.length) {
+      const m = typeof failed[0].msg === "string" ? failed[0].msg : "Upload failed";
+      toast.error(`${failed.length} photo${failed.length === 1 ? "" : "s"} could not be uploaded (${failed[0].name}: ${m}).`);
+    }
+    if (ok) load();
   };
 
   const archive = (id) => {
@@ -167,7 +190,7 @@ export default function PhotoTray() {
             <span className="sbtn sbtn-md sbtn-primary cursor-pointer">
               <Upload /> {uploading ? "Uploading…" : "Upload photo"}
             </span>
-            <input type="file" accept="image/*" onChange={onUpload} className="hidden" />
+            <input type="file" accept="image/*" multiple onChange={onUpload} className="hidden" data-testid="tray-upload-input" />
           </label>
         </div>
       </header>
