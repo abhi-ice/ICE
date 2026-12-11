@@ -405,6 +405,33 @@ def _build_dr_snapshot(
             out["hour_groups"] = p_row.get("hour_groups")
         return out
 
+    # Worker totals per company, added up by the program (12/11/2026): the
+    # AI was counting the crew rows itself and dropped identical-looking
+    # rows (four 1-worker carpentry crews plus a fireproofing crew came out
+    # as "4 men" instead of 5).
+    crew_rows = [_pres(pr) for pr in (presence or [])]
+    by_company: dict = {}
+    for row in crew_rows:
+        name = (row.get("company") or row.get("trade") or "Crew").strip() or "Crew"
+        agg = by_company.setdefault(name, {"company": name, "headcount": 0, "total_hours": 0.0,
+                                           "trades": [], "crew_rows": 0})
+        agg["headcount"] += int(row.get("headcount") or 0)
+        agg["total_hours"] = round(agg["total_hours"] + float(row.get("total_hours") or 0), 2)
+        agg["crew_rows"] += 1
+        if row.get("trade") and row["trade"] not in agg["trades"]:
+            agg["trades"].append(row["trade"])
+    company_totals = list(by_company.values())
+    crew_totals = {
+        "headcount": sum(c["headcount"] for c in company_totals),
+        "total_hours": round(sum(c["total_hours"] for c in company_totals), 2),
+    }
+
+    def _precip_text(v) -> Optional[str]:
+        try:
+            return f"{float(v):.2f} in"
+        except (TypeError, ValueError):
+            return None
+
     log = site_log or {}
 
     def _event(e: dict) -> dict:
@@ -455,11 +482,16 @@ def _build_dr_snapshot(
             "conditions": dr.get("weather_conditions"),
             "temp_high_f": dr.get("weather_temp_high_f"),
             "temp_low_f": dr.get("weather_temp_low_f"),
-            "precipitation_in": dr.get("weather_precipitation_in"),
+            "precipitation_in": (round(float(dr["weather_precipitation_in"]), 2)
+                                 if isinstance(dr.get("weather_precipitation_in"), (int, float)) else
+                                 dr.get("weather_precipitation_in")),
+            "precipitation_text": _precip_text(dr.get("weather_precipitation_in")),
             "wind_speed_mph": dr.get("weather_wind_speed_mph"),
         },
         "activities": [_act(a) for a in (activities or [])],
-        "crew_presence": [_pres(pr) for pr in (presence or [])],
+        "crew_presence": crew_rows,
+        "company_totals": company_totals,
+        "crew_totals": crew_totals,
         "delays": [_delay(d) for d in (delays or [])],
         "site_events": [_event(e) for e in log.get("site_events") or [] if _is_site_visit(e)],
         "deliveries": [{"vendor": d.get("vendor") or d.get("supplier_name"),
@@ -626,14 +658,34 @@ completely blank, so use the boxes to find where values go:
   A24:K24) are remarks lines: fill them as described under VISITS, DELIVERIES AND
   REMARKS below, one sentence or item per line.
 
+WORKER COUNTS (every form)
+--------------------------
+- company_totals already adds up every crew_presence row per company (headcount
+  and total_hours), and crew_totals adds up the whole day. ALWAYS take worker counts
+  and hours from company_totals / crew_totals. NEVER count or add crew_presence rows
+  yourself: two rows that look the same are two separate crews, not a duplicate.
+- A form with one row per company gets one row per entry in company_totals.
+- Write a worker count the same way on every row of the form:
+  * when the form has its own column or box for the company name, the count cell
+    holds only the number, as a JSON number (5, not "5 men");
+  * only when there is no separate company column, write "<company> - <N> men"
+    ("1 man" for one).
+- A totals row: fill it only when the template has a row or box labelled TOTAL
+  (or similar). Never write a "TOTAL" label into an empty data row yourself.
+
 VA DAILY REPORT (headers SKILLED WORKERS / UNSKILLED / LOCATION AND DESCRIPTION OF WORK)
-- One row per company on site (from crew_presence, else from activities).
-- SKILLED WORKERS cell: "<company> - <N> men" (e.g. "J&J Mechanical - 6 men").
+- One row per company on site (from company_totals, else from activities).
+- Company / contractor / branch of work cell: the company name.
+- SKILLED WORKERS cell: that company's headcount from company_totals (see WORKER
+  COUNTS for the format).
 - UNSKILLED cell: that company's unskilled headcount when we have it, else leave it.
 - LOCATION AND DESCRIPTION OF WORK cell (same row): what that company worked on --
   the activity description and its notes, in plain words, without activity codes.
-- TOTAL row: total skilled headcount under SKILLED WORKERS; unskilled total under
-  UNSKILLED only when known.
+
+WEATHER (every form)
+--------------------
+- Precipitation: write weather.precipitation_text (e.g. "0.00 in"); never more
+  than two decimals.
 
 CREW HOURS (every form)
 -----------------------

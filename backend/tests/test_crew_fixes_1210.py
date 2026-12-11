@@ -113,3 +113,22 @@ def test_arun_pdf_runs_off_the_event_loop_thread():
 
     val, tid = asyncio.run(pdf_safety.arun_pdf(work, 7))
     assert val == 7 and tid != main
+
+
+def test_client_form_snapshot_adds_up_workers_per_company():
+    """12/11/2026: the program, not the AI, adds up workers per company;
+    identical-looking crews are separate crews."""
+    from services.dr_template_export import _build_dr_snapshot
+    rows = ([{"company_name": "Concentric", "trade": "Carpentry", "headcount": 1,
+              "hours_per_person": 8, "total_hours": 8}] * 4
+            + [{"company_name": "Concentric", "trade": "Fireproofing", "headcount": 1,
+                "hours_per_person": 8, "total_hours": 8}]
+            + [{"company_name": "Dua Electric", "trade": "Electrical", "headcount": 2,
+                "hours_per_person": 8, "total_hours": 16}] * 5)
+    snap = _build_dr_snapshot(dr={"report_date": "2026-12-10", "weather_precipitation_in": 0.004},
+                              project={}, activities=[], presence=rows, delays=[], signer_name="")
+    totals = {c["company"]: c["headcount"] for c in snap["company_totals"]}
+    assert totals == {"Concentric": 5, "Dua Electric": 10}
+    assert snap["crew_totals"]["headcount"] == 15
+    assert snap["crew_totals"]["total_hours"] == 120
+    assert snap["weather"]["precipitation_text"] == "0.00 in"
