@@ -267,7 +267,8 @@ def test_writer_roles_allowed(client, db, uid):
     assert r.status_code == 200, r.text[:200]
     assert r.json()["notes"] == f"by {uid}"
     r = client.post("/api/daily-reports/dr1/presence",
-                    json={"daily_report_id": "dr1", "trade": "Electric"}, headers=_h(uid))
+                    json={"daily_report_id": "dr1", "trade": "Electric", "headcount": 1},
+                    headers=_h(uid))
     assert r.status_code == 200, r.text[:200]
     files = {"file": ("v.webm", b"123", "audio/webm")}
     r = client.post("/api/voice/annotate", files=files,

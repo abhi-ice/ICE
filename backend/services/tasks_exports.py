@@ -1107,7 +1107,8 @@ async def render_tasks_export(
         ct = ("application/vnd.openxmlformats-officedocument."
               "spreadsheetml.sheet")
     else:
-        blob = render_tasks_pdf(payload)
+        from services.pdf_safety import arun_pdf
+        blob = await arun_pdf(render_tasks_pdf, payload)
         ct = "application/pdf"
     _cache_put(key, blob, ct)
     return blob, ct, filename, int(payload.get("count", 0))
@@ -1162,7 +1163,8 @@ async def render_lookahead_export(
               "spreadsheetml.sheet")
     else:
         import asyncio
-        blob = await asyncio.to_thread(render_lookahead_pdf, payload)
+        from services.pdf_safety import arun_pdf
+        blob = await arun_pdf(render_lookahead_pdf, payload)
         ct = "application/pdf"
     return blob, ct, filename, meta
 

@@ -86,13 +86,15 @@ async def hours_by_trade_for_reports(db, tenant_id: str, dr_ids: list,
     if dr_ids:
         presence = await db.daily_presence.find(
             tenant_filter(tenant_id, {"daily_report_id": {"$in": list(dr_ids)}}),
-            {"_id": 0, "trade": 1, "total_hours": 1, "headcount": 1, "hours_per_person": 1},
+            {"_id": 0, "trade": 1, "total_hours": 1, "headcount": 1, "hours_per_person": 1,
+             "hour_groups": 1},
         ).to_list(length=None)
     if presence:
+        from services.crew_hours import crew_total_hours
         for p in presence:
-            hrs = p.get("total_hours")
-            if hrs is None:
-                hrs = float(p.get("headcount") or 0) * float(p.get("hours_per_person") or 0)
+            # crew_total_hours: a crew whose workers worked different hours
+            # (hour_groups) counts its real total, like every other reader.
+            hrs = crew_total_hours(p)
             tr = str(p.get("trade") or "").strip() or TRADE_NOT_SET
             by_trade[tr] = round(by_trade.get(tr, 0.0) + float(hrs or 0), 2)
         return by_trade
@@ -844,7 +846,8 @@ async def render_format(
     if cached:
         blob = cached
     elif fmt == "pdf":
-        blob = _render_pdf_bytes(report)
+        from services.pdf_safety import arun_pdf
+        blob = await arun_pdf(_render_pdf_bytes, report)
     elif fmt == "docx":
         blob = _render_docx_bytes(report)
     elif fmt == "json":

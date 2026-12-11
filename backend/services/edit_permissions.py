@@ -70,18 +70,32 @@ PRIVILEGED_ROLES = {"admin", "pm"}
 APPROVED_EDIT_WINDOW_HOURS = 1
 
 # Plain messages for the submitted / approved report rules (12/08/2026).
+# 12/09/2026: they name the report's actual status ("approved" or
+# "submitted") -- see reason_required_message.
 REASON_REQUIRED_EDIT = (
-    "Please give a reason (at least 10 characters) for changing a report "
-    "that was already submitted."
+    "Give a reason of at least 10 characters for changing a submitted report."
 )
 REASON_REQUIRED_ADD = (
-    "Please give a reason (at least 10 characters) for adding to a report "
-    "that was already submitted."
+    "Give a reason of at least 10 characters for adding to a submitted report."
 )
 REASON_REQUIRED_DELETE = (
-    "Please give a reason (at least 10 characters) for removing something "
-    "from a report that was already submitted."
+    "Give a reason of at least 10 characters for removing something from a "
+    "submitted report."
 )
+
+
+def reason_required_message(action: str = "edit", status: Optional[str] = None) -> str:
+    """The plain 'reason needed' message for a change to a locked report,
+    naming its status (approved / submitted)."""
+    st = "an approved" if (status or "").lower() == "approved" else "a submitted"
+    if action == "add":
+        return f"Give a reason of at least 10 characters for adding to {st} report."
+    if action == "delete":
+        return (f"Give a reason of at least 10 characters for removing something "
+                f"from {st} report.")
+    return f"Give a reason of at least 10 characters for changing {st} report."
+
+
 LOCKED_CHANGE_FORBIDDEN = (
     "Your role can view daily reports but not change them."
 )
@@ -764,7 +778,7 @@ async def enforce_locked_dr_edit_policy(
     #     synthesize the reason from the note field.
     #   - Else 422.
     effective_reason = check_reason_text(
-        edit_reason, action=action,
+        edit_reason, action=action, status=dr.get("status"),
         fallback=(derive_status_transition_reason(event_type, updates or {}, before or {})
                   if status_only else None),
     )
@@ -781,7 +795,8 @@ async def enforce_locked_dr_edit_policy(
 
 
 def check_reason_text(reason: Optional[str], *, action: str = "edit",
-                      fallback: Optional[str] = None) -> str:
+                      fallback: Optional[str] = None,
+                      status: Optional[str] = None) -> str:
     """The reason given for a change to a submitted or approved report:
     at least EDIT_REASON_MIN_LEN characters once trimmed and at most
     EDIT_REASON_MAX_LEN. Returns the reason as given; when it is missing or
@@ -795,9 +810,7 @@ def check_reason_text(reason: Optional[str], *, action: str = "edit",
         return cleaned
     if fallback:
         return fallback
-    raise HTTPException(422, {
-        "add": REASON_REQUIRED_ADD, "delete": REASON_REQUIRED_DELETE,
-    }.get(action, REASON_REQUIRED_EDIT))
+    raise HTTPException(422, reason_required_message(action, status))
 
 
 async def enforce_locked_dr_add_policy(
@@ -849,7 +862,7 @@ async def enforce_locked_dr_add_policy(
     # their edits and removals, so every "changed after approval" entry
     # says why).
     if role in PRIVILEGED_ROLES:
-        check_reason_text(add_reason, action="add")
+        check_reason_text(add_reason, action="add", status=dr.get("status"))
         log.info(
             "locked_dr_add_policy: privileged dr_id=%s event_type=%s "
             "actor=%s role=%s reason_len=%d -> ALLOWED (admin/PM, reason given)",
@@ -895,7 +908,7 @@ async def enforce_locked_dr_add_policy(
             daily_report_id, event_type, actor_id, role,
             reason_len, EDIT_REASON_MIN_LEN,
         )
-    check_reason_text(add_reason, action="add")
+    check_reason_text(add_reason, action="add", status=dr.get("status"))
     log.info(
         "locked_dr_add_policy: allowed dr_id=%s event_type=%s actor=%s "
         "role=%s reason_len=%d -> POST-SUBMIT-ADD",

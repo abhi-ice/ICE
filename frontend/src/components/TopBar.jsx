@@ -16,6 +16,7 @@ import api from "../lib/api";
 import NotificationsBell from "./NotificationsBell";
 import GlobalSearch from "./GlobalSearch";
 import MobileSearch from "./MobileSearch";
+import { useSaveState } from "../lib/saveState";
 
 // TopBar (2026-05-24 rev 3) — 56px height, larger search field + avatar.
 // Profile dropdown given a proper structured header card with the
@@ -25,6 +26,7 @@ export default function TopBar({ navOpen = false, onToggleNav }) {
   const [tenant] = useState(getTenant());
   const { projects, activeId, setActiveId } = useProjects();
   const { theme, toggle: toggleTheme } = useTheme();
+  const saveState = useSaveState();
 
   // Regression 12/08/2026 (#17): when a daily report is open, the project
   // picker shows that report's project (a link can open a report from a
@@ -107,9 +109,31 @@ export default function TopBar({ navOpen = false, onToggleNav }) {
       <div className="flex-1 max-md:hidden" aria-hidden="true" />
 
       <div className="flex items-center gap-2.5">
-        {/* Regression 12/08/2026 (#17, #56): the fixed "All changes saved"
-            label was never connected to real saving, so it could say
-            "saved" while a change was still waiting. Removed. */}
+        {/* v4: save-state indicator (12/10/2026: real state — saving,
+            waiting to sync, offline, or a change that was not saved;
+            lib/saveState). */}
+        <div className={`v4-save-state is-${saveState.tone} hidden lg:inline-flex max-lg:!hidden`}
+          title={saveState.title} data-testid="save-state" role="status" aria-live="polite">
+          <span className="dot"></span>
+          <span>{saveState.text}</span>
+        </div>
+        {/* 12/11/2026 (QA m11): below 1024 px the label above is hidden, so
+            phones never saw that changes were waiting to sync. A compact
+            version shows here only when something is waiting, offline or
+            not sent (the desktop label is unchanged). */}
+        {saveState.short && saveState.tone !== "saving" && saveState.tone !== "saved" ? (
+          <div className={`v4-save-state is-${saveState.tone} lg:!hidden`}
+            title={saveState.title} data-testid="save-state-phone" role="status" aria-live="polite"
+            aria-label={saveState.text}
+            style={{ padding: "0 2px", fontSize: 11, whiteSpace: "nowrap", maxWidth: 120, overflow: "hidden", flexShrink: 1, minWidth: 0 }}>
+            <span className="dot"></span>
+            {/* Narrow phones (12/11/2026): only the dot and a number, so the
+                bell and account buttons stay on screen. */}
+            <span className="save-state-long" style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{saveState.short}</span>
+            <span className="save-state-tiny">{saveState.tiny}</span>
+          </div>
+        ) : null}
+
         {/* v4: light/dark theme toggle */}
         <button
           data-testid="theme-toggle"

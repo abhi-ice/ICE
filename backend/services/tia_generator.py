@@ -187,8 +187,13 @@ async def _gather_data(
             tenant_filter(tenant_id, pq),
             {"_id": 0},
         ).to_list(20000)
+        from services.crew_hours import crew_total_hours, crew_hours_breakdown, has_mixed_hours
         for p in presence:
             p["report_date"] = dr_dates.get(p.get("daily_report_id"))
+            # Real crew hours (mixed-hours crews, 12/09/2026).
+            p["total_hours"] = crew_total_hours(p)
+            if has_mixed_hours(p):
+                p["hours_per_person"] = crew_hours_breakdown(p)
 
     # ---- Coordination events ----
     cq2: dict = {"project_id": project_id,
@@ -1455,7 +1460,8 @@ async def generate_tia(
 
         json_bytes = _render_json(data)
         docx_bytes = _render_docx(data)
-        pdf_bytes = _render_pdf(data, generation_id)
+        from services.pdf_safety import arun_pdf
+        pdf_bytes = await arun_pdf(_render_pdf, data, generation_id)
 
         # Persist artifacts
         json_path = make_path(tenant_id, "tia", "json")

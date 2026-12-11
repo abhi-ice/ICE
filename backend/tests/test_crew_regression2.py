@@ -4,7 +4,8 @@ Through the real handlers against the local test MongoDB (DB_NAME must be a
 throwaway test_ database; each test uses its own company id and removes only
 its own documents):
   * a crew can't be saved or edited with a negative worker count or
-    negative hours (0 workers is still accepted for older rows);
+    negative hours, and a new crew needs at least 1 worker (older rows
+    saved with 0 workers can still be edited);
   * crew-companies?as_of=<report date> gives each company's newest named
     crew on or before that day, however many crews came after it.
 """
@@ -62,33 +63,45 @@ async def _project(db, tenant, days):
 
 
 def test_negative_workers_or_hours_refused():
+    # Merged rule (staging 11/30 + live 12/09/2026): the crew body itself
+    # refuses negative or zero workers and hours outside 0-24 with plain
+    # messages, and a new crew needs at least 1 worker. An older row saved
+    # with 0 workers can still be edited when the edit sends no worker count.
+    from pydantic import ValidationError
+    from services.crew_hours import HOURS_RANGE, WORKERS_AT_LEAST_ONE
+
     async def body(db, tenant):
         ctx = _ctx(tenant)
         _, reps = await _project(db, tenant, ["2026-11-30"])
         dr = reps["2026-11-30"]
-        for hc, hp in ((-3, 8), (2, -5), (0, -5)):
-            with pytest.raises(HTTPException) as ei:
-                await drr.create_presence(dr, DailyPresenceCreate(
-                    daily_report_id=dr, trade="Labor", company_name="Zed Temp",
-                    headcount=hc, hours_per_person=hp), ctx)
-            assert ei.value.status_code == 422
-            assert "negative" in ei.value.detail
+        for hc, hp, msg in ((-3, 8, WORKERS_AT_LEAST_ONE), (2, -5, HOURS_RANGE),
+                            (0, 8, WORKERS_AT_LEAST_ONE)):
+            with pytest.raises(ValidationError) as ei:
+                DailyPresenceCreate(daily_report_id=dr, trade="Labor", company_name="Zed Temp",
+                                    headcount=hc, hours_per_person=hp)
+            assert msg in str(ei.value)
+        # Workers left out (the model's default 0) is refused by the route.
+        with pytest.raises(HTTPException) as ei:
+            await drr.create_presence(dr, DailyPresenceCreate(
+                daily_report_id=dr, trade="Labor", hours_per_person=8), ctx)
+        assert ei.value.status_code == 422 and ei.value.detail == WORKERS_AT_LEAST_ONE
         assert await db.daily_presence.count_documents({"tenant_id": tenant}) == 0
-        # 0 workers is still accepted (older screens and rows saved that way).
-        zero = await drr.create_presence(dr, DailyPresenceCreate(
-            daily_report_id=dr, trade="Labor", headcount=0, hours_per_person=8), ctx)
-        assert zero.headcount == 0 and zero.total_hours == 0
         ok = await drr.create_presence(dr, DailyPresenceCreate(
             daily_report_id=dr, trade="Labor", headcount=3, hours_per_person=8), ctx)
-        for upd in (DailyPresenceUpdate(headcount=-1), DailyPresenceUpdate(hours_per_person=-0.5)):
-            with pytest.raises(HTTPException) as ei:
-                await drr.patch_presence(ok.id, upd, ctx)
-            assert ei.value.status_code == 422
+        for bad in ({"headcount": -1}, {"hours_per_person": -0.5}):
+            with pytest.raises(ValidationError):
+                DailyPresenceUpdate(**bad)
         row = await db.daily_presence.find_one({"id": ok.id})
         assert row["headcount"] == 3 and row["total_hours"] == 24
-        # A good edit still goes through, and 0 is allowed on an edit too.
+        # A good edit still goes through.
         assert (await drr.patch_presence(ok.id, DailyPresenceUpdate(headcount=2), ctx)).total_hours == 16
-        assert (await drr.patch_presence(zero.id, DailyPresenceUpdate(notes="fixed later"), ctx)).headcount == 0
+        # An older row saved with 0 workers can still be edited.
+        await db.daily_presence.insert_one({
+            "id": "pz-" + uuid.uuid4().hex[:6], "tenant_id": tenant, "daily_report_id": dr,
+            "trade": "Labor", "headcount": 0, "hours_per_person": 8, "total_hours": 0,
+            "shift": "first", "created_by": "u-admin", "created_at": "2026-11-30T12:00:00+00:00"})
+        zero = await db.daily_presence.find_one({"tenant_id": tenant, "headcount": 0})
+        assert (await drr.patch_presence(zero["id"], DailyPresenceUpdate(notes="fixed later"), ctx)).headcount == 0
     _run(body)
 
 
@@ -126,3 +139,21 @@ def test_crew_companies_as_of_report_date():
         assert [c["name"] for c in res["companies"]] == ["Hudson Concrete"]
         assert res["companies"][0]["last_crew"] is None and res["companies"][0]["recent_crews"] == []
     _run(body)
+
+
+def test_one_crew_limit_of_999_workers():
+    """Phone, desktop and server agree: at most 999 workers on one crew (in
+    all, for a crew with mixed hours), the limit live has used since
+    12/10/2026, so a crew saved there with 501 to 999 workers can be saved
+    again (merge 12/11/2026)."""
+    from pydantic import ValidationError
+    from services.crew_hours import CREW_TOO_MANY, WORKERS_TOO_MANY
+    assert DailyPresenceCreate(daily_report_id="d", trade="Labor", headcount=999).headcount == 999
+    assert DailyPresenceCreate(daily_report_id="d", trade="Labor", headcount=600).headcount == 600
+    with pytest.raises(ValidationError) as ei:
+        DailyPresenceCreate(daily_report_id="d", trade="Labor", headcount=1000)
+    assert WORKERS_TOO_MANY in str(ei.value)
+    with pytest.raises(ValidationError) as ei:
+        DailyPresenceCreate(daily_report_id="d", trade="Labor",
+                            hour_groups=[{"workers": 600, "hours": 8}, {"workers": 400, "hours": 4}])
+    assert CREW_TOO_MANY in str(ei.value)

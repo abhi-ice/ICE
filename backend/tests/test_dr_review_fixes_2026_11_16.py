@@ -627,7 +627,9 @@ def test_typed_hours_are_kept_when_crew_rows_change():
         dr = await _report(db, tenant, pid, "2026-11-16")
         row = await _add(ctx, dr, tid)
         await _save(ctx, row.id, hours_worked=32)
-        await _crew(ctx, dr, tid, 4, 0)
+        # 12/09/2026: a crew needs hours above 0, so this one has 7 h. The typed
+        # 32 h must still win over the crew totals (4 x 7 = 28, then 44).
+        await _crew(ctx, dr, tid, 4, 7)
         r = await _row(db, row.id)
         assert (r["hours_worked"], r["crew_count"]) == (32, 4)
         await _crew(ctx, dr, tid, 2, 8, trade="Drywall")

@@ -13,11 +13,22 @@
 //
 // Flow schema (identical to the mockup):
 //   {title, sub, save, saving?, steps:[{q, gloss?, optional?, when?(a),
-//     fields:[{k,label,t,opts?,req?,ph?,def?,min?,stp?,mini?,tasks?}]}],
+//     fields:[{k,label,t,opts?,req?,ph?,def?,min?,max?,int?,stp?,mini?,tasks?,
+//              check?(value) -> error text | null, fmt?(value) -> summary text,
+//              onChange?(value) -> called as the value is typed}]}],
 //     onSave(answers) -> may return a Promise}
-import { Fragment, useEffect, useMemo, useRef, useState } from "react";
+// A stepper field only accepts a number (a comma works as the decimal
+// point), at least `min`, at most `max`, and a whole number when `int`.
+// "crewsize" is the crew workers/hours input (components/dr/CrewSizeInput).
+// "names" is one name box per worker; the worker count comes from
+// `count?(answers)` or the answer named by `countKey`. "textpick" is free
+// text with a list to pick from (`opts` may be a function of the answers).
+// `fill?(value, answers)` may fill other answers when a field changes.
+import { Fragment, isValidElement, useEffect, useMemo, useRef, useState } from "react";
 import WorkerNamesInput, { cleanNames, missingNames } from "./WorkerNamesInput";
+import CrewSizeInput from "./CrewSizeInput";
 import { formatDateDisplay, formatDateTimeDisplay } from "../../lib/dateUtil";
+import { parseDecimal } from "../../lib/crewHours";
 
 function hasVal(v) {
   if (v === undefined || v === null) return false;
@@ -26,6 +37,12 @@ function hasVal(v) {
   return String(v).trim() !== "";
 }
 function dispVal(v) {
+  // Several picked photos (12/11/2026): "3 photos: a.jpg, b.png, c.jpg".
+  if (Array.isArray(v) && v.length && typeof File !== "undefined" && v.every((x) => x instanceof File)) {
+    const names = v.slice(0, 5).map((f) => f.name).join(", ");
+    return v.length === 1 ? v[0].name
+      : `${v.length} photos: ${names}${v.length > 5 ? ` and ${v.length - 5} more` : ""}`;
+  }
   if (Array.isArray(v))
     return v
       .map((x) =>
@@ -38,6 +55,30 @@ function dispVal(v) {
   return String(v);
 }
 
+// Plain error text for a field's current value, or null when it is fine.
+export function fieldError(fd, value) {
+  if (typeof fd.check === "function") {
+    const err = fd.check(value);
+    if (err) return err;
+  }
+  if (fd.t === "stepper" && hasVal(value)) {
+    const n = parseDecimal(value);
+    if (!Number.isFinite(n)) return `${fd.label} must be a number.`;
+    if (fd.int && !Number.isInteger(n)) return `${fd.label} must be a whole number.`;
+    if (fd.min !== undefined && n < fd.min) return `${fd.label} must be at least ${fd.min}.`;
+    if (fd.max !== undefined && n > fd.max) return `${fd.label} can't be more than ${fd.max}.`;
+  }
+  return null;
+}
+
+// How many name boxes a "names" field shows: fd.count(answers) when given
+// (e.g. the total workers of a crew with different hours), else the answer
+// named by fd.countKey.
+export function namesCount(fd, answers) {
+  const a = answers || {};
+  return typeof fd.count === "function" ? fd.count(a) : a[fd.countKey];
+}
+
 function FieldInput({ fd, value, showDone, onSet, onToggleDone, solo, answers }) {
   const [filter, setFilter] = useState("");
   switch (fd.t) {
@@ -45,7 +86,7 @@ function FieldInput({ fd, value, showDone, onSet, onToggleDone, solo, answers })
     // (fd.countKey), e.g. the "Workers" stepper on the crew flow.
     case "names":
       return (
-        <WorkerNamesInput count={(answers || {})[fd.countKey]} value={value}
+        <WorkerNamesInput count={namesCount(fd, answers)} value={value}
           onChange={(v) => onSet(fd.k, v)} inputClassName="gi" testid={`gf-${fd.k}`} />
       );
     // Free text with a list to pick from (e.g. the project's subcontractors).
@@ -116,6 +157,8 @@ function FieldInput({ fd, value, showDone, onSet, onToggleDone, solo, answers })
         </div>
       );
     }
+    case "crewsize":
+      return <CrewSizeInput value={value} onChange={(v) => onSet(fd.k, v)} testidPrefix={`gf-${fd.k}`} />;
     case "choice": {
       const short = fd.opts.every((o) => (o.label || o).length <= 22);
       const wrapCls = solo ? "opts" + (fd.opts.length >= 4 && short ? " two" : "") : "pillrow";
@@ -169,16 +212,24 @@ function FieldInput({ fd, value, showDone, onSet, onToggleDone, solo, answers })
     case "file":
       return (
         <div className="fdrop">
-          <div style={{ fontWeight: 700, marginBottom: 4 }}>Drop a photo here, or pick a file</div>
+          <div style={{ fontWeight: 700, marginBottom: 4 }}>
+            {fd.multiple ? "Pick photos from this computer" : "Pick a photo from this computer"}
+          </div>
           <div className="hint" style={{ margin: "0 0 10px" }}>
-            Photos are usually added from your phone. You can also pick a file from this computer.
+            {fd.multiple
+              ? "Hold Ctrl (or Shift) to pick several photos at once."
+              : "Photos are usually added from your phone. You can also pick a file from this computer."}
           </div>
           <input type="file" accept="image/*" className="gi" style={{ padding: 10 }} multiple={!!fd.multiple}
             onChange={(e) => {
               const files = Array.from(e.target.files || []);
               onSet(fd.k, files.length ? (fd.multiple ? files : files[0]) : undefined);
             }} data-testid={`gf-${fd.k}`} />
-          <div className="hint">{hasVal(value) ? dispVal(Array.isArray(value) ? value.map((f) => f.name) : value) : ""}</div>
+          <div className="hint" data-testid={`gf-${fd.k}-picked`}>
+            {Array.isArray(value) && value.length > 1
+              ? `${value.length} photos picked: ${value.slice(0, 5).map((f) => f.name).join(", ")}${value.length > 5 ? ` and ${value.length - 5} more` : ""}`
+              : (hasVal(value) ? dispVal(Array.isArray(value) ? value.map((f) => f.name) : value) : "")}
+          </div>
         </div>
       );
     case "taskimpact": {
@@ -263,14 +314,13 @@ function FlowRunner({ flow, fromChooser, onClose, closeReq }) {
 
   // A field may also check its value (fd.check returns a plain message,
   // e.g. "Enter at least 1 worker"); the message shows under the field and
-  // Next stays off until it is fixed.
-  const fieldProblem = (fd) => (fd.check && hasVal(answers[fd.k]) ? fd.check(answers[fd.k], answers) || "" : "");
-  const fieldValid = (fd) => {
-    if (fieldProblem(fd)) return false;
-    if (fd.t === "names") return !fd.req || missingNames(answers[fd.k], answers[fd.countKey]) === 0;
-    return !fd.req || hasVal(answers[fd.k]);
-  };
-  const stepValid = (st) => !st || st.fields.every(fieldValid);
+  // Next stays off until it is fixed. A required "names" field needs every
+  // worker's name.
+  const filledOk = (fd) => (fd.t === "names"
+    ? (!fd.req || missingNames(answers[fd.k], namesCount(fd, answers)) === 0)
+    : (!fd.req || hasVal(answers[fd.k])));
+  const stepValid = (st) => !st || st.fields.every((fd) => filledOk(fd)
+    && !fieldError(fd, answers[fd.k]));
   const canNext = onSum || stepValid(s);
 
   // A field may fill other answers when it changes (fd.fill), e.g. picking a
@@ -282,6 +332,9 @@ function FlowRunner({ flow, fromChooser, onClose, closeReq }) {
       const extra = fd && fd.fill ? (fd.fill(v, p) || {}) : {};
       return { ...p, [k]: v, ...extra };
     });
+    // A field may mirror its value outside the dialog as it is typed (the
+    // reason box on a submitted report keeps the page's reason in step).
+    if (fd && typeof fd.onChange === "function") { try { fd.onChange(v); } catch { /* ignore */ } }
   };
 
   const next = async () => {
@@ -301,7 +354,10 @@ function FlowRunner({ flow, fromChooser, onClose, closeReq }) {
         await flow.onSave(cleaned);
         if (aliveRef.current) onClose();
       } catch (e) {
-        if (aliveRef.current) { busyRef.current = false; setBusy(false); }
+        if (aliveRef.current) {
+          busyRef.current = false; setBusy(false);
+          setConfirm((c) => (c === "busy" ? false : c));
+        }
       }
       return;
     }
@@ -322,6 +378,13 @@ function FlowRunner({ flow, fromChooser, onClose, closeReq }) {
     setI(idx + 1);
   };
   const requestClose = () => {
+    // While a save is running (for example a batch of photos uploading),
+    // say so instead of "your answers will be lost": the save carries on
+    // after the dialog closes (12/11/2026, QA c2).
+    if (busyRef.current) {
+      if (!confirm) setConfirm("busy");
+      return;
+    }
     if (dirtyRef.current) {
       // First request shows the confirm strip; further backdrop clicks /
       // Escapes while it's showing do nothing — only the strip's explicit
@@ -387,18 +450,24 @@ function FlowRunner({ flow, fromChooser, onClose, closeReq }) {
       } else {
         filled.forEach((fd) => {
           let v = answers[fd.k];
-          if (fd.t === "names") v = cleanNames(v, answers[fd.countKey]).filter(Boolean);
+          if (fd.t === "names") v = cleanNames(v, namesCount(fd, answers)).filter(Boolean);
           // Dates read MM/DD/YYYY in the summary (2026-11-30).
           if (fd.t === "date") v = formatDateDisplay(v);
           if (fd.t === "datetime") v = formatDateTimeDisplay(v);
-          if (fd.opts && fd.opts.length && typeof fd.opts[0] === "object") {
-            const toLabel = (val) => { const o = fd.opts.find((x) => x.value === val); return o ? o.label : val; };
+          // Options may depend on the answers (a function).
+          const opts = (typeof fd.opts === "function" ? fd.opts(answers) : fd.opts) || [];
+          if (typeof fd.fmt === "function") v = fd.fmt(v);
+          else if (opts.length && typeof opts[0] === "object") {
+            const toLabel = (val) => { const o = opts.find((x) => x.value === val); return o ? o.label : val; };
             v = Array.isArray(v) ? v.map(toLabel) : toLabel(v);
           }
+          // A flow may format a value as its own small layout (the photo
+          // dialog's done / failed list after a partial save).
+          const node = isValidElement(v) ? v : null;
           rows.push(
             <div className="sumrow" key={`s${si}-${fd.k}`}>
               <span className="sl">{fd.label}</span>
-              <span className="sv">{dispVal(v)}</span>
+              <span className="sv">{node || dispVal(v)}</span>
               <button className="sedit" disabled={busy} onClick={() => { setI(si); setConfirm(false); }}>Edit</button>
             </div>
           );
@@ -418,7 +487,16 @@ function FlowRunner({ flow, fromChooser, onClose, closeReq }) {
         <button className="gx" onClick={requestClose} title="Close">&times;</button>
       </div>
       <div className="gbody" ref={bodyRef}>
-        {confirm && (
+        {confirm === "busy" && busy && (
+          <div className="cstrip" data-testid="g-busy-close">
+            <span>{flow.busyCloseText || "Still saving. Closing this won't stop it, but don't reload or leave the page until it's done."}</span>
+            <span style={{ marginLeft: "auto", display: "flex", gap: 8 }}>
+              <button className="btn small" onClick={() => setConfirm(false)}>Keep waiting</button>
+              <button className="btn small" onClick={onClose}>Close</button>
+            </span>
+          </div>
+        )}
+        {confirm && confirm !== "busy" && (
           <div className="cstrip">
             <span>Close without saving? Your answers here will be lost.</span>
             <span style={{ marginLeft: "auto", display: "flex", gap: 8 }}>
@@ -442,7 +520,8 @@ function FlowRunner({ flow, fromChooser, onClose, closeReq }) {
             {s.gloss && <div className="ggloss">{typeof s.gloss === "function" ? s.gloss(answers) : s.gloss}</div>}
             {s.fields.map((fd) => {
               const solo = s.fields.length === 1;
-              const problem = fieldProblem(fd);
+              // crewsize shows its own message under the total.
+              const problem = fd.t === "crewsize" ? null : fieldError(fd, answers[fd.k]);
               const field = (
                 <FieldInput key={fd.k} fd={fd} value={answers[fd.k]} solo={solo} answers={answers}
                   showDone={showDone} onSet={set} onToggleDone={() => setShowDone((v) => !v)} />
@@ -452,7 +531,7 @@ function FlowRunner({ flow, fromChooser, onClose, closeReq }) {
               const input = (
                 <Fragment key={fd.k}>
                   {field}
-                  {problem && <div className="hint gerr" role="alert" data-testid={`gf-${fd.k}-problem`}>{problem}</div>}
+                  {problem && <div className="hint gerr" role="alert" data-testid={`gf-${fd.k}-error`}>{problem}</div>}
                 </Fragment>
               );
               if (solo) return input;

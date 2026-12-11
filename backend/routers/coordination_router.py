@@ -344,8 +344,6 @@ async def delete_coordination_event(event_id: str, ctx: dict = Depends(require_t
         ctx, before, action="delete", reason=edit_reason or reason,
         event_type="coordination", event_id=event_id,
     )
-    await record_locked_change(ctx, locked_change, collection="coordination_events",
-                               record_id=event_id, action="delete", before=before)
     now_iso = utc_now().isoformat()
     await db.coordination_events.update_one(
         tenant_filter(ctx["tenant_id"], {"id": event_id}),
@@ -360,4 +358,6 @@ async def delete_coordination_event(event_id: str, ctx: dict = Depends(require_t
                                 "deleted_by_user_id": ctx["user"]["id"]},
         actor_id=ctx["user"]["id"], request_id=ctx["request_id"],
     )
+    await record_locked_change(ctx, locked_change, collection="coordination_events",
+                               record_id=event_id, action="delete", before=before)
     return {"ok": True}

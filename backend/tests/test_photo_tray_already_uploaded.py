@@ -50,6 +50,9 @@ def _patch_common(monkeypatch, dup):
     import services.project_scope as project_scope
     monkeypatch.setattr(project_scope, "require_project", _ok)
     monkeypatch.setattr(photo_tray_router, "_find_dedup", _dedup)
+    # The upload refuses files that don't open as a picture (12/11/2026);
+    # these tests send a few stand-in bytes, so treat them as a picture.
+    monkeypatch.setattr(photo_tray_router, "_opens_as_image", lambda body: True)
     monkeypatch.setattr(photo_tray_router, "_extract_image_meta",
                         lambda body: {"sha256": "abc", "phash": None, "exif_taken_at": None,
                                       "exif_gps_lat": None, "exif_gps_lng": None,
@@ -64,6 +67,8 @@ def test_duplicate_upload_says_already_uploaded(monkeypatch):
     assert out.id == "tray-old"
     assert out.already_uploaded is True
     assert out.model_dump()["already_uploaded"] is True
+    # Live's name for the same answer (photoBatch.js reads it).
+    assert out.model_dump()["deduplicated"] is True
 
 
 def test_read_model_field_is_optional_and_off_by_default():

@@ -276,10 +276,10 @@ def test_author_keeps_working_on_own_draft(client, db):
     r = client.patch("/api/daily-reports/drA", json={"notes": "mine"}, headers=h)
     assert r.status_code == 200 and r.json()["notes"] == "mine"
     r = client.post("/api/daily-reports/drA/presence",
-                    json={"daily_report_id": "drA", "trade": "Electric"}, headers=h)
+                    json={"daily_report_id": "drA", "trade": "Electric", "headcount": 1}, headers=h)
     assert r.status_code == 200, r.text[:300]
     new_pr = r.json()["id"]
-    r = client.post("/api/daily-presence", json={"daily_report_id": "drA", "trade": "Plumbing"},
+    r = client.post("/api/daily-presence", json={"daily_report_id": "drA", "trade": "Plumbing", "headcount": 1},
                     headers=h)
     assert r.status_code == 200, r.text[:300]
     r = client.patch(f"/api/daily-presence/{new_pr}", json={"headcount": 4}, headers=h)
@@ -303,7 +303,7 @@ def test_admin_and_pm_can_change_anyones_draft(client, db, uid):
     r = client.patch("/api/daily-reports/drA", json={"notes": f"by {uid}"}, headers=h)
     assert r.status_code == 200 and r.json()["notes"] == f"by {uid}"
     r = client.post("/api/daily-reports/drA/presence",
-                    json={"daily_report_id": "drA", "trade": "Electric"}, headers=h)
+                    json={"daily_report_id": "drA", "trade": "Electric", "headcount": 1}, headers=h)
     assert r.status_code == 200, r.text[:300]
     r = client.delete("/api/daily-report-activities/rowA", headers=h)
     assert r.status_code == 200, r.text[:300]
@@ -556,7 +556,7 @@ def test_pm_opens_the_day_then_superintendent_edits_it(client, db):
                      headers=_h("super1"))
     assert r.status_code == 200 and r.json()["notes"] == "poured footings"
     r = client.post(f"/api/daily-reports/{rid}/presence",
-                    json={"daily_report_id": rid, "trade": "Concrete"}, headers=_h("super1"))
+                    json={"daily_report_id": rid, "trade": "Concrete", "headcount": 1}, headers=_h("super1"))
     assert r.status_code == 200, r.text[:300]
 
 

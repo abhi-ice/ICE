@@ -122,9 +122,10 @@ export function canonicalTrade(trade, list) {
 }
 
 // Worker count and hours check for a crew screen. Returns a plain message,
-// or "" when fine: a whole number of workers from 1 to 500, and from 0.5 to
-// 24 hours per person. Pass hours as undefined to check the count only.
-export const CREW_LIMITS = { minWorkers: 1, maxWorkers: 500, minHours: 0.5, maxHours: 24 };
+// or "" when fine: a whole number of workers from 1 to 999 (the same limit
+// as the server and lib/crewHours MAX_CREW_WORKERS), and from 0.5 to 24
+// hours per person. Pass hours as undefined to check the count only.
+export const CREW_LIMITS = { minWorkers: 1, maxWorkers: 999, minHours: 0.5, maxHours: 24 };
 export function crewSizeProblem(headcount, hours) {
   const hc = Number(headcount);
   if (String(headcount ?? "").trim() === "" || !Number.isInteger(hc) || hc < CREW_LIMITS.minWorkers) {

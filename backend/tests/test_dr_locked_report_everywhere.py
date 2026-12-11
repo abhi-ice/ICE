@@ -498,6 +498,8 @@ def test_changed_after_approval_summary(client, db):
             "changed_after_approval"]
         assert cap and cap["count"] == 2, (uid, cap)
         assert cap["last_reason"] == last and cap["last_changed_by"] == "super1"
+        # First and last name, else the full name, else the email (the
+        # same label the internal PDF prints).
         assert cap["last_changed_by_name"] == "Super1"
     body = client.get("/api/daily-reports/drAp/context", headers=_h("viewer1")).json()
     assert body["changed_after_approval"] is None

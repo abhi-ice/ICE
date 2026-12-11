@@ -104,6 +104,36 @@ test("the server saying the photo was already uploaded comes back to the screen"
   expect(res).toMatchObject({ status: "uploaded", alreadyUploaded: true, photoId: "phOld" });
 });
 
+test("a tag request kept on the device (connection dropped) is not counted as added", async () => {
+  // 12/11/2026 merge: the offline layer answers a queued /photo-tags with a
+  // stand-in reply; the photo is uploaded but not on the report yet.
+  const rec = await photo();
+  const api = fakeApi(async (url) => (url === "/photo-tray"
+    ? { data: { id: "trayW" } }
+    : { status: 202, data: { queued: true, request_id: "q1", _offline: true } }));
+  const res = await uploadQueuedPhotoNow(api, rec.id);
+  expect(res).toMatchObject({ status: "uploaded", trayId: "trayW", tagWaiting: true, photoId: null });
+  // The tag waits in the request queue; the photo itself left this queue.
+  expect(await listPending("dr1")).toEqual([]);
+  const ok = await photo();
+  const api2 = fakeApi(async (url) => ({ data: { id: url === "/photo-tray" ? "trayX" : "phX" } }));
+  expect((await uploadQueuedPhotoNow(api2, ok.id)).tagWaiting).toBe(false);
+});
+
+test("a refused reason holds the photo and hands the refusal back so a batch can stop", async () => {
+  const rec = await photo({ addReason: "too short" });
+  const refusal = httpErr(422, { detail: "Please give a reason (10 to 500 characters).", code: "edit_reason_required" });
+  const api = fakeApi(async (url) => {
+    if (url === "/photo-tray") return { data: { id: "trayR" } };
+    throw refusal;
+  });
+  const res = await uploadQueuedPhotoNow(api, rec.id);
+  expect(res.status).toBe("held");
+  expect(res.needsReason).toBe(true);
+  expect(res.error).toBe(refusal);
+  expect((await listPending("dr1")).length).toBe(1);
+});
+
 test("the reason for a submitted report travels with the queued photo", async () => {
   const rec = await photo({ addReason: "late photo from the site walk", caption: "north wall" });
   const api = fakeApi(async (url) => ({ data: { id: url === "/photo-tray" ? "tray3" : "ph3" } }));

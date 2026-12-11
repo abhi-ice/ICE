@@ -21,6 +21,7 @@ from openpyxl import Workbook
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
+from services.crew_hours import _num, _valid_groups, crew_headcount
 from services.xlsx_safe import set_text_cell
 
 MISSING_NAME = "Name not entered"
@@ -42,10 +43,28 @@ def _clean_names(crew: dict) -> list[str]:
 
 
 def _headcount(crew: dict) -> int:
+    # crew_headcount sums the rows of a crew whose workers worked different
+    # hours (hour_groups), and reads headcount otherwise.
     try:
-        return max(0, int(float(crew.get("headcount") or 0)))
+        return max(0, int(crew_headcount(crew)))
     except (TypeError, ValueError):
         return 0
+
+
+def _hours_each_worker(crew: dict, count: int) -> list[float]:
+    """Hours for each of the first `count` workers of a crew row. A crew
+    whose workers worked different hours gives each worker the hours of
+    their own row, in order (1 worker at 4.6 h + 2 at 8 h -> 4.6, 8, 8), so
+    the sign-in and payroll sheets add up to the report. A simple crew gives
+    everyone the same hours each."""
+    groups = _valid_groups(crew)
+    if groups:
+        out: list[float] = []
+        for g in groups:
+            out.extend([float(g["hours"])] * max(0, int(g["workers"])))
+        return out[:count]
+    hours = _num(crew.get("hours_per_person")) or 0.0
+    return [hours] * count
 
 
 def worker_line_count(crew: dict) -> int:
@@ -64,14 +83,12 @@ def worker_lines(report_date: str, crew: dict, task_label: str = "", locked: boo
     names = _clean_names(crew)
     headcount = _headcount(crew)
     count = worker_line_count(crew)
-    try:
-        hours = float(crew.get("hours_per_person") or 0)
-    except (TypeError, ValueError):
-        hours = 0.0
     if headcount == 0:
         # Names but no worker count: the report counts 0 hours for this
         # crew, so the sign-in lines carry 0 hours too (totals match).
-        hours = 0.0
+        hours_each = [0.0] * count
+    else:
+        hours_each = _hours_each_worker(crew, count)
     # The same name twice on one crew is two people: number the repeats so
     # the payroll sheet keeps them apart.
     seen: dict[str, int] = {}
@@ -89,7 +106,7 @@ def worker_lines(report_date: str, crew: dict, task_label: str = "", locked: boo
             "trade": crew.get("trade") or "",
             "name": labels[i] if named else f"{MISSING_NAME} (worker {i + 1} of {count})",
             "named": named,
-            "hours": hours,
+            "hours": hours_each[i] if i < len(hours_each) else 0.0,
             "task": task_label,
             "locked": locked,
             "crew_id": crew.get("id") or "",
@@ -206,8 +223,8 @@ def build_workbook(project_name: str, start: date, end: date, lines: list[dict])
             notes.append(f'"{MISSING_NAME}" means the supervisor logged more workers than names. '
                          "Add the names on that day's report (tap the crew) to complete the payroll.")
         if any_missing_locked:
-            notes.append(f'Some "{MISSING_NAME}" lines are on reports that were already submitted, so the '
-                         "names can't be added in the app. Write them on the printed sheet.")
+            notes.append(f'Some "{MISSING_NAME}" lines are on reports that were already submitted. Add the '
+                         "names on that day's report with a reason, or write them on the printed sheet.")
         for i, text in enumerate(notes):
             ps.cell(row=r + 2 + i, column=1, value=text).font = _MISSING_FONT
     else:

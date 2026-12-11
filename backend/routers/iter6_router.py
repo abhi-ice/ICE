@@ -28,6 +28,11 @@ from services.project_access import check_project_access, check_record_access, p
 
 router = APIRouter(tags=["iter6"])
 
+# Rich daily report PDF: the most photos printed (QA 12/11/2026, M4), and
+# the count above which they print smaller, 4 across.
+_PDF_PHOTO_CAP = 200
+_PDF_PHOTO_LARGE_LIMIT = 24
+
 # Per-project access (2026-11-16). Routes with a project id or a project
 # record id in the URL (daily report, photo, recovery suggestion, submittal,
 # /projects/{project_id}/...) are checked by the route-level dependency
@@ -221,17 +226,21 @@ async def export_daily_report_pdf(
         tenant_filter(ctx["tenant_id"], {"daily_report_id": daily_report_id, **not_deleted}), {"_id": 0},
     ).sort("date_initiated", -1).to_list(100)
     deliveries = await db.deliveries.find(
-        tenant_filter(ctx["tenant_id"], {"project_id": project_id, "delivery_date": dr["report_date"], "status": {"$ne": "deleted"}}), {"_id": 0},
+        tenant_filter(ctx["tenant_id"], {"project_id": project_id, "delivery_date": dr["report_date"], **not_deleted}), {"_id": 0},
     ).to_list(100)
     # Item 4 (2026-05-06) — pull storage_path + thumbnail_path so the
-    # PDF can embed the actual image (downscaled to ~150px) rather than
-    # just the id. Cap at 24 photos to keep PDF size reasonable for
-    # report-heavy days.
+    # PDF can embed the actual image rather than just the id.
+    # QA 12/11/2026 (M4): this used to stop silently at 24 photos. Every
+    # photo of the report now prints, up to _PDF_PHOTO_CAP; past that the
+    # heading still shows the true total and a line says how many were
+    # left out.
+    _photo_filter = tenant_filter(ctx["tenant_id"], {"daily_report_id": daily_report_id})
     photos = await db.photos.find(
-        tenant_filter(ctx["tenant_id"], {"daily_report_id": daily_report_id}),
+        _photo_filter,
         {"_id": 0, "id": 1, "caption": 1, "captured_at": 1,
          "storage_path": 1, "thumbnail_path": 1},
-    ).sort("captured_at", -1).to_list(24)
+    ).sort("captured_at", -1).to_list(_PDF_PHOTO_CAP)
+    photos_total = max(len(photos), await db.photos.count_documents(_photo_filter))
     audit_log = await db.audit_log.find(
         tenant_filter(ctx["tenant_id"], {
             "table_name": "daily_reports",
@@ -369,14 +378,25 @@ async def export_daily_report_pdf(
     # presence row's schedule_activity_id (set when a sub voice-
     # intake links a crew to a planned activity) to "code — desc"
     # using the same _task_label helper used for delays.
+    # 12/09/2026: a crew whose workers worked different hours shows its
+    # rows ("1×4.6h + 2×8h") under Hrs/person and the real sub-total.
+    from services.crew_hours import (
+        crew_headcount, crew_hours_breakdown, crew_total_hours, has_mixed_hours,
+        sum_crew_hours,
+    )
+
+    def _hrs_cell(p: dict) -> str:
+        if has_mixed_hours(p):
+            return crew_hours_breakdown(p)
+        return str(p.get("hours_per_person") or 0)
+
     def _workers_cell(p):
         # Names as typed, capped at the worker count, plus how many are
         # still unnamed so the reader can see the list is incomplete.
+        # The worker count is the real crew total (a crew whose workers
+        # worked different hours adds up its rows).
         names = [n for n in (p.get('worker_names') or []) if str(n or '').strip()]
-        try:
-            hc = int(float(p.get('headcount') or 0))
-        except (TypeError, ValueError):
-            hc = 0
+        hc = crew_headcount(p)
         if hc > 0:
             names = names[:hc]
         blank = max(0, hc - len(names))
@@ -388,13 +408,20 @@ async def export_daily_report_pdf(
         f"<tr><td>{_html_escape(p.get('trade'))}</td>"
         f"<td>{_html_escape(p.get('company_name') or '—')}</td>"
         f"<td>{_html_escape(_task_label(p.get('schedule_activity_id')) if p.get('schedule_activity_id') else '—')}</td>"
-        f"<td class='num'>{_html_escape(p.get('headcount') or 0)}</td>"
-        f"<td class='num'>{_html_escape(p.get('hours_per_person') or 0)}</td>"
-        f"<td class='num'>{(p.get('headcount') or 0) * (p.get('hours_per_person') or 0):.1f}</td>"
+        f"<td class='num'>{_html_escape(crew_headcount(p))}</td>"
+        f"<td class='num'>{_html_escape(_hrs_cell(p))}</td>"
+        f"<td class='num'>{crew_total_hours(p):.1f}</td>"
         f"<td>{_html_escape(_workers_cell(p))}</td>"
         f"<td>{_html_escape(p.get('notes') or '')}</td></tr>"
         for p in presence
     ) or "<tr><td colspan='8' class='muted'>No manpower recorded.</td></tr>"
+    if presence:
+        presence_rows_html += (
+            "<tr><td colspan='3'><b>Total</b></td>"
+            f"<td class='num'><b>{sum(crew_headcount(p) for p in presence)}</b></td>"
+            "<td></td>"
+            f"<td class='num'><b>{sum_crew_hours(presence):.1f}</b></td><td></td><td></td></tr>"
+        )
 
     def event_rows(items, *, fields):
         if not items:
@@ -460,11 +487,17 @@ async def export_daily_report_pdf(
             return None
         return await asyncio.to_thread(_thumb_data_uri, data)
 
+    # Many photos print smaller (4 across, 200 px) so a 200-photo report
+    # stays a reasonable size and renders in reasonable time.
+    _many_photos = len(photos) > _PDF_PHOTO_LARGE_LIMIT
+    _thumb_px = 200 if _many_photos else 320
+
     def _thumb_data_uri(data: bytes) -> Optional[str]:
         try:
             # Pixel-capped open: a "decompression bomb" is skipped.
             img = open_image_capped(data)
-            img.thumbnail((320, 320))  # in-place; keeps aspect ratio
+            img.draft("RGB", (_thumb_px * 2, _thumb_px * 2))  # fast JPEG downscale
+            img.thumbnail((_thumb_px, _thumb_px))  # in-place; keeps aspect ratio
             buf = BytesIO()
             fmt = "JPEG" if (img.mode in ("RGB", "L")) else "PNG"
             if fmt == "JPEG" and img.mode != "RGB":
@@ -476,16 +509,35 @@ async def export_daily_report_pdf(
         except Exception:
             return None
 
+    # Load the thumbnails a few at a time (not one after another) so a
+    # report with many photos still exports quickly.
+    _thumb_gate = asyncio.Semaphore(8)
+
+    async def _gated_uri(p: dict) -> Optional[str]:
+        async with _thumb_gate:
+            return await _photo_data_uri(p)
+
+    photo_uris = await asyncio.gather(*(_gated_uri(p) for p in photos))
+
+    # Photo dates in the project's local time, e.g. "12/11/2026 3:24 PM"
+    # (12/11/2026: the raw timestamp was wider than a card and ran into the
+    # next one in the 4-across layout).
+    try:
+        from services.site_time import project_tz as _ptz_fn
+        _photo_tz = await _ptz_fn(db, ctx["tenant_id"], dr.get("project_id"))
+    except Exception:
+        _photo_tz = None
+
     photo_cards: list[str] = []
-    for p in photos:
-        uri = await _photo_data_uri(p)
+    for p, uri in zip(photos, photo_uris):
         raw_caption = p.get("caption") or ""
         # Older photos may carry a placeholder caption from the no-AI-key
         # stub ("[dev stub] ..."); never print that in a client report.
         if isinstance(raw_caption, str) and raw_caption.strip().lower().startswith("[dev stub]"):
             raw_caption = ""
         caption = _html_escape(raw_caption or "No caption")
-        captured = _html_escape(_fmt_dt(p.get("captured_at"), _site_tz))
+        # Photo dates in the project's local time, e.g. "12/11/2026 3:24 PM".
+        captured = _html_escape(_fmt_dt(p.get("captured_at"), _photo_tz or _site_tz))
         if uri:
             img_tag = f"<img src='{uri}' alt='photo'/>"
         else:
@@ -496,6 +548,13 @@ async def export_daily_report_pdf(
             f"<div class='photo-meta'>{captured}</div></div>"
         )
     photo_html = "".join(photo_cards) or "<div class='muted'>No photos.</div>"
+    photos_not_shown = max(0, photos_total - len(photos))
+    photos_more_html = (
+        f"<div class='muted photo-more'>{photos_not_shown} more "
+        f"photo{'s' if photos_not_shown != 1 else ''} not shown. "
+        "Open the report in the app to see every photo.</div>"
+    ) if photos_not_shown else ""
+    photo_grid_class = "photo-grid many" if _many_photos else "photo-grid"
     audit_html = event_rows(
         audit_log,
         fields=[audit_change_label,
@@ -548,9 +607,17 @@ td {{ padding: 5px 6px; border-bottom: 1px solid #e2e8f0; vertical-align: top; w
 .reminder {{ background: #fffbea; border-left: 3px solid #d97706; padding: 6px 10px; margin: 4px 0; font-size: 9pt; }}
 h2 {{ font-size: 11pt; margin: 18px 0 6px; color: #1e293b; border-bottom: 1px solid #cbd5e1; padding-bottom: 4px; }}
 .audience {{ float: right; font-size: 8pt; color: #94a3b8; }}
-.photo-grid {{ display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }}
-.photo-card {{ width: 30%; box-sizing: border-box; border: 1px solid #e2e8f0; border-radius: 4px; padding: 4px; background: #fff; page-break-inside: avoid; }}
+/* 12/11/2026: inline-block cards instead of a flex box, so the photo grid
+   can flow across pages (a flex grid was moved whole to the next page,
+   leaving the heading alone on an almost empty page). */
+.photo-grid {{ display: block; margin-top: 8px; font-size: 0; }}
+.photo-meta {{ overflow-wrap: anywhere; }}
+.photo-card {{ display: inline-block; vertical-align: top; width: 31.5%; margin: 0 1.5% 8px 0; box-sizing: border-box; border: 1px solid #e2e8f0; border-radius: 4px; padding: 4px; background: #fff; page-break-inside: avoid; break-inside: avoid; font-size: 10pt; }}
+h2 {{ page-break-after: avoid; break-after: avoid; }}
 .photo-card img {{ width: 100%; height: auto; display: block; border-radius: 2px; }}
+.photo-grid.many .photo-card {{ width: 23.5%; margin-right: 1.5%; padding: 3px; }}
+.photo-grid.many .photo-caption {{ font-size: 7.5pt; }}
+.photo-more {{ margin-top: 6px; font-size: 9pt; }}
 .photo-placeholder {{ height: 80px; display: flex; align-items: center; justify-content: center; background: #f1f5f9; color: #94a3b8; font-size: 8pt; border-radius: 2px; }}
 .photo-caption {{ font-size: 8.5pt; color: #1e293b; margin-top: 4px; }}
 .photo-meta {{ font-size: 7.5pt; color: #94a3b8; margin-top: 2px; font-variant-numeric: tabular-nums; }}
@@ -625,8 +692,9 @@ h2 {{ font-size: 11pt; margin: 18px 0 6px; color: #1e293b; border-bottom: 1px so
 <tbody>{delivery_html}</tbody>
 </table>
 
-<h2>Photos ({len(photos)})</h2>
-<div class='photo-grid'>{photo_html}</div>
+<h2>Photos ({photos_total})</h2>
+<div class='{photo_grid_class}'>{photo_html}</div>
+{photos_more_html}
 
 {"<h2>Notes</h2><div>" + _html_escape(dr.get('notes') or '').replace(chr(10), '<br/>') + "</div>" if dr.get('notes') else ""}
 

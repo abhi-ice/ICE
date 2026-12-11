@@ -196,6 +196,10 @@ self.addEventListener("fetch", (event) => {
   // Only handle GET; let the browser deal with everything else.
   if (request.method !== "GET") return;
 
+  // A request the page marked "no-store" (the new-version check in
+  // src/lib/appVersionCheck.js) must reach the server, never a cached copy.
+  if (request.cache === "no-store") return;
+
   let url;
   try {
     url = new URL(request.url);

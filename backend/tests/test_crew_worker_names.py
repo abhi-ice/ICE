@@ -191,6 +191,45 @@ def test_export_sign_in_and_payroll():
     _run(body)
 
 
+def test_worker_lines_use_each_workers_own_hours():
+    """A crew whose workers worked different hours (hour_groups) gives each
+    worker the hours of their own row, not the average, so the sign-in and
+    payroll sheets add up to the report (merge of 12/11/2026)."""
+    crew = {"headcount": 3, "hours_per_person": 6.87, "total_hours": 20.6,
+            "hour_groups": [{"workers": 1, "hours": 4.6}, {"workers": 2, "hours": 8}],
+            "worker_names": ["A One", "B Two"], "trade": "Labor"}
+    lines = worker_lines("2026-11-16", crew)
+    assert [ln["hours"] for ln in lines] == [4.6, 8.0, 8.0]
+    assert [ln["name"] for ln in lines][:2] == ["A One", "B Two"]
+    assert round(sum(ln["hours"] for ln in lines), 2) == 20.6
+    # The worker count comes from the rows when the stored count is missing.
+    crew2 = {k: v for k, v in crew.items() if k != "headcount"}
+    assert len(worker_lines("2026-11-16", crew2)) == 3
+
+
+def test_export_and_fill_for_crew_with_different_hours():
+    async def body(db, tenant):
+        ctx = _ctx(tenant)
+        pid, reps = await _setup(db, tenant)
+        await drr.create_presence(reps["2026-11-16"], DailyPresenceCreate(
+            daily_report_id=reps["2026-11-16"], trade="Carpentry", company_name="Metro Framing",
+            hour_groups=[{"workers": 1, "hours": 4.6}, {"workers": 2, "hours": 8}],
+            worker_names=["Jose Diaz", "Ana Ruiz", "Lee Park"]), ctx)
+        resp = await drr.export_crew_sign_in(pid, date(2026, 11, 16), date(2026, 11, 22), ctx)
+        wb = load_workbook(io.BytesIO(resp.body))
+        rows = [r for r in wb["Sign-in sheet"].iter_rows(min_row=5, values_only=True) if r[0]]
+        hours = {r[3]: r[4] for r in rows}
+        assert hours == {"Jose Diaz": 4.6, "Ana Ruiz": 8, "Lee Park": 8}
+        # The company's last crew fills the single "hours each" box with the
+        # hours most of its workers worked (not the 6.87 average), and the
+        # rows go along.
+        res = await drr.crew_companies(pid, ctx)
+        last = {c["name"]: c for c in res["companies"]}["Metro Framing"]["last_crew"]
+        assert last["headcount"] == 3 and last["hours_per_person"] == 8
+        assert last["hour_groups"] == [{"workers": 1, "hours": 4.6}, {"workers": 2, "hours": 8.0}]
+    _run(body)
+
+
 def test_crew_companies_lists_subs_and_last_names():
     async def body(db, tenant):
         ctx = _ctx(tenant)

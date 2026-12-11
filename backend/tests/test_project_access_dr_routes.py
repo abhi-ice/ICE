@@ -292,11 +292,11 @@ def test_url_writes_get_403_never_404(client, enforced):
 
 
 def test_top_level_presence_body_report(client, db, enforced):
-    r = client.post("/api/daily-presence", json={"daily_report_id": "dr2", "trade": "Electric"},
+    r = client.post("/api/daily-presence", json={"daily_report_id": "dr2", "trade": "Electric", "headcount": 1},
                     headers=_h("super1"))
     assert r.status_code == 403 and r.json()["detail"] == NOT_ASSIGNED
     assert db.daily_presence.docs == []
-    r = client.post("/api/daily-presence", json={"daily_report_id": "dr1", "trade": "Electric"},
+    r = client.post("/api/daily-presence", json={"daily_report_id": "dr1", "trade": "Electric", "headcount": 1},
                     headers=_h("super1"))
     assert r.status_code == 200
 

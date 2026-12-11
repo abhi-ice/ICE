@@ -147,6 +147,7 @@ import {
   installOfflineInterceptor, drainOfflineQueue, getQueueSize, ROLE_READ_ONLY_DROP_EVENT,
   HELD_EVENT, releaseHeldSaves, isRoleReadOnlyRejection, PROGRESS_DROP_EVENT,
   isQueueable, headerOf, newIdempotencyKey, IDEMPOTENCY_HEADER,
+  REFUSED_DROP_EVENT,
 } from "./drOfflineSync";
 installOfflineInterceptor(client);
 
@@ -229,6 +230,22 @@ try {
   });
 } catch { /* non-window env */ }
 
+// Refused saves (12/09/2026): a change saved on this device while offline
+// was refused by the server when it synced (for example a value the server
+// does not accept). Say so with the server's own words, never a silent loss.
+try {
+  let lastRefusedToast = 0;
+  window.addEventListener(REFUSED_DROP_EVENT, (ev) => {
+    const now = Date.now();
+    if (now - lastRefusedToast < 4000) return;
+    lastRefusedToast = now;
+    const why = ev?.detail?.message ? ` ${ev.detail.message}` : "";
+    import("../components/ui/sonner").then(({ toast }) => {
+      toast.error(`A change saved on this device while offline was not accepted.${why}`, { duration: 15000 });
+    }).catch(() => {});
+  });
+} catch { /* non-window env */ }
+
 // Held saves (2026-11-16): a queue kept a save on this phone instead of
 // retrying it, because the report was started by someone else or was already
 // submitted (lib/drOfflineSync rejectionAction). One plain message per burst,
@@ -295,6 +312,49 @@ try {
       if (document.visibilityState === "visible") refreshCurrentUser();
     });
   } catch { /* no document */ }
+} catch { /* non-window env */ }
+
+// Save-state label (12/10/2026): count daily report changes on their way
+// to the server and remember whether the last one was refused, so the top
+// bar can say "Saving…", "A change was not saved" or "N changes waiting to
+// sync" instead of a fixed "All changes saved" (lib/saveState). Registered
+// LAST, so it sees the final outcome: a change queued offline arrives here
+// as the queue's "saved on this device" answer, not as an error. Replays of
+// queued changes are counted as "waiting", not here. A removal answered
+// "not found" means the thing is already gone, so it is not a failure.
+import { noteSaveStart, noteSaveEnd, noteSyncRefused } from "./saveState";
+// isQueueable comes from the drOfflineSync import near the top of this file
+// (a second import of the same name is a syntax error).
+const tracksSave = (cfg) => !!cfg && cfg.headers?.["X-Drain-Replay"] !== "1"
+  && isQueueable(cfg.method, cfg.url || "");
+client.interceptors.request.use((cfg) => {
+  try {
+    if (tracksSave(cfg)) { cfg.__iceSaveTracked = true; noteSaveStart(); }
+  } catch { /* never blocks a request */ }
+  return cfg;
+});
+client.interceptors.response.use(
+  (r) => {
+    try { if (r?.config?.__iceSaveTracked) { r.config.__iceSaveTracked = false; noteSaveEnd(true); } }
+    catch { /* ignore */ }
+    return r;
+  },
+  (err) => {
+    try {
+      const cfg = err?.config;
+      if (cfg?.__iceSaveTracked) {
+        cfg.__iceSaveTracked = false;
+        const goneAlready = String(cfg.method || "").toUpperCase() === "DELETE" && err?.response?.status === 404;
+        const canceled = err?.code === "ERR_CANCELED" || err?.name === "CanceledError";
+        noteSaveEnd(goneAlready || canceled);
+      }
+    } catch { /* ignore */ }
+    return Promise.reject(err);
+  },
+);
+try {
+  window.addEventListener(REFUSED_DROP_EVENT, () => noteSyncRefused());
+  window.addEventListener(ROLE_READ_ONLY_DROP_EVENT, () => noteSyncRefused());
 } catch { /* non-window env */ }
 
 // Round 3 (2026-07-06) — tenant-wide offline warm-up: yesterday/today/

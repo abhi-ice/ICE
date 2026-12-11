@@ -54,11 +54,11 @@ def no_work_heading(dr: Optional[dict]) -> Optional[str]:
 
 # What counts as recorded work on a report (the same rule the submit route
 # uses to refuse a no-work day that has work on it): any activity row, or any
-# delay, RFI, quality issue, safety event, delivery, photo or coordination
-# event filed on it.
+# delay, RFI, quality issue, safety event, delivery, photo, crew on site or
+# coordination event filed on it.
 WORK_EVENT_COLLECTIONS = (
     "delays", "rfis", "qc_issues", "safety_events",
-    "deliveries", "photos",
+    "deliveries", "photos", "daily_presence",
 )
 
 

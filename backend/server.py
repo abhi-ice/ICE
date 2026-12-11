@@ -1101,6 +1101,19 @@ from services.progress_ratchet import (  # noqa: E402
 )
 app.add_exception_handler(ProgressOutOfRangeError, progress_out_of_range_handler)
 
+# The PDF renderer stayed busy past its wait limit (12/10/2026): a plain
+# "try again in a minute" instead of a request that hangs forever.
+from services.pdf_safety import PdfBusyError, PDF_BUSY_MESSAGE  # noqa: E402
+
+
+async def _pdf_busy_handler(request: Request, exc: PdfBusyError):
+    return JSONResponse(status_code=503, content={"detail": PDF_BUSY_MESSAGE,
+                                                  "code": "pdf_busy"},
+                        headers={"Retry-After": "60"})
+
+
+app.add_exception_handler(PdfBusyError, _pdf_busy_handler)
+
 
 def _field_label(loc) -> str:
     """("body", "procurement_lead_time_days") -> "Procurement lead time days".
@@ -1155,9 +1168,18 @@ def plain_validation_message(e: dict) -> str:
 @app.exception_handler(RequestValidationError)
 async def validation_exception_handler(request: Request, exc: RequestValidationError):
     errors = _json_safe_validation_errors(exc.errors())
+    # Merge of 12/11/2026: staging's plain sentences (plain_validation_message)
+    # plus live's wording (services/validation_messages) for messages our own
+    # checks already word for the user ("plain_message", e.g. crew workers and
+    # hours), a field the server does not accept (an older copy of the app
+    # still open after a release: ask for a reload) and text past its limit.
+    from services.validation_messages import validation_detail
     msgs: list[str] = []
     for e in errors:
-        m = plain_validation_message(e)
+        if e.get("type") in ("plain_message", "extra_forbidden", "string_too_long"):
+            m = validation_detail([e])
+        else:
+            m = plain_validation_message(e)
         if m not in msgs:
             msgs.append(m)
     detail = (" ".join(m if m.endswith((".", "?", "!")) else m + "." for m in msgs)

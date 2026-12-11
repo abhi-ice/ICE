@@ -1484,22 +1484,88 @@ class DailyReportUpdate(StrictModel):
 PresenceShift = Literal["first", "second", "third", "weekend", "holiday", "off_hours"]
 
 
-class DailyPresenceCreate(StrictModel):
+def _plain_error(msg: str):
+    """A validation error whose message is shown to the user as is (the
+    422 handler in server.py drops the field path for these)."""
+    from pydantic_core import PydanticCustomError
+    return PydanticCustomError("plain_message", "{message}", {"message": msg})
+
+
+# Longest crew text the screens and PDFs need (12/10/2026: a 60,000-
+# character trade took over three minutes to print and held up every other
+# PDF export).
+TRADE_MAX = 120
+NAME_MAX = 200
+NOTES_MAX = 2000
+
+
+class _CrewHoursFields(StrictModel):
+    """Shared checks for the crew add / edit bodies (12/09/2026): plain
+    messages instead of the parser's, workers whole numbers >= 1, hours
+    0-24, and the optional rows of a crew whose workers worked different
+    hours (see services/crew_hours.py)."""
+
+    @field_validator("headcount", mode="before", check_fields=False)
+    @classmethod
+    def _check_workers(cls, v):
+        if v is None:
+            return v
+        from services.crew_hours import parse_workers
+        try:
+            return parse_workers(v)
+        except ValueError as e:
+            raise _plain_error(str(e))
+
+    @field_validator("hours_per_person", mode="before", check_fields=False)
+    @classmethod
+    def _check_hours(cls, v):
+        if v is None:
+            return v
+        from services.crew_hours import parse_hours
+        try:
+            return parse_hours(v, decimals=2)
+        except ValueError as e:
+            raise _plain_error(str(e))
+
+    @field_validator("hour_groups", mode="before", check_fields=False)
+    @classmethod
+    def _check_groups(cls, v):
+        if v is None:
+            return v
+        from services.crew_hours import normalize_hour_groups
+        try:
+            return normalize_hour_groups(v)
+        except ValueError as e:
+            raise _plain_error(str(e))
+
+
+class CrewHourGroup(StrictModel):
+    """One row of a crew whose workers worked different hours."""
+    workers: int
+    hours: float
+
+
+class DailyPresenceCreate(_CrewHoursFields):
     daily_report_id: str
-    trade: str
+    trade: str = Field(max_length=TRADE_MAX)
     sub_id: Optional[str] = None  # crew_id or external sub identifier
-    company_name: Optional[str] = None
+    company_name: Optional[str] = Field(default=None, max_length=NAME_MAX)
     headcount: int = 0
     hours_per_person: float = 8.0
-    notes: Optional[str] = None
+    # 12/09/2026: workers who worked different hours, e.g.
+    # [{"workers": 1, "hours": 4.6}, {"workers": 2, "hours": 8}] (at most
+    # 20 rows). When given, headcount / hours_per_person / total_hours are
+    # worked out from it.
+    hour_groups: Optional[List[CrewHourGroup]] = None
+    notes: Optional[str] = Field(default=None, max_length=NOTES_MAX)
     # Bucket C3b Phase 3 — granular fields. Older callers (existing
     # PresencePanel) just send trade + headcount + hours; that still
     # works and lands as an aggregate row with shift=first by default.
     zone_id: Optional[str] = None       # FK to locations
-    zone_name: Optional[str] = None     # denormalized (or free-text fallback)
+    zone_name: Optional[str] = Field(default=None, max_length=NAME_MAX)     # denormalized (or free-text fallback)
     shift: Optional[PresenceShift] = "first"
     schedule_activity_id: Optional[str] = None  # link to specific task
-    sub_name: Optional[str] = None      # alias the spec uses; we'll fill company_name from this if provided
+    sub_name: Optional[str] = Field(default=None, max_length=NAME_MAX)      # alias the spec uses; we'll fill company_name from this if provided
     # One name per worker, for the sign-in sheet and certified payroll.
     # Optional so older screens, voice and offline saves still go through.
     # Any shape is accepted and tidied by the handler (never refuse a save).
@@ -1509,18 +1575,22 @@ class DailyPresenceCreate(StrictModel):
     add_reason: Optional[str] = Field(default=None, max_length=500)
 
 
-class DailyPresenceUpdate(StrictModel):
-    trade: Optional[str] = None
+class DailyPresenceUpdate(_CrewHoursFields):
+    trade: Optional[str] = Field(default=None, max_length=TRADE_MAX)
     sub_id: Optional[str] = None
-    company_name: Optional[str] = None
+    company_name: Optional[str] = Field(default=None, max_length=NAME_MAX)
     headcount: Optional[int] = None
     hours_per_person: Optional[float] = None
-    notes: Optional[str] = None
+    # 12/09/2026: see DailyPresenceCreate. Sending headcount or
+    # hours_per_person without hour_groups turns the crew back into a
+    # simple "workers x hours each" crew (the rows are cleared).
+    hour_groups: Optional[List[CrewHourGroup]] = None
+    notes: Optional[str] = Field(default=None, max_length=NOTES_MAX)
     zone_id: Optional[str] = None
-    zone_name: Optional[str] = None
+    zone_name: Optional[str] = Field(default=None, max_length=NAME_MAX)
     shift: Optional[PresenceShift] = None
     schedule_activity_id: Optional[str] = None
-    sub_name: Optional[str] = None
+    sub_name: Optional[str] = Field(default=None, max_length=NAME_MAX)
     # Any shape is accepted and tidied by the handler (never refuse a save).
     worker_names: Optional[Any] = None
     # Required (10-500 characters) when the report is already submitted or
@@ -1548,7 +1618,9 @@ class DailyPresence(ReadModel):
     schedule_activity_id: Optional[str] = None
     sub_name: Optional[str] = None
     worker_names: List[str] = Field(default_factory=list)
-    total_hours: float = 0.0  # computed at write time (headcount * hours_per_person)
+    total_hours: float = 0.0  # computed at write time (headcount * hours_per_person, or the sum of hour_groups)
+    # 12/09/2026: rows of a crew whose workers worked different hours.
+    hour_groups: Optional[List[dict]] = None
     created_by: Optional[str] = None
     created_at: datetime
 
@@ -2609,6 +2681,38 @@ class Photo(ReadModel):
     # "AI badge" on a tagged photo can drift from the truth as users
     # re-touch suggestions.
     user_overridden_at_tag_time: bool = False
+    # QA 12/11/2026 (m9): the "What was happening in the photos?" answer
+    # from the daily report photo dialog. One of PHOTO_EVENT_TYPES.
+    event_type: Optional[str] = None
+
+
+# Answers to "What was happening in the photos?" (stored on Photo.event_type).
+# Short names the screens send are mapped to these by normalize_photo_event_type.
+PHOTO_EVENT_TYPES = (
+    "progress", "delay", "rfi", "qc_issue", "safety_event",
+    "coordination_event", "delivery", "none",
+)
+_PHOTO_EVENT_ALIASES = {
+    "general": "progress", "general_progress": "progress",
+    "qc": "qc_issue", "quality": "qc_issue",
+    "safety": "safety_event",
+    "coord": "coordination_event", "coordination": "coordination_event",
+    "deliveries": "delivery", "other": "none",
+}
+
+
+def normalize_photo_event_type(value: Optional[str]) -> Optional[str]:
+    """Map a screen's answer to a stored value. None or blank -> None.
+    Raises ValueError for an answer that is not on the list."""
+    if value is None:
+        return None
+    v = str(value).strip().lower().replace("-", "_").replace(" ", "_")
+    if not v:
+        return None
+    v = _PHOTO_EVENT_ALIASES.get(v, v)
+    if v not in PHOTO_EVENT_TYPES:
+        raise ValueError(value)
+    return v
 
 
 # ============================================================
@@ -2708,6 +2812,13 @@ class PhotoTray(ReadModel):
     already_uploaded: Optional[bool] = None
 
 
+class PhotoTrayUploadResult(PhotoTray):
+    """POST /photo-tray reply. deduplicated=True when the server handed
+    back an EXISTING tray entry (an exact copy, or a near-identical photo
+    within 24 hours) instead of storing a new one (QA 12/11/2026, M2)."""
+    deduplicated: bool = False
+
+
 class PhotoTagCreate(StrictModel):
     """Phase 2 endpoint payload. Exactly one of the event-ref fields
     must be non-null; XOR enforced router-side."""
@@ -2739,6 +2850,12 @@ class PhotoTagCreate(StrictModel):
     # it's allowed with an add_reason captured here. Server stamps
     # post_submit_added=true + writes EVENT_ADDED_POST_SUBMIT audit.
     add_reason: Optional[str] = Field(default=None, max_length=500)
+    # QA 12/11/2026 (M3, m1, m9): the photo's caption and the "What was
+    # happening in the photos?" answer travel with the tag, so a tag that
+    # waits in the offline queue keeps them. Both are applied only when
+    # the photo is created; an existing tag is never changed.
+    caption: Optional[str] = Field(default=None, max_length=2000)
+    event_type: Optional[str] = Field(default=None, max_length=40)
 
 
 # ---------- Work items / field issues ----------

@@ -89,6 +89,9 @@ html[data-theme="dark"] .drgx, html.dark .drgx{
   background:var(--open-bg);border:1px solid var(--open-line);color:var(--open-fg)}
 .drgx .saved{margin-left:auto;color:var(--brand-primary-strong);font-size:14px;font-weight:600;
   padding-bottom:4px;white-space:nowrap}
+/* 12/10/2026: the label follows the real save state (lib/saveState) */
+.drgx .saved.is-pending,.drgx .saved.is-offline{color:var(--open-fg)}
+.drgx .saved.is-failed{color:var(--blocker-fg)}
 
 /* ---------- generic card ---------- */
 .drgx .card{background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-card);
@@ -187,6 +190,9 @@ html[data-theme="dark"] .drgx, html.dark .drgx{
   text-align:left;cursor:pointer;min-width:0;min-height:28px;overflow-wrap:anywhere}
 .drgx .crewchip .crewedit:hover{text-decoration:underline}
 .drgx .crewchip .crewmissing{color:var(--blocker-fg);font-weight:600}
+/* 12/10/2026: crews changed on this device while offline, until they sync */
+.drgx .crewchip.queued{border-style:dashed;opacity:.8;padding-right:16px;cursor:default}
+.drgx .crewchip.queued-edit{border-style:dashed}
 .drgx .lchip{display:inline-flex;align-items:center;gap:8px;border-radius:var(--radius-pill);
   padding:9px 16px;font-size:15px;font-weight:600;border:1px solid transparent;min-height:44px}
 .drgx .lchip.prob{background:var(--blocker-bg);color:var(--blocker-fg);border-color:var(--blocker-line)}
@@ -337,6 +343,14 @@ main.drgx-host{overflow:visible!important}
 .drgx .sumrow:last-child{border-bottom:0}
 .drgx .sumrow .sl{color:var(--muted);width:215px;flex:none;font-weight:600;font-size:14px}
 .drgx .sumrow .sv{flex:1;font-weight:600;min-width:0;overflow-wrap:anywhere}
+/* Photo dialog review after a partial save: each picked file with what
+   happened to it (12/11/2026). */
+.drgx .pstat{list-style:none;margin:0;padding:0;max-height:240px;overflow:auto}
+.drgx .pstat li{display:flex;gap:10px;align-items:baseline;padding:3px 0;font-size:14px}
+.drgx .pstat .pn{flex:1;min-width:0;overflow-wrap:anywhere}
+.drgx .pstat .ps{flex:none;max-width:60%;font-weight:500;color:var(--muted);text-align:right}
+.drgx .pstat li.ok .ps{color:var(--done-fg)}
+.drgx .pstat li.bad .ps{color:var(--open-fg)}
 .drgx .sedit{border:0;background:none;color:var(--brand-primary-strong);text-decoration:underline;
   font-size:14px;font-weight:600;cursor:pointer;padding:4px 2px}
 

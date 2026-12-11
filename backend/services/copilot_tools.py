@@ -1686,7 +1686,7 @@ async def _hydrate_dr(db, tenant_id: str, dr: dict) -> dict:
         "activities_total": len(grid),
         "presence_rows": len(presence),
         "total_headcount": sum(int(p.get("headcount") or 0) for p in presence),
-        "total_crew_hours": sum(int(p.get("headcount") or 0) * float(p.get("hours_per_person") or 0) for p in presence),
+        "total_crew_hours": _crew_hours_sum(presence),
         "delays": len(delays),
         "rfis": len(rfis),
         "safety_events": len(safety),
@@ -2487,6 +2487,13 @@ async def _tool_link_submittal_to_activity(ctx: dict, args: dict) -> dict:
 
 
 # ---- DAILY-REPORT-SPECIFIC TOOLS ---------------------------------------
+def _crew_hours_sum(presence) -> float:
+    """Total crew hours on a report; crews whose workers worked different
+    hours count their real total (services/crew_hours.py, 12/09/2026)."""
+    from services.crew_hours import sum_crew_hours
+    return sum_crew_hours(presence)
+
+
 async def _tool_record_presence(ctx: dict, args: dict) -> dict:
     """Insert a daily_presence row for the active daily_report_id."""
     if "trade" not in args:
@@ -2504,23 +2511,43 @@ async def _tool_record_presence(ctx: dict, args: dict) -> dict:
     locked = _report_locked_error(dr)
     if locked:
         return locked
-    doc = {
-        "id": gen_id(),
-        "tenant_id": ctx["tenant_id"],
-        "daily_report_id": dr_id,
-        "trade": args["trade"],
-        "sub_id": args.get("sub_id") or args.get("crew_id"),
-        "company_name": args.get("company_name"),
-        "headcount": int(args.get("headcount", 0)),
-        "hours_per_person": float(args.get("hours_per_person", 8)),
-        "notes": args.get("notes"),
-        "created_by": ctx["user"]["id"],
-        "created_at": utc_now().isoformat(),
-    }
-    await db.daily_presence.insert_one(doc.copy())
-    return {"created": {"resource": "presence", "id": doc["id"],
-                        "trade": doc["trade"], "headcount": doc["headcount"],
-                        "hours_per_person": doc["hours_per_person"]}}
+    # Saved through the same route the app uses (12/10/2026), so the
+    # assistant gets the same worker and hour checks, the audit history and
+    # the follow-on updates (crew hours, capacity) as a crew typed by hand.
+    from pydantic import ValidationError
+    from fastapi import HTTPException
+    from models import DailyPresenceCreate
+    from routers.daily_reports_router import create_presence
+    fields = {"daily_report_id": dr_id, "trade": args["trade"]}
+    for k in ("company_name", "notes", "hour_groups", "schedule_activity_id"):
+        if args.get(k) not in (None, ""):
+            fields[k] = args[k]
+    sub = args.get("sub_id") or args.get("crew_id")
+    if sub:
+        fields["sub_id"] = sub
+    if "headcount" in args:
+        fields["headcount"] = args["headcount"]
+    if "hours_per_person" in args:
+        fields["hours_per_person"] = args["hours_per_person"]
+    try:
+        payload = DailyPresenceCreate(**fields)
+    except ValidationError as e:
+        errs = e.errors()
+        msg = (errs[0].get("msg") if errs else None) or "The crew details are not valid."
+        return {"error": str(msg).replace("Value error, ", "")}
+    access = ctx.get("_access") if isinstance(ctx.get("_access"), dict) else ctx
+    route_ctx = {**access, "tenant_id": ctx["tenant_id"],
+                 "user": access.get("user") or ctx.get("user"),
+                 "request_id": access.get("request_id") or ctx.get("request_id") or gen_id()}
+    try:
+        row = await create_presence(dr_id, payload, route_ctx)
+    except HTTPException as e:
+        return {"error": str(e.detail)}
+    row = row.model_dump() if hasattr(row, "model_dump") else dict(row)
+    return {"created": {"resource": "presence", "id": row["id"],
+                        "trade": row["trade"], "headcount": row.get("headcount"),
+                        "hours_per_person": row.get("hours_per_person"),
+                        "total_hours": row.get("total_hours")}}
 
 
 async def _tool_mark_activity_status(ctx: dict, args: dict) -> dict:
@@ -2934,8 +2961,9 @@ async def execute_copilot_turn(*, tenant_id: str, project_id: Optional[str],
                 f"crew {r.get('crew_count') or 0} / {r.get('hours_worked') or 0}h / status {r.get('status_at_end_of_day') or 'not_started'}"
                 for r in grid
             ) or "    (grid empty)"
+            from services.crew_hours import crew_hours_label
             pres_lines = "\n".join(
-                f"    {p['trade']}: headcount {p.get('headcount', 0)}, {p.get('hours_per_person', 0)}h/person"
+                f"    {p['trade']}: headcount {p.get('headcount', 0)}, hours {crew_hours_label(p)}"
                 for p in presence
             ) or "    (no presence rows)"
             blocks.append(

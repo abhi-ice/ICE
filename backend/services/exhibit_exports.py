@@ -910,7 +910,10 @@ async def render_photo_evidence_pack(
 
     if fmt == "pdf":
         previews = await _load_previews(payload, tenant_id)
-        blob = await asyncio.to_thread(render_photo_pack_pdf, payload, previews)
+        # Rendered on the PDF thread with a wait limit (12/10/2026), with
+        # the photo pictures read first (regression 12/08).
+        from services.pdf_safety import arun_pdf
+        blob = await arun_pdf(render_photo_pack_pdf, payload, previews)
         ct = "application/pdf"
         ext = "pdf"
     elif fmt == "docx":

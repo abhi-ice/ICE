@@ -287,6 +287,9 @@ class _Coll:
     def find(self, flt=None, proj=None):
         return _Cursor([d for d in self.docs if _match(d, flt)])
 
+    async def count_documents(self, flt=None):
+        return sum(1 for d in self.docs if _match(d, flt))
+
 
 class _FakeDb:
     def __init__(self, **colls):

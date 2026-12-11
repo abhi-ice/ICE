@@ -17,24 +17,34 @@ import ActivityPickerDialog from "./ActivityPickerDialog";
 import { previewDelayThenConfirm } from "../../lib/delayPreview";
 import CarriedDelaysCard from "./CarriedDelaysCard";
 import { toast } from "../ui/sonner";
-import { deleteWithUndo } from "../../lib/deleteWithUndo";
 import { getUser } from "../../lib/auth";
 import { localTodayISO, formatDateDisplay, whenOnReportDay } from "../../lib/dateUtil";
 import { queuePhoto, uploadQueuedPhotoNow } from "../../lib/drPhotoQueue";
 import { compressImage } from "../../lib/imageCompress";
+import {
+  MAX_BATCH_PHOTOS, classifyPhotoError, failureReason, failedText, dialogResultText,
+  stoppedBatchText, guardLeavePage,
+} from "../../lib/photoBatch";
 import { drainOfflineQueue, enqueueRequest, getQueue, PROGRESS_DROP_EVENT } from "../../lib/drOfflineSync";
+import { queuedCrewChanges, applyQueuedCrews, crewSaveErrorText, isCrewAlreadyGone } from "../../lib/drQueuedCrews";
+import { useSaveState } from "../../lib/saveState";
 import { useDailyReportPermissions, changedAfterApprovalText, lockedSaveErrorText } from "../../lib/drPermissions";
 import DrVoiceNotes from "./DrVoiceNotes";
 import GuidedDialog from "./GuidedDialog";
 import PhotoLightbox from "./PhotoLightbox";
-import { COMMON_TRADES, LockedReasonCard, isFlowReasonValid, lockedReasonMissingText } from "./drFlowShared";
+import {
+  crewHoursLabel, crewRecreatePayload, crewSizeFromRow, crewSizeSummary, defaultCrewSize, validateCrewSize,
+} from "../../lib/crewHours";
+import {
+  COMMON_TRADES, LockedReasonCard, isFlowReasonValid, lockedReasonMissingText, lockedReasonTitle,
+} from "./drFlowShared";
 import "./drGuidedDesktop.css";
 import { sectionLabel } from "../../lib/sectionLabel";
 import { isFieldCreatedCode } from "../../lib/fieldActivityCode";
 import { noWorkHeading } from "../../lib/noWorkDay";
 import { weatherProblem, hasWeather, weatherHint, weatherKind, weatherSummary } from "../../lib/weather";
 import { cleanNames, missingNames, editStartCount, namesMissingByCard } from "./WorkerNamesInput";
-import { loadCrewCompanies, crewFill, tradeOptions, canonicalTrade, crewSizeProblem } from "../../lib/crewCompanies";
+import { loadCrewCompanies, crewFill, tradeOptions, canonicalTrade } from "../../lib/crewCompanies";
 import { downloadCrewSignIn, SIGN_IN_LABELS } from "../../lib/crewSignIn";
 import {
   clampToProgressLimits, progressLimitNote, isProgressOutOfRange, progressOutOfRangeMessage, reportDay,
@@ -94,8 +104,8 @@ const OPT = {
     ["Safety", "safety"], ["Coordination", "coordination"], ["Closeout", "closeout"],
   ]),
   photoEvent: opt([
-    ["General progress", "progress"], ["Delay", "delay"], ["RFI", "rfi"], ["QC", "qc"],
-    ["Safety", "safety"], ["Coord", "coord"], ["Delivery", "delivery"],
+    ["General progress", "progress"], ["Delay", "delay"], ["RFI", "rfi"], ["Quality check", "qc"],
+    ["Safety", "safety"], ["Coordination", "coord"], ["Delivery", "delivery"],
   ]),
   noWork: opt([
     ["Weather (storm, extreme cold, snow, etc.)", "weather"], ["Holiday", "holiday"],
@@ -211,6 +221,9 @@ const WeatherIcon = ({ kind = "cloud" }) => (
 );
 
 /* ================================================================== */
+// Most photos one desktop "Add photos" dialog takes at once (12/11/2026).
+// (MAX_BATCH_PHOTOS comes from lib/photoBatch.)
+
 export default function DrGuidedDesktop({
   id, report, project, grid, presence, photos, voiceAnnotations,
   delays, safetyEvents, qcIssues, rfis, deliveries,
@@ -244,9 +257,6 @@ export default function DrGuidedDesktop({
   const [notesOpen, setNotesOpen] = useState(false);
   const [notesDirty, setNotesDirty] = useState(false);
   const crewDelBusy = useRef(new Set());
-  // Crews removed but still inside the Undo window: hidden at once, deleted
-  // on the server only when the Undo toast runs out.
-  const [crewHidden, setCrewHidden] = useState(() => new Set());
   const [notesText, setNotesText] = useState(report?.notes || "");
   const [pinned, setPinned] = useState(() => new Set());
   // Photo opened larger: { photo, rowId } (12/08/2026 findings 30/59/84).
@@ -266,6 +276,35 @@ export default function DrGuidedDesktop({
   const [pctDraft, setPctDraft] = useState({});      // rowId -> local slider value while dragging
   const [lockedReason, setLockedReason] = useState("");
   const commitTimers = useRef({});
+  // Crews changed while offline (12/10/2026): the screen reads the copy of
+  // the report saved on this device, which does not have them. Lay this
+  // report's waiting crew changes on top (lib/drQueuedCrews, shared with
+  // the phone screen): adds show as "waiting to sync", removals disappear,
+  // edits show their new values. goneIds: crews the server says are
+  // already removed (a removal answered "not found").
+  const [crewChanges, setCrewChanges] = useState(null);
+  const [goneIds, setGoneIds] = useState(() => new Set());
+  useEffect(() => {
+    const refresh = () => {
+      try { setCrewChanges(queuedCrewChanges(getQueue() || [], id)); } catch { /* ignore */ }
+    };
+    refresh();
+    window.addEventListener("ice-offline-queue-changed", refresh);
+    window.addEventListener("online", refresh);
+    window.addEventListener("offline", refresh);
+    return () => {
+      window.removeEventListener("ice-offline-queue-changed", refresh);
+      window.removeEventListener("online", refresh);
+      window.removeEventListener("offline", refresh);
+    };
+  }, [id]);
+  const presenceShown = useMemo(() => applyQueuedCrews(presence, crewChanges, goneIds),
+    [presence, crewChanges, goneIds]);
+  const markCrewGone = (crewId) => setGoneIds((s0) => {
+    if (s0.has(crewId)) return s0;
+    const n = new Set(s0); n.add(crewId); return n;
+  });
+  const saveState = useSaveState();
   const barRef = useRef(null);
 
   const role = getUser()?.role;
@@ -310,8 +349,7 @@ export default function DrGuidedDesktop({
     const build = (r) => {
     const sod = r.pct_complete_start_of_day ?? 0;
     const pct = pctDraft[r.id] !== undefined ? pctDraft[r.id] : (r.pct_complete_end_of_day ?? sod);
-    const crew = (presence || []).filter((p) => p.schedule_activity_id && p.schedule_activity_id === r.schedule_activity_id
-      && !crewHidden.has(p.id));
+    const crew = presenceShown.filter((p) => p.schedule_activity_id && p.schedule_activity_id === r.schedule_activity_id);
     const rowPhotos = (photos || []).filter((p) => p.daily_report_activity_id === r.id);
     const issues = listIssuesForTask(r.schedule_activity_id, issueBags);
     const gate = r.slider_gate;
@@ -336,7 +374,18 @@ export default function DrGuidedDesktop({
     // the Unplanned work section and stay out of the "N of M" count.
     return [cardRows.map(build), unplannedRows.map(build)];
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [cardRows, unplannedRows, presence, photos, delays, safetyEvents, qcIssues, rfis, deliveries, coordEvents, pctDraft, overrides, touched, crewHidden]);
+  }, [cardRows, unplannedRows, presenceShown, photos, delays, safetyEvents, qcIssues, rfis, deliveries, coordEvents, pctDraft, overrides, touched]);
+
+  // Crews not tied to any activity on this report (no task, or a task
+  // that isn't one of today's activities — e.g. added from the old manpower
+  // table, carried over, or added by the assistant). They still count in
+  // the report's manpower and exports, so they get their own card where
+  // they can be edited, tied to an activity, or removed.
+  const unlinkedCrew = useMemo(() => {
+    const taskIds = new Set(activities.map((r) => r.schedule_activity_id).filter(Boolean));
+    return presenceShown.filter((p) => !p._queued && (!p.schedule_activity_id || !taskIds.has(p.schedule_activity_id)));
+  }, [presenceShown, activities]);
+  const unlinkedModel = { row: { id: null, activity_description: "Not tied to an activity" } };
 
   const updatedCount = model.filter((m) => m.updated).length;
   const taskOpts = useMemo(() => activities
@@ -377,33 +426,6 @@ export default function DrGuidedDesktop({
     if (ev.target.closest("button,input,textarea,select,a")) return;
     toggleAct(rowId);
   };
-  // Remove a crew with an Undo toast: the chip goes away at once and the
-  // server delete runs after 5 seconds unless Undo is pressed.
-  const removeCrew = (m, c) => {
-    if (needReason()) return;
-    // One DELETE per chip: a double-click's second call would 404 and
-    // toast an error over a clean removal.
-    if (crewDelBusy.current.has(c.id)) return;
-    crewDelBusy.current.add(c.id);
-    const show = () => {
-      crewDelBusy.current.delete(c.id);
-      setCrewHidden((s) => { const n = new Set(s); n.delete(c.id); return n; });
-    };
-    setCrewHidden((s) => new Set(s).add(c.id));
-    deleteWithUndo({
-      label: `Crew removed: ${c.company_name || c.trade || "crew"}`,
-      onCommit: async () => {
-        await api.delete(`/daily-presence/${c.id}`,
-          locked ? { params: { reason: (lockedReason || "").trim() } } : undefined);
-        touch(m.row.id);
-        await reload();
-        show();
-      },
-      // Undo, or the delete failed (the helper shows the error).
-      onRestore: show,
-    });
-  };
-
   // "Go there" from the review dialog: close it, OPEN the card (not just
   // highlight it) and bring it into view.
   const goToCard = (rowId) => {
@@ -702,8 +724,10 @@ export default function DrGuidedDesktop({
 
   /* ---------- flows (real payloads — same endpoints as the mobile flow) ---------- */
   // Refuse at the door on a locked report, not after five answered questions.
-  const openFlow = (flow, fromChooserAct) => {
-    if (needReason()) return;
+  // A flow that asks for the reason itself (reasonInside, the crew flows)
+  // opens anyway.
+  const openFlow = (flow, fromChooserAct, { reasonInside = false } = {}) => {
+    if (!reasonInside && needReason()) return;
     setDlg({
       kind: "flow", flow, flowKey: `${flow.title}-${Date.now()}`,
       fromChooser: fromChooserAct ? () => openChooser(fromChooserAct) : undefined,
@@ -728,27 +752,96 @@ export default function DrGuidedDesktop({
     return () => { off = true; };
   }, [project?.id, crewAsOfDay]);
 
-  const FLOW_crew = (m) => {
-    // Fresh list each time Add crew opens (crews added or edited elsewhere).
-    refreshCrewCos();
-    return {
+  // The reason box inside the crew dialogs (12/10/2026). On a submitted or
+  // approved report a crew add, change or removal needs a reason; it used
+  // to be typed only in the box at the top of the page, which the dialog
+  // covers. When that reason is not filled in yet, the dialog asks for it
+  // first, prefilled from the page and kept in step with it (what is typed
+  // here fills the page's box too, so the next change reuses it). Next and
+  // Save stay disabled until it is at least 10 characters.
+  const crewReasonSteps = () => {
+    if (!locked || lockedReasonOk) return [];
+    return [{
+      q: lockedReasonTitle(report?.status),
+      gloss: "Why is this report changing after it was sent? Used for every change you make on this report, and kept in its history.",
+      fields: [{
+        k: "why", label: "Reason for the change", t: "textarea", req: 1, def: lockedReason || "",
+        ph: "Why is this changing after submit?",
+        check: (v) => (isFlowReasonValid(v) ? null
+          : `At least 10 characters (${String(v || "").trim().length} so far).`),
+        onChange: (v) => setLockedReason(String(v || "").slice(0, 500)),
+      }],
+    }];
+  };
+  // The reason a crew dialog saves with: the one typed in the dialog, else
+  // the page's. Null when the report is not locked; false when missing.
+  const crewReasonFrom = (a) => {
+    if (!locked) return null;
+    const why = String((a && a.why !== undefined ? a.why : lockedReason) || "").trim();
+    return isFlowReasonValid(why) ? why : false;
+  };
+
+  // Crew size step (12/09/2026): "workers × hours each", or rows of
+  // [workers] × [hours] when workers worked different hours (hour_groups).
+  const crewSizeField = (def) => ({
+    k: "size", label: "Crew size", t: "crewsize", req: 1, def,
+    check: (v) => { const r = validateCrewSize(v); return r.ok ? null : r.error; },
+    fmt: (v) => crewSizeSummary(v),
+  });
+  // How many workers a crew size answer has (all rows added up when they
+  // worked different hours): one name box per worker.
+  const crewSizeWorkers = (sz) => {
+    const v = validateCrewSize(sz);
+    if (v.ok) return v.headcount;
+    if (sz && sz.mode === "mixed") return (sz.groups || []).reduce((t, g) => t + (parseInt(g.workers, 10) || 0), 0);
+    return parseInt(sz?.workers, 10) || 0;
+  };
+  // Chip text: company, trade, hours (total hours when workers worked
+  // different hours), worker names, missing names and notes.
+  const crewChipText = (c) => {
+    const missing = missingNames(c.worker_names, c.headcount);
+    return (
+      <>
+        {[c.company_name || "(company not named)", c.trade, crewHoursLabel(c)].filter(Boolean).join(" · ")}
+        {(c.worker_names || []).length ? ` · ${trunc(c.worker_names.join(", "), 60)}` : ""}
+        {missing > 0 && (
+          <span className="crewmissing"> · {missing} name{missing === 1 ? "" : "s"} missing</span>
+        )}
+        {c.notes ? ` · “${trunc(c.notes, 22)}”` : ""}
+      </>
+    );
+  };
+
+  const FLOW_crew = (m) => ({
     title: "Add crew", sub: m.row.activity_description, save: "Add crew", saving: "Adding…",
     steps: [
+      ...crewReasonSteps(),
       { q: "Company", gloss: () => (crewCosRef.current.length
           ? "Pick the subcontractor, or type the company name (your own crew or another company)."
           : "Type the company name — your own crew or a subcontractor."),
         fields: [{ k: "co", label: "Company", t: "textpick", ph: "e.g. Metro Flooring LLC",
           opts: () => crewCosRef.current.map((c) => c.name),
+          // Picking a company fills its last crew (names, workers, hours,
+          // trade) wherever the form still holds what was filled before.
+          // Workers and hours are only filled while everyone worked the
+          // same hours; rows of different hours are left as typed.
           fill: (v, a) => {
+            const sz = a.size || defaultCrewSize(3, 8);
+            const simple = sz.mode !== "mixed";
             const f = crewFill(crewCosRef.current, v, {
-              names: a.names, headcount: a.hc, hours: a.hr, trade: a.trade, auto: a.__auto,
-              asOf: report?.report_date,
+              names: a.names, headcount: simple ? sz.workers : NaN, hours: simple ? sz.hours : NaN,
+              trade: a.trade, auto: a.__auto, asOf: report?.report_date,
             });
             if (!f) return {};
             const out = { __auto: f.auto, __filled: f.filledNames, __from: f.fromDate };
             if ("names" in f) out.names = f.names;
-            if ("headcount" in f) out.hc = f.headcount;
-            if ("hours" in f) out.hr = f.hours;
+            if (simple && ("headcount" in f || "hours" in f)) {
+              out.size = {
+                ...sz, mode: "simple",
+                workers: "headcount" in f ? String(f.headcount) : sz.workers,
+                hours: "hours" in f ? String(f.hours) : sz.hours,
+              };
+            }
             if ("trade" in f) out.trade = canonicalTrade(f.trade, OPT.trade) || undefined;
             return out;
           } }] },
@@ -758,79 +851,179 @@ export default function DrGuidedDesktop({
           // is shown (and selected) as an extra chip; one that is on the
           // list just shows that chip selected.
           opts: (a) => tradeOptions(a.trade, OPT.trade) }] },
-      { q: "How big was the crew?", gloss: "Workers on this activity, and the hours each one worked.",
-        fields: [{ k: "hc", label: "Workers", t: "stepper", def: 3, min: 1, stp: 1, req: 1,
-                   check: (v) => crewSizeProblem(v) },
-                 { k: "hr", label: "Hours each", t: "stepper", def: 8, min: 0.5, max: 24, stp: 0.5, req: 1,
-                   check: (v) => (crewSizeProblem(1, v)) }] },
+      { q: "How big was the crew?",
+        gloss: "Workers on this activity and the hours each one worked. If some worked different hours, choose “Workers worked different hours”.",
+        fields: [crewSizeField(defaultCrewSize(3, 8))] },
       { q: "Worker names",
         gloss: (a) => ((a.__filled || []).length
           ? `Filled from this company's last crew${a.__from ? ` (${formatDateDisplay(a.__from)})` : ""}. Change any name that's different, or change the worker count.`
           : "One name per worker, for the sign-in sheet and certified payroll."),
-        fields: [{ k: "names", label: "Worker names", t: "names", countKey: "hc", req: 1 }] },
+        fields: [{ k: "names", label: "Worker names", t: "names", count: (a) => crewSizeWorkers(a.size), req: 1 }] },
       { q: "Notes — optional", optional: 1, gloss: "Anything the office should know about this crew? Skip if not.",
         fields: [{ k: "cnotes", label: "Notes", t: "text", ph: "e.g. left early for another job at 2 PM" }] },
     ],
     onSave: async (a) => {
-      if (needReason()) throw new Error("reason");
+      const why = crewReasonFrom(a);
+      if (why === false) { toast.error(lockedReasonMissingText(report?.status)); throw new Error("reason"); }
       // Crew rows attach to the activity via its schedule task — without
       // one the save would succeed but never display (invisible dupes).
-      if (!m.row.schedule_activity_id) { toast.error("This activity has no linked schedule task"); throw new Error("no-task"); }
+      if (!m.row.schedule_activity_id) { toast.error("This activity is not linked to the schedule, so a crew can't be added to it."); throw new Error("no-task"); }
+      const size = validateCrewSize(a.size);
+      if (!size.ok) { toast.error(size.error); throw new Error("size"); }
       const res = await api.post(`/daily-reports/${id}/presence`, {
-        trade: a.trade, company_name: (a.co || "").trim(), headcount: Number(a.hc) || 1,
-        worker_names: cleanNames(a.names, Number(a.hc) || 1).filter(Boolean),
-        hours_per_person: Number(a.hr) || 8, notes: (a.cnotes || "").trim(),
+        trade: a.trade, company_name: (a.co || "").trim(), ...size.payload,
+        worker_names: cleanNames(a.names, size.headcount).filter(Boolean),
+        notes: (a.cnotes || "").trim(),
         schedule_activity_id: m.row.schedule_activity_id || null, shift: "first",
-        daily_report_id: id, ...addReasonPatch,
-      }).catch((e) => { toast.error(fmtErr(e, "Add crew")); throw e; });
+        daily_report_id: id, ...(why ? { add_reason: why } : {}),
+      }).catch((e) => { toast.error(crewSaveErrorText(e, "The crew", { existing: false })); throw e; });
       savedToast(res, "Crew added.");
       touch(m.row.id);
       reload();
       refreshCrewCos();
     },
-    };
+  });
+  // Fresh company list each time Add crew opens (crews added or edited
+  // elsewhere).
+  const openAddCrew = (m) => {
+    refreshCrewCos();
+    openFlow(FLOW_crew(m), undefined, { reasonInside: true });
   };
 
-  // Edit a saved crew (12/09/2026): company, trade, workers, hours each,
-  // worker names and notes. PATCHes the same crew row; the server
-  // recalculates total hours and trims the names to the worker count. On a
-  // submitted / approved report the reason goes with the save. Names are
-  // optional here so an older crew saved without names can still be
-  // corrected.
+  // Edit a saved crew (12/09/2026): company, trade, workers, hours each
+  // (or rows of different hours), worker names and notes. PATCHes the same
+  // crew row; the server recalculates total hours and trims the names to
+  // the worker count. On a submitted / approved report the reason goes with
+  // the save. Names are optional here so an older crew saved without names
+  // can still be corrected; skipping the names step leaves them as saved.
+  // A crew not tied to any activity on this report (m.row.id null) also
+  // gets an "Activity" step so it can be tied to one.
   const FLOW_crewEdit = (m, c) => {
     const tradeOpts = c.trade && !OPT.trade.some((o) => (o.value !== undefined ? o.value : o) === c.trade)
       ? [c.trade, ...OPT.trade] : OPT.trade;
+    const unlinked = !m.row.id;
+    const actOpts = activities.filter((r) => r.schedule_activity_id)
+      .map((r) => ({ label: r.activity_description || r.activity_code, value: r.schedule_activity_id }));
+    // Never start below the names already saved, so opening the editor
+    // never drops a name (same hours only; rows keep their own counts).
+    const startSize = crewSizeFromRow(c);
+    if (startSize.mode !== "mixed") {
+      startSize.workers = String(Math.max(parseInt(startSize.workers, 10) || 1, editStartCount(c)));
+    }
     return {
       title: "Edit crew", sub: m.row.activity_description, save: "Save crew", saving: "Saving…",
       steps: [
+        ...crewReasonSteps(),
         { q: "Company", gloss: "The company name — your own crew or a subcontractor.",
           fields: [{ k: "co", label: "Company", t: "text", ph: "e.g. Metro Flooring LLC", def: c.company_name || c.sub_name || "" }] },
         { q: "Trade", gloss: "Which trade was this crew? Start typing to filter.",
           fields: [{ k: "trade", label: "Trade", t: "chips", opts: tradeOpts, req: 1, def: c.trade || undefined }] },
-        { q: "How big was the crew?", gloss: "Workers on this activity, and the hours each one worked. Lowering the workers drops the last names.",
-          fields: [{ k: "hc", label: "Workers", t: "stepper", def: editStartCount(c), min: 1, stp: 1, req: 1,
-                     check: (v) => crewSizeProblem(v) },
-                   { k: "hr", label: "Hours each", t: "stepper", def: Number(c.hours_per_person) || 8, min: 0.5, max: 24, stp: 0.5, req: 1,
-                     check: (v) => (crewSizeProblem(1, v)) }] },
+        { q: "How big was the crew?",
+          gloss: "Workers on this activity and the hours each one worked. If some worked different hours, choose “Workers worked different hours”. Lowering the workers drops the last names.",
+          fields: [crewSizeField(startSize)] },
         { q: "Worker names", optional: 1, gloss: "One name per worker, for the sign-in sheet and certified payroll.",
-          fields: [{ k: "names", label: "Worker names", t: "names", countKey: "hc", def: [...(c.worker_names || [])] }] },
+          fields: [{ k: "names", label: "Worker names", t: "names", count: (a) => crewSizeWorkers(a.size),
+            def: [...(c.worker_names || [])] }] },
+        ...(unlinked && actOpts.length ? [{
+          q: "Which activity was this crew on? — optional", optional: 1,
+          gloss: "This crew is not tied to an activity on this report. Pick one to show it there, or skip.",
+          fields: [{ k: "act", label: "Activity", t: "chips", opts: actOpts }],
+        }] : []),
         { q: "Notes — optional", optional: 1, gloss: "Anything the office should know about this crew?",
           fields: [{ k: "cnotes", label: "Notes", t: "text", ph: "e.g. left early for another job at 2 PM", def: c.notes || "" }] },
       ],
       onSave: async (a) => {
-        if (needReason()) throw new Error("reason");
-        const hc = Number(a.hc) || 1;
-        const res = await api.patch(`/daily-presence/${c.id}`, {
-          trade: a.trade || c.trade || "", company_name: (a.co || "").trim(),
-          headcount: hc, hours_per_person: Number(a.hr) || 8,
-          worker_names: cleanNames(a.names, hc).filter(Boolean),
-          notes: (a.cnotes || "").trim(), ...editReasonPatch,
-        }).catch((e) => { toast.error(lockedSaveErrorText(e, "The crew change")); throw e; });
+        const why = crewReasonFrom(a);
+        if (why === false) { toast.error(lockedReasonMissingText(report?.status)); throw new Error("reason"); }
+        const size = validateCrewSize(a.size);
+        if (!size.ok) { toast.error(size.error); throw new Error("size"); }
+        const names = a.names === undefined ? null : cleanNames(a.names, size.headcount).filter(Boolean);
+        let res;
+        try {
+          res = await api.patch(`/daily-presence/${c.id}`, {
+            trade: a.trade || c.trade || "", company_name: (a.co || "").trim(),
+            ...size.payload,
+            ...(names ? { worker_names: names } : {}),
+            notes: (a.cnotes || "").trim(),
+            ...(unlinked && a.act ? { schedule_activity_id: a.act } : {}),
+            ...(why ? { edit_reason: why } : {}),
+          });
+        } catch (e) {
+          toast.error(crewSaveErrorText(e, "The crew change"));
+          // Already removed (another tab, or a removal that synced): take
+          // it off the screen, close the dialog and show the latest crews.
+          if (isCrewAlreadyGone(e)) { markCrewGone(c.id); reload(); return; }
+          throw e;
+        }
         savedToast(res, "Crew updated.");
-        touch(m.row.id);
+        if (m.row.id) touch(m.row.id);
         reload();
+        refreshCrewCos();
       },
     };
+  };
+
+  // Remove a crew (12/09/2026): removed at once, with an Undo that adds it
+  // back (same company, trade, workers, hours and worker names). Nothing
+  // waits on a timer, so the removal can't be lost by closing the page.
+  // 12/10/2026: offline, the crew leaves the screen at once (the waiting
+  // removal is laid over the saved copy); a removal answered "not found"
+  // means the crew is already gone, so it leaves the screen with no error.
+  // On a locked report with no reason yet, a small dialog asks for it.
+  const doRemoveCrew = async (c, rowId, reason) => {
+    // One DELETE per chip — a double-click's second call would 404 and
+    // toast an error over a clean removal.
+    if (crewDelBusy.current.has(c.id)) return;
+    crewDelBusy.current.add(c.id);
+    try {
+      const res = await api.delete(`/daily-presence/${c.id}`, reason ? { params: { reason } } : undefined);
+      if (rowId) touch(rowId);
+      await reload();
+      toast(res?.data?._offline ? "Crew removed on this device — will sync when you're back online." : "Crew removed.", {
+        duration: 10000,
+        action: {
+          label: "Undo",
+          onClick: async () => {
+            try {
+              const back = await api.post(`/daily-reports/${id}/presence`, {
+                ...crewRecreatePayload({ ...c, daily_report_id: id }),
+                ...((c.worker_names || []).length ? { worker_names: [...c.worker_names] } : {}),
+                ...(reason ? { add_reason: reason } : {}),
+              });
+              savedToast(back, "Crew put back.");
+            } catch (e3) { toast.error(crewSaveErrorText(e3, "Putting the crew back", { existing: false })); }
+            reload();
+          },
+        },
+      });
+    } catch (e2) {
+      if (isCrewAlreadyGone(e2)) {
+        markCrewGone(c.id);
+        if (rowId) touch(rowId);
+        toast("Crew removed.");
+        reload();
+      } else {
+        toast.error(crewSaveErrorText(e2, "Removing the crew"));
+      }
+    } finally { crewDelBusy.current.delete(c.id); }
+  };
+  const removeCrew = (c, rowId) => {
+    if (c?._queued) return; // waiting to sync: nothing on the server yet
+    if (locked && !lockedReasonOk) {
+      const label = [c.company_name || "(company not named)", c.trade, crewHoursLabel(c)].filter(Boolean).join(" · ");
+      openFlow({
+        title: "Remove crew", sub: label, save: "Remove crew", saving: "Removing…",
+        steps: crewReasonSteps(),
+        onSave: async (a) => {
+          const why = crewReasonFrom(a);
+          if (why === false) { toast.error(lockedReasonMissingText(report?.status)); throw new Error("reason"); }
+          await doRemoveCrew(c, rowId, why);
+        },
+      }, undefined, { reasonInside: true });
+      return;
+    }
+    const reason = locked ? (lockedReason || "").trim() : null;
+    doRemoveCrew(c, rowId, reason);
   };
 
   const FLOW_delay = (m) => ({
@@ -1052,63 +1245,205 @@ export default function DrGuidedDesktop({
   });
 
   const FLOW_photo = (m) => {
+    // Several photos in one go (12/11/2026). Each picked file goes into the
+    // photo queue on this device first and is uploaded from there (finding
+    // 36), once per dialog: if a later step fails and the super hits Save
+    // again, files already finished are not sent twice (keyed to the picked
+    // File object, so picking again starts fresh).
+    // QA follow-ups (12/11/2026): the counts say what really happened (the
+    // server can return the same tray entry for near-identical shots, and a
+    // photo already on this row is left alone with its caption); the
+    // caption, the event answer and the reason travel with the queued photo
+    // so a network drop keeps them; only failures a retry can fix
+    // invite one; a report submitted while the dialog was open stops the
+    // batch; the review step shows which files are done and which failed.
+    const tagged = new Set();       // Files finished (added, already there, queued)
+    const givenUp = new Set();      // Files a retry can't fix (bad file, archived)
+    const reachedRow = new Set();   // tray ids that reached this row in this dialog
+    const status = new Map();       // File -> { ok, text } for the review step
+    let stopped = null;             // { text } once the whole batch was refused
+    const sentReason = !!addReasonPatch.add_reason;
+    const reviewList = (v) => {
+      const files = Array.isArray(v) ? v : (v ? [v] : []);
+      if (!files.some((f) => status.has(f))) return files.length === 1 ? files[0].name
+        : `${files.length} photos: ${files.slice(0, 5).map((f) => f.name).join(", ")}${files.length > 5 ? ` and ${files.length - 5} more` : ""}`;
+      return (
+        <ul className="pstat" data-testid="photo-review-status">
+          {files.map((f, k) => {
+            const st = status.get(f);
+            return (
+              <li key={`${k}-${f.name}`} className={st ? (st.ok ? "ok" : "bad") : ""}>
+                <span className="pn">{f.name}</span>
+                <span className="ps">{st ? st.text : "not sent yet"}</span>
+              </li>
+            );
+          })}
+        </ul>
+      );
+    };
     return {
-    title: "Photos", sub: m.row.activity_description, save: "Add photo", saving: "Uploading…",
+    title: "Photos", sub: m.row.activity_description, save: "Add photos", saving: "Uploading…",
+    busyCloseText: "Photos are still uploading. Closing this won't stop them, but don't reload or leave the page until they're done.",
     steps: [
-      { q: "Add a photo", gloss: "Photos are usually added from your phone. You can also pick a file from this computer. Pick one to continue.",
-        fields: [{ k: "pfile", label: "Photo", t: "file", req: 1 }] },
-      { q: "Add a caption", gloss: "A few words about the photo — you can leave it blank.",
-        fields: [{ k: "cap", label: "Caption", t: "text", ph: "A few words about the photo" }] },
-      { q: "Tag this photo — optional", optional: 1, gloss: "Helps the office file it. Skip if you're not sure.",
-        fields: [{ k: "pevent", label: "What was happening in the photo?", mini: "(the event it belongs to)", t: "choice", opts: OPT.photoEvent },
-                 { k: "pclass", label: "Where should the office file it?", mini: "(the report section)", t: "choice", opts: OPT.photoClass }] },
+      { q: "Add photos", gloss: `Pick one or more photos from this computer (up to ${MAX_BATCH_PHOTOS} at a time). Photos are usually added from your phone.`,
+        fields: [{ k: "pfile", label: "Photos", t: "file", req: 1, multiple: 1, fmt: reviewList,
+          check: (v) => (Array.isArray(v) && v.length > MAX_BATCH_PHOTOS
+            ? `Pick at most ${MAX_BATCH_PHOTOS} photos at a time. You picked ${v.length}.` : null) }] },
+      { q: "Add a caption", gloss: "A few words about the photos — used for every photo you picked. You can leave it blank. Photos already on this report keep their caption.",
+        fields: [{ k: "cap", label: "Caption", t: "text", ph: "A few words about the photos" }] },
+      { q: "Tag these photos — optional", optional: 1, gloss: "Helps the office file them. Skip if you're not sure.",
+        fields: [{ k: "pevent", label: "What was happening in the photos?", mini: "(the event they belong to)", t: "choice", opts: OPT.photoEvent },
+                 { k: "pclass", label: "Where should the office file them?", mini: "(the report section)", t: "choice", opts: OPT.photoClass }] },
     ],
-    // 12/08/2026 (finding 36): the photo goes into the photo queue on this
-    // device FIRST and is uploaded from there, so a refresh or a closed tab
-    // in the middle of the upload never loses it (the queue sends it on the
-    // next page load). It leaves the queue only once it is on the report.
+    // While photos upload, leaving the page asks first (guardLeavePage).
     onSave: async (a) => {
       if (needReason()) throw new Error("reason");
-      const file = a.pfile;
+      if (stopped) { toast.error(stopped.text); throw new Error("stopped"); }
+      const all = (Array.isArray(a.pfile) ? a.pfile : (a.pfile ? [a.pfile] : []));
+      if (all.length > MAX_BATCH_PHOTOS) {
+        toast.error(`Pick at most ${MAX_BATCH_PHOTOS} photos at a time.`);
+        throw new Error("too many");
+      }
+      const files = all.filter((f) => !tagged.has(f) && !givenUp.has(f));
+      if (!files.length) {
+        toast.error("None of these photos can be added. Go back to pick other photos.");
+        throw new Error("nothing left");
+      }
       const photoClass = a.pclass || "progress";
-      let blob = file;
-      try { blob = await compressImage(file); } catch (e) { blob = file; }
-      let rec;
+      const eventType = a.pevent || null;
+      const cap = (a.cap || "").trim();
+      const n = files.length;
+      const counts = { added: 0, sameInBatch: 0, already: 0, queued: 0, tagWaiting: 0, capFailed: 0 };
+      let held = 0;         // kept on this device, not added yet
+      let memoryOnly = 0;   // this device could not store them: kept for this session only
+      const failed = [];
+      let stop = null;
+      const progressId = n > 1 ? toast.loading(`Uploading photo 1 of ${n}…`) : null;
+      const releaseLeave = guardLeavePage();
+      const done = (file, text) => { tagged.add(file); status.set(file, { ok: true, text }); };
       try {
-        rec = await queuePhoto({
-          blob, mimeType: blob.type || file.type || "image/jpeg",
-          dailyReportId: id, projectId: project.id,
-          activityRowId: m.row.id, taskId: m.row.schedule_activity_id,
-          caption: (a.cap || "").trim() || null, photoClass,
-          addReason: locked ? (lockedReason || "").trim() : null,
-          captureSource: "manual_upload",
-        });
-      } catch (e) {
-        toast.error(fmtErr(e, "Add photo"));
-        throw e;
+        for (let k = 0; k < n; k++) {
+          const file = files[k];
+          if (progressId) toast.loading(`Uploading photo ${k + 1} of ${n}…`, { id: progressId });
+          let blob = file;
+          try { blob = await compressImage(file); } catch (e) { blob = file; }
+          // 1) Into the photo queue on this device first (12/08/2026,
+          //    finding 36): a refresh or a closed tab in the middle of the
+          //    upload never loses the photo; the queue sends it on the next
+          //    page load. The caption, the event answer and the reason ride
+          //    with the queued photo.
+          let rec;
+          try {
+            rec = await queuePhoto({
+              blob, mimeType: blob.type || file.type || "image/jpeg",
+              dailyReportId: id, projectId: project.id,
+              activityRowId: m.row.id, taskId: m.row.schedule_activity_id,
+              caption: cap || null, photoClass,
+              eventType, captureSource: "manual_upload",
+              editReason: addReasonPatch.add_reason || null,
+            });
+          } catch (qe) {
+            const big = /25\s?MB|too large/i.test(String(qe?.message || ""));
+            const reason = big ? "the file is over 25 MB" : "it couldn't be saved on this device";
+            failed.push({ name: file.name, reason, retry: !big });
+            status.set(file, { ok: false, text: `could not be added: ${reason}` });
+            if (big) givenUp.add(file);
+            continue;
+          }
+          // 2) Uploaded from the queue right away. It leaves the queue only
+          //    once it is on the report.
+          let res;
+          try {
+            res = await uploadQueuedPhotoNow(api, rec.id);
+          } catch (e) {
+            // Refused for good (the queue already let it go).
+            const cls = classifyPhotoError(e, { sentReason });
+            if (cls.stopBatch) { stop = { e, cls }; break; }
+            const reason = failureReason(e, cls.kind);
+            failed.push({ name: file.name, reason, retry: cls.retry });
+            status.set(file, { ok: false, text: `could not be added: ${reason}` });
+            if (!cls.retry) givenUp.add(file);
+            continue;
+          }
+          if (res.status === "uploaded" || res.status === "synced") {
+            // The server gave this file the same tray entry as a photo that
+            // already reached this row in this dialog: it is one photo.
+            if (res.trayId && reachedRow.has(res.trayId)) {
+              counts.sameInBatch += 1;
+              done(file, "same as another photo in this batch");
+              continue;
+            }
+            if (res.trayId) reachedRow.add(res.trayId);
+            // Uploaded, but the connection dropped before it was put on the
+            // report: that request waits on this device (not "added" yet).
+            if (res.tagWaiting) {
+              counts.tagWaiting += 1;
+              done(file, "uploaded, will be added once the connection is back");
+              continue;
+            }
+            // Already on this report (#44): left as it was.
+            const onReport = res.alreadyTagged || (res.alreadyUploaded && res.photoId
+              && (photos || []).some((p) => p.id === res.photoId));
+            if (onReport) {
+              counts.already += 1;
+              done(file, "already on this report (left as it was)");
+              continue;
+            }
+            counts.added += 1;
+            done(file, "added");
+          } else if (res.status === "held") {
+            // Kept on this device and shown in the waiting list (for
+            // example a reason is needed first); not added yet.
+            held += 1;
+            done(file, "kept on this device, not added yet");
+            // The server asked for a (valid) reason: every other photo
+            // would be refused the same way. Stop the batch with the
+            // server's message, as before, instead of holding them all.
+            if (res.needsReason) {
+              const c = classifyPhotoError(res.error, { sentReason });
+              stop = { e: res.error, cls: c.stopBatch ? c
+                : { kind: sentReason ? "reason" : "locked_now", retry: false, stopBatch: true } };
+              break;
+            }
+          } else {
+            counts.queued += 1;
+            if (rec._memoryOnly) memoryOnly += 1;
+            done(file, "saved on this device, will upload once the connection is back");
+          }
+        }
+      } finally {
+        if (progressId) toast.dismiss(progressId);
+        releaseLeave();
       }
-      let res;
-      try {
-        res = await uploadQueuedPhotoNow(api, rec.id);
-      } catch (e) {
-        toast.error(fmtErr(e, "Add photo"));
-        throw e;
+      const didSomething = counts.added + counts.sameInBatch + counts.already + counts.queued + counts.tagWaiting + held;
+      if (didSomething) { touch(m.row.id); reload(); }
+      const okText = dialogResultText(n, counts);
+      if (n === 1 && counts.already === 1) toast.info("This photo is already on the report.");
+      else if (okText) toast.success(okText);
+      if (held) toast.info(held === 1 ? "Photo kept on this device; it was not added yet."
+        : `${held} photos kept on this device; they were not added yet.`);
+      if (memoryOnly) toast.error(memoryOnly === 1
+        ? "Photo kept for this session only. Keep this page open until it uploads."
+        : `${memoryOnly} photos kept for this session only. Keep this page open until they upload.`);
+      if (stop) {
+        // The same refusal would hit every photo left (the report was just
+        // submitted, the role can't add, the reason was refused): stop here
+        // instead of sending the rest or inviting a retry that can't work.
+        const text = stoppedBatchText(stop.e, stop.cls.kind);
+        stopped = { text };
+        for (const f of files) {
+          if (!status.has(f)) status.set(f, { ok: false, text: "not added" });
+        }
+        toast.error(text);
+        if (stop.cls.kind === "locked_now") reload();
+        throw stop.e;
       }
-      touch(m.row.id);
-      reload();
-      if (res.status === "uploaded" || res.status === "synced") {
-        // The same photo was already uploaded and is already on this
-        // report: say so instead of silently showing nothing new (#44).
-        const onReport = res.alreadyUploaded && res.photoId
-          && (photos || []).some((p) => p.id === res.photoId);
-        if (onReport) toast.info("This photo is already on the report.");
-        else toast.success("Photo added.");
-      } else if (res.status === "held") {
-        toast.info("Photo kept on this device; it was not added yet.");
-      } else if (rec._memoryOnly) {
-        toast.error("Photo kept for this session only. Keep this page open until it uploads.");
-      } else {
-        toast.success("Photo saved on this device. It will upload when the connection is back.");
+      if (failed.length) {
+        toast.error(failedText(failed));
+        // Keep the dialog open (with the done/failed list on the review
+        // step) when a retry can help, or when nothing at all was added so
+        // the super can go back and pick other photos.
+        if (failed.some((f) => f.retry) || !didSomething) throw new Error("some photos failed");
       }
     },
     };
@@ -1447,7 +1782,7 @@ export default function DrGuidedDesktop({
             const total = gaps.reduce((t, g) => t + g.n, 0);
             return (
               <div className="reviewwarn" data-testid="dr-submit-names-missing">
-                {total === 1 ? "1 worker name is missing" : `${total} worker names are missing`} — names can't be added after you submit:{" "}
+                {total === 1 ? "1 worker name is missing" : `${total} worker names are missing`} — add them before you submit (after that, adding them needs a reason):{" "}
                 {gaps.map((g, i) => (
                   <span key={g.mm.row.id}>
                     {i > 0 && " · "}
@@ -1668,27 +2003,39 @@ export default function DrGuidedDesktop({
             <div className="rc">
               {m.crew.length === 0 ? <span className="none">No crew added yet.</span> : (
                 <div className="chiprow">
-                  {m.crew.map((c) => (
-                    <span className="crewchip" key={c.id}>
-                      <button type="button" className="crewedit" data-testid={`crew-edit-${c.id}`}
-                        title="Edit this crew"
-                        onClick={() => openFlow(FLOW_crewEdit(m, c))}>
-                        {[c.company_name || "(company not named)", c.trade].filter(Boolean).join(" · ")} · {c.headcount} × {c.hours_per_person}h
-                        {(c.worker_names || []).length ? ` · ${trunc(c.worker_names.join(", "), 60)}` : ""}
-                        {missingNames(c.worker_names, c.headcount) > 0 && (
-                          <span className="crewmissing"> · {missingNames(c.worker_names, c.headcount)} name{missingNames(c.worker_names, c.headcount) === 1 ? "" : "s"} missing</span>
-                        )}
-                        {c.notes ? ` · “${trunc(c.notes, 22)}”` : ""}
-                      </button>
-                      <button className="cx" title="Remove" aria-label="Remove this crew" data-testid={`crew-remove-${c.id}`}
-                        onClick={() => removeCrew(m, c)}>&times;</button>
+                  {m.crew.map((c) => c._queued ? (
+                    // Added on this device while offline: shown until it
+                    // syncs, so nobody adds the same crew twice.
+                    <span className="crewchip queued" key={c.id} data-testid={`crew-queued-${c.id}`}
+                      title="Saved on this device — will sync when you're back online">
+                      {[c.company_name || "(company not named)", c.trade, crewHoursLabel(c)].filter(Boolean).join(" · ")}
+                      {" · waiting to sync"}
+                    </span>
+                  ) : (
+                    <span className={`crewchip${c._queuedEdit ? " queued-edit" : ""}`} key={c.id}
+                      title={c._queuedEdit ? "Changed on this device — will sync when you're back online" : undefined}>
+                      {viewOnly ? (
+                        <>
+                          {crewChipText(c)}
+                        </>
+                      ) : (
+                        <button type="button" className="crewedit" data-testid={`crew-edit-${c.id}`}
+                          title="Edit this crew" onClick={() => openFlow(FLOW_crewEdit(m, c), undefined, { reasonInside: true })}>
+                          {crewChipText(c)}
+                        </button>
+                      )}
+                      {!viewOnly && (
+                        <button className="cx" title="Remove this crew" aria-label="Remove this crew"
+                          data-testid={`crew-remove-${c.id}`}
+                          onClick={() => removeCrew(c, m.row.id)}>&times;</button>
+                      )}
                     </span>
                   ))}
                 </div>
               )}
             </div>
             <div className="ra">
-              <button className="btn small" onClick={() => openFlow(FLOW_crew(m))}>Add</button>
+              <button className="btn small" onClick={() => openAddCrew(m)}>Add</button>
             </div>
           </div>
 
@@ -1697,8 +2044,9 @@ export default function DrGuidedDesktop({
             <div className="rl">Notes</div>
             <div className="rc">
               <ActivityNoteField value={r.notes} testid={`drgx-act-note-${r.id}`} className="gi"
-                disabled={locked && !lockedReasonOk}
-                disabledHint="Enter the edit reason at the top to change this note"
+                disabled={viewOnly || (locked && !lockedReasonOk)}
+                disabledHint={viewOnly ? "View only: you can't change this note"
+                  : "Enter the edit reason at the top to change this note"}
                 draftKey={r.id}
                 onKeep={(t) => enqueueRequest({ method: "PATCH", url: `/daily-report-activities/${r.id}`,
                   data: { notes: t, ...(locked && lockedReasonOk ? { edit_reason: lockedReason.trim() } : {}) } })}
@@ -1872,7 +2220,10 @@ export default function DrGuidedDesktop({
                 <div className="nowork" data-testid="drgx-no-work-heading">{noWorkHeading(report)}</div>
               )}
             </div>
-            <div className="saved">{viewOnly ? "View only" : "Saved automatically"}</div>
+            <div className={`saved is-${viewOnly ? "view" : saveState.tone}`} data-testid="drgx-save-state"
+              title={viewOnly ? undefined : saveState.title} role="status" aria-live="polite">
+              {viewOnly ? "View only" : (saveState.tone === "saved" ? "Saved automatically" : saveState.text)}
+            </div>
           </div>
         </div>
         {(!online || queueSize > 0) && (
@@ -1979,6 +2330,36 @@ export default function DrGuidedDesktop({
             : model.map(renderCard)}
         </div>
         </fieldset>
+
+        {/* ============ Crews not tied to an activity ============ */}
+        {unlinkedCrew.length > 0 && (
+          <div className="card" data-testid="drgx-unlinked-crew" style={{ marginBottom: 16 }}>
+            <div className="sec-title">Crew not tied to an activity ({unlinkedCrew.length})</div>
+            <div className="sec-sub">
+              These crews count in the report&apos;s manpower but are not on any activity above.
+              {viewOnly ? "" : " Click one to change it or tie it to an activity, or × to remove it."}
+            </div>
+            <div className="chiprow">
+              {unlinkedCrew.map((c) => (
+                <span className="crewchip" key={c.id}>
+                  {viewOnly ? (
+                    <>{crewChipText(c)}</>
+                  ) : (
+                    <button type="button" className="crewedit" data-testid={`crew-edit-${c.id}`}
+                      title="Edit this crew" onClick={() => openFlow(FLOW_crewEdit(unlinkedModel, c), undefined, { reasonInside: true })}>
+                      {crewChipText(c)}
+                    </button>
+                  )}
+                  {!viewOnly && (
+                    <button className="cx" title="Remove this crew" aria-label="Remove this crew"
+                      data-testid={`crew-remove-${c.id}`}
+                      onClick={() => removeCrew(c, null)}>&times;</button>
+                  )}
+                </span>
+              ))}
+            </div>
+          </div>
+        )}
 
         {/* ============ Unplanned work + Voice notes (site-wide, paired) ============ */}
         <div className="sitegrid">

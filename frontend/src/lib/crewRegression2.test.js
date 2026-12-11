@@ -66,7 +66,8 @@ describe("crew size check", () => {
     expect(crewSizeProblem(0, 8)).toMatch(/at least 1 worker/);
     expect(crewSizeProblem("", 8)).toMatch(/at least 1 worker/);
     expect(crewSizeProblem(2.5, 8)).toMatch(/whole number/);
-    expect(crewSizeProblem(501, 8)).toMatch(/at most 500/);
+    expect(crewSizeProblem(1000, 8)).toMatch(/at most 999/);
+    expect(crewSizeProblem(600, 8)).toBe("");
     expect(crewSizeProblem(3, 8)).toBe("");
     expect(crewSizeProblem(3)).toBe("");
   });

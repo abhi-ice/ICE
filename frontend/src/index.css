@@ -2560,6 +2560,12 @@ html[data-theme="dark"] .bg-emerald-50.border-emerald-300 {
     background: var(--brand-light);
     box-shadow: 0 0 6px var(--brand-light);
 }
+/* 12/10/2026: the dot follows the real save state (lib/saveState). */
+.v4-save-state.is-saving .dot { animation: v4-save-pulse 1s ease-in-out infinite; }
+.v4-save-state.is-pending .dot,
+.v4-save-state.is-offline .dot { background: #f59e0b; box-shadow: 0 0 6px #f59e0b; }
+.v4-save-state.is-failed .dot { background: #ef4444; box-shadow: 0 0 6px #ef4444; }
+@keyframes v4-save-pulse { 0%, 100% { opacity: 1; } 50% { opacity: .35; } }
 .v4-theme-toggle {
     display: inline-flex; align-items: center; gap: 6px;
     background: rgba(255,255,255,0.08);
@@ -5235,6 +5241,11 @@ html[data-theme="dark"] .copilot-artifact-preview {
     border: 0; border-radius: 10px; font-size: 14px; font-weight: 600; cursor: pointer;
   }
   .dr-flow-sheet-save:disabled { opacity: 0.55; }
+  .dr-flow-sheet-remove {
+    width: 100%; margin-top: 10px; padding: 13px; min-height: 44px; background: transparent;
+    border: 1px solid rgba(240, 115, 106, 0.55); color: #f0736a; border-radius: 10px;
+    font-size: 14px; cursor: pointer;
+  }
 
   /* ---- voice notes ---- */
   .dr-flow-voice {
@@ -5434,3 +5445,124 @@ html[data-theme="dark"] .copilot-artifact-preview {
 .wn-input { flex: 1; min-width: 0; }
 .wn-warn { font-size: 11px; color: #b45309; }
 .wn-empty { font-size: 11px; color: var(--v4-fg-muted, #6b7280); }
+/* ---- Crew size input (12/09/2026) — components/dr/CrewSizeInput.jsx ----
+   Shared by the phone crew sheet and the desktop guided crew dialog. Every
+   control is at least 44 px tall. */
+.crewsz { display: flex; flex-direction: column; gap: 12px; }
+.crewsz-mode { display: flex; gap: 8px; flex-wrap: wrap; }
+.crewsz-mode button {
+  flex: 1 1 160px; min-height: 44px; padding: 8px 12px; border-radius: 10px;
+  border: 1px solid var(--v4-border); background: var(--v4-bg-input);
+  color: var(--v4-fg-secondary); font: inherit; font-size: 14px; cursor: pointer; text-align: center;
+}
+.crewsz-mode button.on { border-color: #10b981; background: rgba(16,185,129,.14); color: #10b981; font-weight: 600; }
+.crewsz-simple { display: flex; gap: 14px; flex-wrap: wrap; }
+.crewsz-fld { display: flex; flex-direction: column; gap: 6px; }
+.crewsz-lbl { font-size: 13px; color: var(--v4-fg-secondary); font-weight: 600; }
+.crewsz-num {
+  display: inline-flex; align-items: stretch; border: 1px solid var(--v4-border);
+  border-radius: 10px; overflow: hidden; background: var(--v4-bg-input);
+}
+.crewsz-stp {
+  width: 44px; min-height: 44px; border: 0; background: transparent; color: var(--v4-fg-primary);
+  font-size: 20px; cursor: pointer; flex: none;
+}
+.crewsz-in {
+  width: 64px; min-height: 44px; border: 0; border-left: 1px solid var(--v4-border);
+  border-right: 1px solid var(--v4-border); background: transparent; color: var(--v4-fg-primary);
+  text-align: center; font: inherit; font-size: 16px; font-weight: 600;
+}
+.crewsz-in:focus { outline: 2px solid #10b981; outline-offset: -2px; }
+/* Beat the phone sheet's full-width text-input rule (.dr-flow-fld input). */
+.crewsz .crewsz-num .crewsz-in[type=text] {
+  width: 64px; min-height: 44px; padding: 0 4px; border-radius: 0; background: transparent;
+  border-top: 0; border-bottom: 0; font-size: 16px; flex: none;
+}
+.crewsz .crewsz-num { flex: none; }
+.crewsz-rows { display: flex; flex-direction: column; gap: 8px; }
+.crewsz-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.crewsz-x { font-size: 13px; color: var(--v4-fg-muted); white-space: nowrap; }
+.crewsz-row .crewsz-num + .crewsz-x { min-width: 64px; }
+.crewsz-del {
+  width: 44px; height: 44px; border-radius: 10px; border: 1px solid rgba(240,115,106,.55);
+  background: transparent; color: #f0736a; font-size: 22px; line-height: 1; cursor: pointer; margin-left: auto;
+}
+.crewsz-del:disabled { opacity: .35; cursor: default; }
+.crewsz-add {
+  min-height: 44px; border-radius: 10px; border: 1px dashed var(--v4-border-strong, var(--v4-border));
+  background: transparent; color: var(--v4-fg-secondary); font: inherit; font-size: 14px; cursor: pointer;
+}
+.crewsz-total { font-size: 14px; font-weight: 600; color: #10b981; }
+.crewsz-total.bad { color: #f59e0b; font-weight: 500; }
+@media (max-width: 767.98px) {
+  .crewsz-in { width: 56px; }
+  /* Phone rows type straight into the boxes so a row fits on one line. */
+  .crewsz-row .crewsz-stp { display: none; }
+  .crewsz .crewsz-row .crewsz-num .crewsz-in[type=text] { width: 64px; border: 0; }
+  .crewsz-row { flex-wrap: nowrap; }
+}
+
+/* ---- Phone touch sizes (12/09/2026) — every guided-flow control is at
+   least 44 px tall / wide on a phone. ---- */
+@media (max-width: 767.98px) {
+  .dr-flow-steps-x { min-width: 44px; min-height: 44px; }
+  .dr-flow [data-testid="dr-flow-back-list"] { min-width: 44px; min-height: 44px; }
+  .dr-flow [data-testid$="-toggle"] { min-height: 44px; }
+  .dr-flow-addc { min-height: 44px; padding: 8px 14px; }
+  .dr-flow-qa { min-height: 44px; padding: 8px 12px; font-size: 12.5px; }
+  .dr-flow-ai-run, .dr-flow-ai-row .dr-flow-ai-run { min-height: 44px; }
+  .dr-flow-chip { min-height: 44px; padding: 8px 13px; font-size: 13px; }
+  .dr-flow-rev-edit { min-width: 44px; min-height: 44px; }
+  .dr-flow-lb-del, .dr-flow-lb-close { min-height: 44px; }
+  .dr-flow-crewchip.queued { opacity: .75; border-style: dashed; cursor: default; }
+  /* 12/10/2026: a long company name or a crew with different hours
+     wraps inside the chip instead of running off the screen (the global
+     button rule keeps buttons on one line). */
+  .dr-flow-crewline button.dr-flow-crewchip,
+  .dr-flow-crewline span.dr-flow-crewchip {
+    max-width: 100%; white-space: normal; overflow-wrap: anywhere;
+    text-align: left; line-height: 1.3; height: auto;
+  }
+  .dr-flow-crewline .dr-flow-crewchip > svg { flex: none; }
+  /* 12/10/2026: the rows of "workers worked different hours" are 44 px
+     tall like every other crew control (the app-wide 40 px phone input
+     rule was more specific and won). */
+  .app-main .crewsz .crewsz-num .crewsz-in[type=text],
+  .crewsz .crewsz-row .crewsz-num .crewsz-in[type=text] { min-height: 44px; }
+  /* 12/10/2026: toast buttons (Undo after removing a crew, Reload on the
+     new-version message) are at least 44 px to tap; the toast library
+     makes them 24 px. */
+  [data-sonner-toaster] [data-sonner-toast][data-styled='true'] [data-button] {
+    height: auto; min-height: 44px; min-width: 44px; padding-left: 14px; padding-right: 14px; font-size: 13px;
+  }
+  /* The reason box inside the crew panel (submitted or approved report). */
+  .dr-flow-form .dr-flow-reason textarea { min-height: 44px; font-size: 16px; }
+  .dr-flow-reason-hint {
+    display: block; width: 100%; min-height: 44px; margin-bottom: 8px; padding: 8px 10px;
+    text-align: left; white-space: normal; border-radius: 9px;
+    border: 1px dashed rgba(245, 158, 11, 0.6); background: rgba(245, 158, 11, 0.08);
+    color: #f59e0b; font-size: 12.5px; cursor: pointer;
+  }
+  /* Photo thumbs grow so the pin and delete buttons can each be 44 px
+     without covering the whole picture; the visible dot stays small. */
+  .dr-flow-thumb, .dr-flow-thumb-add { width: 96px; height: 96px; }
+  .dr-flow-thumb-pin, .dr-flow-thumb-del {
+    width: 44px; height: 44px; top: 0; border-radius: 0;
+    background: transparent; color: #e2e8f0;
+  }
+  .dr-flow-thumb-pin { left: 0; background: radial-gradient(circle at 50% 50%, rgba(15,23,42,.78) 14px, transparent 15px); }
+  .dr-flow-thumb-pin.on { background: radial-gradient(circle at 50% 50%, #10b981 14px, transparent 15px); color: #04121c; }
+  .dr-flow-thumb-del { right: 0; background: radial-gradient(circle at 50% 50%, rgba(190,18,60,.86) 14px, transparent 15px); color: #fff; }
+  .dr-flow-thumb-del.armed {
+    width: 96px; right: 0; background: rgba(190,18,60,.92); border-radius: 0 11px 0 0;
+  }
+  .dr-flow-thumb-del-q { font-size: 12px; font-weight: 700; }
+}
+
+/* Phone top bar save status (12/11/2026): below 480px show only the dot and
+   a number so the bell and account menu are never pushed off screen. */
+.save-state-tiny { display: none; font-weight: 700; }
+@media (max-width: 479px) {
+  [data-testid="save-state-phone"] .save-state-long { display: none; }
+  [data-testid="save-state-phone"] .save-state-tiny { display: inline; }
+}
