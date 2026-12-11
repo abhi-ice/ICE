@@ -461,11 +461,15 @@ td {{ padding: 5px 6px; border-bottom: 1px solid #e2e8f0; vertical-align: top; w
 .reminder {{ background: #fffbea; border-left: 3px solid #d97706; padding: 6px 10px; margin: 4px 0; font-size: 9pt; }}
 h2 {{ font-size: 11pt; margin: 18px 0 6px; color: #1e293b; border-bottom: 1px solid #cbd5e1; padding-bottom: 4px; }}
 .audience {{ float: right; font-size: 8pt; color: #94a3b8; }}
-.photo-grid {{ display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; align-items: flex-start; }}
+/* 12/11/2026: inline-block cards instead of a flex box, so the photo grid
+   can flow across pages (a flex grid was moved whole to the next page,
+   leaving the heading alone on an almost empty page). */
+.photo-grid {{ display: block; margin-top: 8px; font-size: 0; }}
 .photo-meta {{ overflow-wrap: anywhere; }}
-.photo-card {{ width: 30%; box-sizing: border-box; border: 1px solid #e2e8f0; border-radius: 4px; padding: 4px; background: #fff; page-break-inside: avoid; }}
+.photo-card {{ display: inline-block; vertical-align: top; width: 31.5%; margin: 0 1.5% 8px 0; box-sizing: border-box; border: 1px solid #e2e8f0; border-radius: 4px; padding: 4px; background: #fff; page-break-inside: avoid; break-inside: avoid; font-size: 10pt; }}
+h2 {{ page-break-after: avoid; break-after: avoid; }}
 .photo-card img {{ width: 100%; height: auto; display: block; border-radius: 2px; }}
-.photo-grid.many .photo-card {{ width: 23%; padding: 3px; }}
+.photo-grid.many .photo-card {{ width: 23.5%; margin-right: 1.5%; padding: 3px; }}
 .photo-grid.many .photo-caption {{ font-size: 7.5pt; }}
 .photo-more {{ margin-top: 6px; font-size: 9pt; }}
 .photo-placeholder {{ height: 80px; display: flex; align-items: center; justify-content: center; background: #f1f5f9; color: #94a3b8; font-size: 8pt; border-radius: 2px; }}

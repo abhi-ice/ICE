@@ -619,3 +619,19 @@ def test_pdf_thumbnails_are_small_when_many(monkeypatch):
     uri = re.search(r"data:image/(?:jpeg|png);base64,([A-Za-z0-9+/=]+)", html).group(1)
     img = Image.open(io.BytesIO(base64.b64decode(uri)))
     assert max(img.size) <= 200
+
+
+def test_pdf_photo_grid_flows_across_pages(monkeypatch):
+    """12/11/2026: the photo grid starts on the same page as its heading and
+    flows across pages (a flex grid used to move whole to the next page)."""
+    import io
+    pytest.importorskip("weasyprint")
+    pypdf = pytest.importorskip("pypdf")
+    from services.pdf_safety import render_pdf
+    html = _pdf_html(monkeypatch, 30)
+    pdf = render_pdf(html)
+    pages = [p.extract_text() or "" for p in pypdf.PdfReader(io.BytesIO(pdf)).pages]
+    head = [i for i, t in enumerate(pages) if "Photos (30)" in t]
+    assert head, "heading missing"
+    assert "Photo number" in pages[head[0]], "grid did not start on the heading's page"
+    assert sum(t.count("Photo number") for t in pages) == 30
