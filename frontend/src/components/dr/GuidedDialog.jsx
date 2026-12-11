@@ -20,7 +20,7 @@
 // A stepper field only accepts a number (a comma works as the decimal
 // point), at least `min`, at most `max`, and a whole number when `int`.
 // "crewsize" is the crew workers/hours input (components/dr/CrewSizeInput).
-import { useEffect, useMemo, useRef, useState } from "react";
+import { isValidElement, useEffect, useMemo, useRef, useState } from "react";
 import CrewSizeInput from "./CrewSizeInput";
 import { parseDecimal } from "../../lib/crewHours";
 
@@ -293,7 +293,10 @@ function FlowRunner({ flow, fromChooser, onClose, closeReq }) {
         await flow.onSave(cleaned);
         if (aliveRef.current) onClose();
       } catch (e) {
-        if (aliveRef.current) { busyRef.current = false; setBusy(false); }
+        if (aliveRef.current) {
+          busyRef.current = false; setBusy(false);
+          setConfirm((c) => (c === "busy" ? false : c));
+        }
       }
       return;
     }
@@ -314,6 +317,13 @@ function FlowRunner({ flow, fromChooser, onClose, closeReq }) {
     setI(idx + 1);
   };
   const requestClose = () => {
+    // While a save is running (for example a batch of photos uploading),
+    // say so instead of "your answers will be lost": the save carries on
+    // after the dialog closes (12/11/2026, QA c2).
+    if (busyRef.current) {
+      if (!confirm) setConfirm("busy");
+      return;
+    }
     if (dirtyRef.current) {
       // First request shows the confirm strip; further backdrop clicks /
       // Escapes while it's showing do nothing — only the strip's explicit
@@ -384,10 +394,13 @@ function FlowRunner({ flow, fromChooser, onClose, closeReq }) {
             const toLabel = (val) => { const o = fd.opts.find((x) => x.value === val); return o ? o.label : val; };
             v = Array.isArray(v) ? v.map(toLabel) : toLabel(v);
           }
+          // A flow may format a value as its own small layout (the photo
+          // dialog's done / failed list after a partial save).
+          const node = isValidElement(v) ? v : null;
           rows.push(
             <div className="sumrow" key={`s${si}-${fd.k}`}>
               <span className="sl">{fd.label}</span>
-              <span className="sv">{dispVal(v)}</span>
+              <span className="sv">{node || dispVal(v)}</span>
               <button className="sedit" disabled={busy} onClick={() => { setI(si); setConfirm(false); }}>Edit</button>
             </div>
           );
@@ -407,7 +420,16 @@ function FlowRunner({ flow, fromChooser, onClose, closeReq }) {
         <button className="gx" onClick={requestClose} title="Close">&times;</button>
       </div>
       <div className="gbody" ref={bodyRef}>
-        {confirm && (
+        {confirm === "busy" && busy && (
+          <div className="cstrip" data-testid="g-busy-close">
+            <span>{flow.busyCloseText || "Still saving. Closing this won't stop it, but don't reload or leave the page until it's done."}</span>
+            <span style={{ marginLeft: "auto", display: "flex", gap: 8 }}>
+              <button className="btn small" onClick={() => setConfirm(false)}>Keep waiting</button>
+              <button className="btn small" onClick={onClose}>Close</button>
+            </span>
+          </div>
+        )}
+        {confirm && confirm !== "busy" && (
           <div className="cstrip">
             <span>Close without saving? Your answers here will be lost.</span>
             <span style={{ marginLeft: "auto", display: "flex", gap: 8 }}>

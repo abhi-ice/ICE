@@ -29,8 +29,23 @@
  *   DB:    ice-dr-photos
  *   Store: pendingPhotos  (keyPath: "id")
  *   Row:   { id, blob, mimeType, dailyReportId, projectId,
- *            activityRowId, taskId, caption, photoClass,
- *            createdAt, retryCount, lastError, owner }
+ *            activityRowId, taskId, caption, photoClass, editReason,
+ *            eventType, createdAt, retryCount, lastError, owner,
+ *            held, heldCode, nextTryAt, trayId }
+ *   `nextTryAt` (12/11/2026 review) — after a failed try, the automatic
+ *   drains (heartbeat, 30-second timer, tab shown again) leave the photo
+ *   alone until then: 30 seconds, then 1, 2, 4, 8 and at most 10 minutes
+ *   (retryDelayMs). Coming back online, a reason given, or a held photo
+ *   released sends it straight away.
+ *   `trayId` — the tray entry an earlier try already uploaded. Later tries
+ *   only redo the tag, not the upload of the whole file.
+ *   `editReason` (12/11/2026) — the reason typed for adding to a submitted or
+ *   approved report. Sent as add_reason on the tag and attach calls; without
+ *   it the server refuses the photo. A photo refused for a missing reason is
+ *   HELD on the device (heldCode "needs_reason"), never dropped, until the
+ *   person gives a reason (sendHeldPhotosWithReason).
+ *   `eventType` — the "What was happening in the photos?" answer, sent as
+ *   event_type on the tag call.
  *   `owner` ({ userId, tenantId } or null) — only that signed-in user's
  *   drain uploads the photo; rows without it upload for whoever is signed
  *   in (see "Queue ownership" in lib/drOfflineSync).
@@ -42,7 +57,30 @@
 import {
   resolveOfflineId, isUnresolvedOfflineId, isPermanentRejection, announceRoleReadOnlyDrop,
   queueOwnerStamp, belongsToCurrentUser, rejectionAction, announceHeld, RELEASE_HELD_EVENT,
+  isReasonRequiredRejection, announceRefusedDrop,
+  NEEDS_REASON_HELD_CODE, PHOTOS_NEED_REASON_EVENT,
+  getRequestsNeedingReason, releaseRequestsWithReason,
 } from "./drOfflineSync";
+
+// A queued photo the server refused because the report is submitted or
+// approved and no edit reason came with it (12/11/2026, QA M1). Kept on the
+// device with this held code until the person gives a reason.
+export const NEEDS_REASON_CODE = NEEDS_REASON_HELD_CODE;
+// Fired after a drain holds photos for a reason: detail
+// { dailyReportIds: [...], count, message }. lib/drPhotoQueue's own
+// listener shows one plain message; report screens show a banner with a
+// reason box (pages/DailyReports.jsx HeldPhotosBanner).
+export const NEEDS_REASON_EVENT = PHOTOS_NEED_REASON_EVENT;
+// The server's limit on add_reason (models.PhotoTagCreate).
+const REASON_MAX_LEN = 500;
+
+/** Plain message for photos kept on the device until a reason is given. */
+export function needsReasonMessage(count) {
+  const n = Math.max(1, Number(count) || 1);
+  return `${n} photo${n === 1 ? " is" : "s are"} waiting: this report was submitted. `
+    + "Open the report and give a reason to send "
+    + (n === 1 ? "it." : "them.");
+}
 
 const DB_NAME = "ice-dr-photos";
 const DB_VERSION = 1;
@@ -149,6 +187,12 @@ async function _idbPut(record) {
  * @param {string} [p.taskId]        alias accepted; activityRowId preferred
  * @param {string} [p.caption]       tag caption
  * @param {string} [p.photoClass]    defaults to "progress"
+ * @param {string} [p.editReason]    12/11/2026: the reason given for adding to a
+ *                                   submitted or approved report (sent as
+ *                                   add_reason). Pass it whenever the report is
+ *                                   locked; leave it out on a draft.
+ * @param {string} [p.eventType]     12/11/2026: the "What was happening in the
+ *                                   photos?" answer (sent as event_type).
  * @returns the stored record (its `id` is a stable local handle for the thumb).
  */
 export async function queuePhoto({
@@ -160,6 +204,8 @@ export async function queuePhoto({
   taskId = null,
   caption = null,
   photoClass = "progress",
+  editReason = null,
+  eventType = null,
 }) {
   if (!blob || !(blob instanceof Blob)) throw new Error("blob required");
   if (blob.size > MAX_BLOB_BYTES) {
@@ -194,6 +240,8 @@ export async function queuePhoto({
     taskId: taskId || null,
     caption: caption || null,
     photoClass: photoClass || "progress",
+    editReason: cleanReason(editReason),
+    eventType: (typeof eventType === "string" && eventType.trim()) ? eventType.trim() : null,
     createdAt: new Date().toISOString(),
     retryCount: 0,
     lastError: null,
@@ -222,6 +270,12 @@ export async function queuePhoto({
   }
   notifyQueueChanged();
   return record;
+}
+
+function cleanReason(r) {
+  if (typeof r !== "string") return null;
+  const t = r.trim();
+  return t ? t.slice(0, REASON_MAX_LEN) : null;
 }
 
 /** List pending photos, optionally filtered to one daily report.
@@ -289,21 +343,47 @@ export async function removePhoto(id) {
   notifyQueueChanged();
 }
 
-/** Mark a queued photo failed: bump retryCount, record the error.
+/** How long the automatic drains wait before trying a photo again after
+ *  its `retryCount`-th failure: 30 s, 1, 2, 4, 8, then 10 minutes. */
+export function retryDelayMs(retryCount) {
+  const n = Math.max(1, Number(retryCount) || 1);
+  return Math.min(30000 * (2 ** Math.min(n - 1, 10)), 10 * 60 * 1000);
+}
+
+/** True when an automatic drain may try this photo now. */
+export function isRetryDue(r, now = Date.now()) {
+  if (!r || !r.nextTryAt) return true;
+  const t = Date.parse(r.nextTryAt);
+  return !Number.isFinite(t) || t <= now;
+}
+
+/** Mark a queued photo failed: bump retryCount, record the error and set
+ *  when the automatic drains may try it again (opts.noBackoff: right away,
+ *  for a sign-in refusal that clears on signing in).
  *  opts.held = true holds it (no automatic retries; see
  *  drOfflineSync.rejectionAction); opts.held = false releases it. */
 export async function markFailed(id, errMsg, opts = {}) {
-  const apply = (r) => {
+  return patchRecord(id, (r) => {
     if (opts.held === undefined) {
       r.retryCount = (r.retryCount || 0) + 1;
       r.lastError = String(errMsg || "").slice(0, 500);
+      if (opts.noBackoff) delete r.nextTryAt;
+      else r.nextTryAt = new Date(Date.now() + retryDelayMs(r.retryCount)).toISOString();
     } else if (opts.held) {
       r.held = true;
       r.lastError = String(errMsg || "").slice(0, 500);
+      if (opts.code) r.heldCode = opts.code;
     } else {
       delete r.held;
+      delete r.heldCode;
+      delete r.nextTryAt;
     }
-  };
+    if (opts.editReason) r.editReason = opts.editReason;
+  });
+}
+
+/** Change one queued photo in place (IndexedDB or the memory fallback). */
+async function patchRecord(id, apply) {
   const mem = _memPending.find((r) => r.id === id);
   if (mem) {
     apply(mem);
@@ -357,6 +437,23 @@ async function uploadOne(api, photo) {
     // so it doesn't wedge the queue forever.
     throw Object.assign(new Error("missing projectId"), { permanent: true });
   }
+  // An earlier try already uploaded the file (only the tag failed): tag
+  // that tray entry instead of sending the whole file again (12/11/2026
+  // review: phone data). If that entry is gone ("not found"), upload again.
+  if (photo.trayId) {
+    try {
+      return await landOnReport(api, photo, photo.trayId);
+    } catch (e) {
+      if (!(e?.response?.status === 404 && isPermanentRejection(e))) throw e;
+      await patchRecord(photo.id, (r) => { delete r.trayId; }).catch(() => {});
+    }
+  }
+  const trayId = await uploadToTray(api, photo);
+  await patchRecord(photo.id, (r) => { r.trayId = trayId; }).catch(() => {});
+  return landOnReport(api, photo, trayId);
+}
+
+async function uploadToTray(api, photo) {
   // 1) Upload bytes to the tray. Rebuild a Blob from the stored ArrayBuffer
   //    (round 6); legacy records that still carry a Blob upload as-is.
   const fd = new FormData();
@@ -373,7 +470,10 @@ async function uploadOne(api, photo) {
   });
   const trayId = trayResp?.data?.id;
   if (!trayId) throw new Error("tray upload returned no id");
+  return trayId;
+}
 
+async function landOnReport(api, photo, trayId) {
   // 2) Land the photo on the daily report. ORDER MATTERS: when an activity
   //    was named we tag FIRST — the /photo-tags row carries daily_report_id,
   //    so it both shows on the DR and links the activity in ONE photos row.
@@ -416,6 +516,10 @@ async function uploadOne(api, photo) {
       ai_suggestion_id: null,
       ai_confidence_at_tag_time: null,
     };
+    // 12/11/2026 (QA M1/M3/m9): the edit reason for a submitted report, and
+    // the "What was happening?" answer, travel with the queued photo.
+    if (photo.editReason) tagPayload.add_reason = photo.editReason;
+    if (photo.eventType) tagPayload.event_type = photo.eventType;
     // Retry the TAG (not the whole upload) on a transient failure so a
     // momentary network blip or a server waking up doesn't silently DROP the
     // activity link and downgrade this to a plain DR attach. Only a genuine
@@ -426,6 +530,16 @@ async function uploadOne(api, photo) {
         await api.post("/photo-tags", tagPayload);
         tagged = true;
       } catch (e) {
+        // A server that does not take event_type yet: send without it
+        // rather than lose the photo (the answer is optional).
+        if (tagPayload.event_type && isUnknownFieldRejection(e, "event_type")) {
+          delete tagPayload.event_type;
+          attempt -= 1;
+          continue;
+        }
+        // Missing edit reason: never downgrade to a plain attach (that is
+        // refused for the same reason). The drain holds the photo.
+        if (isReasonRequiredRejection(e)) throw e;
         // Transient = anything but a genuine JSON rejection from the app
         // (finding 35): an HTML 404 from a sleeping backend must not
         // downgrade the photo to a plain attach and lose its activity link.
@@ -451,9 +565,21 @@ async function uploadOne(api, photo) {
     await api.post("/photo-tray/attach-to-dr", {
       tray_ids: [trayId],
       daily_report_id: photo.dailyReportId,
+      ...(photo.editReason ? { add_reason: photo.editReason } : {}),
     });
   }
   return trayId;
+}
+
+// True when the server refused the request only because it does not know
+// `field` (a strict payload model answering 422 "extra_forbidden").
+function isUnknownFieldRejection(err, field) {
+  const resp = err?.response;
+  if (!resp || resp.status !== 422) return false;
+  const d = resp.data;
+  const errs = Array.isArray(d?.errors) ? d.errors : (Array.isArray(d?.detail) ? d.detail : []);
+  return errs.some((x) => /extra/i.test(String(x?.type || ""))
+    && Array.isArray(x?.loc) && x.loc.includes(field));
 }
 
 /**
@@ -478,17 +604,27 @@ async function uploadOne(api, photo) {
  * Returns { synced, failed, remaining }.
  */
 let _drainInFlight = null;
-export function drainQueue(api) {
-  if (_drainInFlight) return _drainInFlight;
-  _drainInFlight = _drainAll(api).finally(() => { _drainInFlight = null; });
+// opts.force: try every photo now, ignoring the wait after a failed try
+// (coming back online, a reason given, held photos released). Without it
+// (heartbeat, timer, page load) photos still waiting out nextTryAt are
+// skipped. A forced call made while a drain runs goes again after it, so
+// photos that drain skipped are not left for the next timer tick.
+export function drainQueue(api, opts = {}) {
+  const force = !!opts.force;
+  if (_drainInFlight) {
+    if (!force) return _drainInFlight;
+    return _drainInFlight.catch(() => {}).then(() => drainQueue(api, { force: true }));
+  }
+  _drainInFlight = _drainAll(api, force).finally(() => { _drainInFlight = null; });
   return _drainInFlight;
 }
 
-async function _drainAll(api) {
+async function _drainAll(api, force = false) {
   if (!navigator.onLine) return { synced: 0, failed: 0, remaining: -1 };
   const pending = await listPending();
   let synced = 0;
   let failed = 0;
+  const needReason = new Map(); // dailyReportId -> count held this drain
   for (const photo of pending) {
     // Provisional DR id with no server mapping yet: leave it queued (its
     // create is still in the request queue) — a remap-ready event or the
@@ -498,6 +634,8 @@ async function _drainAll(api) {
     if (!belongsToCurrentUser(photo)) break;
     // Held (report started by someone else): no automatic retries.
     if (photo.held) continue;
+    // Still waiting after a failed try (automatic drains only).
+    if (!force && !isRetryDue(photo)) continue;
     try {
       await uploadOne(api, {
         ...photo,
@@ -510,40 +648,164 @@ async function _drainAll(api) {
       // from the app drops the photo. 5xx, 401/403, 408/425/429 and non-JSON
       // replies (the HTML 404 of a sleeping backend) keep it for a retry.
       // 2026-11-16: see drOfflineSync.rejectionAction for "wait" and "hold".
+      const msg = e?.response?.data?.detail || e?.message;
+      // 12/11/2026 (QA M1): the report is submitted or approved and the
+      // photo has no (valid) edit reason. Used to be dropped silently. Hold
+      // it on the device and ask for a reason instead.
+      if (!e?.permanent && isReasonRequiredRejection(e)) {
+        failed += 1;
+        await markFailed(photo.id, typeof msg === "string" ? msg : "reason needed",
+          { held: true, code: NEEDS_REASON_CODE }).catch(() => {});
+        const key = photo.dailyReportId || "";
+        needReason.set(key, (needReason.get(key) || 0) + 1);
+        continue;
+      }
       const action = e?.permanent ? "drop" : rejectionAction(e, photo);
       if (action === "wait") break; // unowned photo, read-only role: keep as is
       failed += 1;
-      const msg = e?.response?.data?.detail || e?.message;
       if (action === "hold") {
         await markFailed(photo.id, msg, { held: true }).catch(() => {});
         announceHeld(e);
         continue;
       }
-      await markFailed(photo.id, msg).catch(() => {});
+      // A sign-in refusal clears on signing in: no wait for that one.
+      const st = e?.response?.status;
+      await markFailed(photo.id, msg, { noBackoff: st === 401 || st === 403 }).catch(() => {});
       if (!e?.response && !e?.permanent) {
         // Network-only failure: still offline — keep everything, bail out.
         break;
       }
       if (action === "drop") {
-        announceRoleReadOnlyDrop(e); // read-only role: say why it was dropped
+        // Say why it was dropped: the read-only role, or the server's own
+        // words for any other definitive refusal (never a silent loss).
+        if (e?.response?.status === 403) announceRoleReadOnlyDrop(e);
+        else announceRefusedDrop(e, { method: "POST", url: "/photo-tags" });
         await removePhoto(photo.id).catch(() => {});
       }
     }
   }
-  const remaining = (await listPending()).length;
-  if (synced > 0) notifyQueueChanged();
+  const remaining = (await listPending()).filter((r) => !r.held).length;
+  if (synced > 0 || needReason.size > 0) notifyQueueChanged();
+  if (needReason.size > 0) announceNeedsReason(needReason);
   return { synced, failed, remaining };
+}
+
+function announceNeedsReason(byReport) {
+  try {
+    const dailyReportIds = [...byReport.keys()].filter(Boolean);
+    const count = [...byReport.values()].reduce((a, b) => a + b, 0);
+    window.dispatchEvent(new CustomEvent(NEEDS_REASON_EVENT, {
+      detail: { dailyReportIds, count, message: needsReasonMessage(count) },
+    }));
+  } catch { /* non-window env */ }
+}
+
+/** The signed-in user's photos kept on this device until a reason is
+ *  given, optionally for one report. */
+export async function listPhotosNeedingReason(dailyReportId = null) {
+  const photos = (await listPending(dailyReportId))
+    .filter((r) => r.held && r.heldCode === NEEDS_REASON_CODE);
+  // Photos whose file reached the server but whose tag request was kept in
+  // the request queue (a network blip) and then refused for the reason.
+  let requests = [];
+  try {
+    requests = getRequestsNeedingReason(dailyReportId).map((r) => ({
+      id: r.id, held: true, heldCode: NEEDS_REASON_CODE, fromRequestQueue: true,
+      dailyReportId: r.data?.daily_report_id || null,
+    }));
+  } catch { requests = []; }
+  return [...photos, ...requests];
+}
+
+/**
+ * Send the photos held for a missing reason, with the reason the person
+ * just gave (at least 10 characters; the server checks it again). Puts the
+ * reason on each held photo of that report, releases them and drains.
+ * A photo refused again stays held. Returns the drain result, with
+ * `released` = how many photos were put back in line.
+ */
+export async function sendHeldPhotosWithReason({ dailyReportId, editReason, api = null }) {
+  const reason = cleanReason(editReason);
+  if (!reason) throw new Error("Give a reason to send the photos.");
+  const held = (await listPhotosNeedingReason(dailyReportId || null))
+    .filter((r) => !r.fromRequestQueue);
+  for (const r of held) {
+    await markFailed(r.id, null, { held: false, editReason: reason });
+  }
+  const client = api || _wiredApi;
+  // Tag requests kept in the request queue for the same report.
+  let reqRes = { released: 0, sent: 0, left: 0 };
+  try {
+    reqRes = await releaseRequestsWithReason(dailyReportId || null, reason, client);
+  } catch { /* the photo queue below still goes */ }
+  notifyQueueChanged();
+  const released = held.length + reqRes.released;
+  if (!client) return { synced: 0, failed: 0, remaining: released, released };
+  // Forced: a drain already running took its snapshot before the release,
+  // so a forced call runs again right after it (12/11/2026 review).
+  let res = held.length ? await drainQueue(client, { force: true }) : { synced: 0, failed: 0, remaining: 0 };
+  let synced = res?.synced || 0;
+  // Belt and braces: any released photo still waiting (not held again)
+  // goes in one more pass while online.
+  if (held.length && (typeof navigator === "undefined" || navigator.onLine !== false)) {
+    const ids = new Set(held.map((r) => r.id));
+    const still = (await listPending(dailyReportId || null))
+      .filter((r) => ids.has(r.id) && !r.held && !r.nextTryAt);
+    if (still.length) {
+      res = await drainQueue(client, { force: true });
+      synced += res?.synced || 0;
+    }
+  }
+  return { ...(res || {}), synced: synced + reqRes.sent, released };
 }
 
 // Auto-drain on reconnect. Registered once at module load; the api instance is
 // resolved lazily to avoid an import cycle (api.js -> nothing here, but keep it
 // decoupled). The flow also calls drainQueue directly after recording online.
 let _wired = false;
+let _wiredApi = null;
 export function wireAutoDrain(api) {
   if (_wired) return;
   _wired = true;
+  _wiredApi = api;
+  // 12/11/2026 (QA m4): a photo left waiting by a short network blip while
+  // the browser stayed online is retried every 30 seconds (only when one
+  // is waiting) and when the person comes back to the tab, not only on the
+  // next page load or 'online' event.
+  const drainIfWaiting = async () => {
+    try {
+      if (typeof navigator !== "undefined" && !navigator.onLine) return;
+      const rows = await listPending();
+      if (rows.some((r) => !r.held && isRetryDue(r) && !isUnresolvedOfflineId(r.dailyReportId))) {
+        await drainQueue(api);
+      }
+    } catch { /* ignore */ }
+  };
+  try {
+    const t = setInterval(drainIfWaiting, 30000);
+    if (t && typeof t.unref === "function") t.unref();
+  } catch { /* ignore */ }
+  try {
+    if (typeof document !== "undefined" && document.addEventListener) {
+      document.addEventListener("visibilitychange", () => {
+        if (document.visibilityState === "visible") drainIfWaiting();
+      });
+    }
+  } catch { /* no document */ }
+  // One plain message per burst when photos are held for a reason (phone
+  // and desktop alike; the report screen also shows a banner to send them).
+  let lastNeedsReasonToast = 0;
+  window.addEventListener(NEEDS_REASON_EVENT, (ev) => {
+    const now = Date.now();
+    if (now - lastNeedsReasonToast < 10000) return;
+    lastNeedsReasonToast = now;
+    const message = ev?.detail?.message || needsReasonMessage(ev?.detail?.count);
+    import("../components/ui/sonner").then(({ toast }) => {
+      toast.error(message, { duration: 20000 });
+    }).catch(() => {});
+  });
   window.addEventListener("online", () => {
-    drainQueue(api).catch(() => {});
+    drainQueue(api, { force: true }).catch(() => {});
   });
   // Re-drain when the request queue resolves offline-created DR ids: rows
   // skipped as "unresolved" above become uploadable the moment the map lands.
@@ -551,12 +813,71 @@ export function wireAutoDrain(api) {
   // promise), the second pass runs AFTER it with the fresh remap — otherwise
   // the event would be swallowed by the stale in-flight drain.
   window.addEventListener("ice-offline-remap-ready", () => {
-    drainQueue(api).then(() => drainQueue(api)).catch(() => {});
+    drainQueue(api).then(() => drainQueue(api, { force: true })).catch(() => {});
   });
   // The user chose to retry held photos (drOfflineSync.releaseHeldSaves).
   window.addEventListener(RELEASE_HELD_EVENT, () => {
     listPending().then(async (rows) => {
-      for (const r of rows) if (r.held) await markFailed(r.id, null, { held: false });
-    }).then(() => drainQueue(api)).catch(() => {});
+      // Photos waiting for a reason stay held: sent again without one they
+      // are refused again (the report screen's reason box sends them).
+      for (const r of rows) {
+        if (r.held && r.heldCode !== NEEDS_REASON_CODE) await markFailed(r.id, null, { held: false });
+      }
+    }).then(() => drainQueue(api, { force: true })).catch(() => {});
   });
+}
+
+// ---------------------------------------------------------------------------
+// Honest batch message (12/11/2026, QA M2/m1/m4/m7). Shared by the phone
+// and desktop "add photos" paths so both count the same way:
+//   added       - photos that are now new on the report
+//   duplicates  - files the server matched to a photo already on this
+//                 report row, or to another photo in the same batch
+//                 (POST /photo-tray "deduplicated", POST /photo-tags
+//                 "already_tagged", or a tray id seen twice in the batch)
+//   waiting     - kept on this device while ONLINE (a short network blip):
+//                 retried automatically in a moment
+//   savedOffline- kept on this device while OFFLINE: upload on reconnect
+//   memoryOnly  - kept in this session only (device storage unavailable)
+//   failed      - [{ name, reason }] refused or failed; every file is named
+//                 (the first three, then "and N more")
+// Returns { tone: "success" | "info" | "error", text }.
+// ---------------------------------------------------------------------------
+const _n = (k, one, many) => `${k} ${k === 1 ? one : many}`;
+
+export function describePhotoBatchResult({
+  added = 0, duplicates = 0, waiting = 0, savedOffline = 0, memoryOnly = 0, failed = [],
+} = {}) {
+  const parts = [];
+  if (added > 0) parts.push(`${_n(added, "photo", "photos")} added.`);
+  if (duplicates > 0) {
+    parts.push(`${duplicates} ${duplicates === 1 ? "was" : "were"} already on this report`
+      + " or the same as another photo, so "
+      + (duplicates === 1 ? "it was not added again." : "they were not added again."));
+  }
+  if (waiting > 0) {
+    parts.push(`${_n(waiting, "photo is", "photos are")} waiting to send and will be sent automatically.`);
+  }
+  if (savedOffline > 0) {
+    parts.push(`${_n(savedOffline, "photo", "photos")} saved on this device; `
+      + `${savedOffline === 1 ? "it" : "they"} will upload when you reconnect.`);
+  }
+  if (memoryOnly > 0) {
+    parts.push(`${_n(memoryOnly, "photo is", "photos are")} kept for this session only: `
+      + "keep the app open until you reconnect.");
+  }
+  const f = Array.isArray(failed) ? failed : [];
+  if (f.length > 0) {
+    const shown = f.slice(0, 3).map((x) => {
+      const name = String(x?.name || "a photo");
+      const why = String(x?.reason || "").trim().replace(/[.\s]+$/, "");
+      return why ? `${name} (${why})` : name;
+    });
+    const more = f.length > 3 ? `, and ${f.length - 3} more` : "";
+    parts.push(`${_n(f.length, "photo", "photos")} could not be added: ${shown.join(", ")}${more}.`);
+  }
+  if (!parts.length) return { tone: "info", text: "No photos were added." };
+  const tone = (f.length > 0 || memoryOnly > 0) ? "error"
+    : (added > 0 ? "success" : "info");
+  return { tone, text: parts.join(" ") };
 }

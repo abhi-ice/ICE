@@ -106,6 +106,18 @@ export default function TopBar({ navOpen = false, onToggleNav }) {
           <span className="dot"></span>
           <span>{saveState.text}</span>
         </div>
+        {/* 12/11/2026 (QA m11): below 1024 px the label above is hidden, so
+            phones never saw that changes were waiting to sync. A compact
+            version shows here only when something is waiting, offline or
+            not sent (the desktop label is unchanged). */}
+        {saveState.short && saveState.tone !== "saving" && saveState.tone !== "saved" ? (
+          <div className={`v4-save-state is-${saveState.tone} lg:!hidden`}
+            title={saveState.title} data-testid="save-state-phone" role="status" aria-live="polite"
+            style={{ padding: "0 2px", fontSize: 11, whiteSpace: "nowrap", maxWidth: 120, overflow: "hidden" }}>
+            <span className="dot"></span>
+            <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{saveState.short}</span>
+          </div>
+        ) : null}
 
         {/* v4: light/dark theme toggle */}
         <button

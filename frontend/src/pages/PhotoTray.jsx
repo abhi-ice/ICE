@@ -1,7 +1,7 @@
 // Bucket D Phase 2 -- Photo tray page. Staging area for photos before
 // they're tagged to specific DR events. Grid of tray photos with
 // status filter; click a photo to open the tagging wizard.
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useState, useCallback, useRef } from "react";
 import {
   Camera, Upload, Filter, Archive, Check, MapPin, Clock, FileImage, Trash2,
 } from "lucide-react";
@@ -19,6 +19,10 @@ import { formatDateDisplay, localISODate } from "../lib/dateUtil";
 import { confirmAction } from "../lib/confirmAction";
 import { deleteWithUndo } from "../lib/deleteWithUndo";
 import PageHelp from "../components/PageHelp";
+import {
+  MAX_BATCH_PHOTOS, classifyPhotoError, failureReason, failedText, trayResultText,
+  trayUploadOutcome, guardLeavePage,
+} from "../lib/photoBatch";
 
 const STATUS_LABELS = {
   untagged:           { label: "Untagged",           tone: "bg-slate-100 text-slate-700" },
@@ -71,20 +75,29 @@ export default function PhotoTray() {
   useEffect(() => { load(); }, [load]);
 
   // Several photos at once (12/11/2026): uploaded one after another with a
-  // running count; a failure doesn't stop the rest.
+  // running count; a failure doesn't stop the rest. QA follow-ups: one batch
+  // at a time (the picker is disabled and a second pick is ignored while
+  // one runs), a leave-page warning while uploading, the message counts what
+  // the server really stored (it can return an existing tray entry for an
+  // exact copy or a near-identical shot), and every failed file is named.
+  const uploadingRef = useRef(false);
   const onUpload = async (e) => {
     const input = e.target;
     const files = Array.from(input.files || []);
+    if (uploadingRef.current) { input.value = ""; return; }
     if (!files.length || !activeId) return;
-    if (files.length > 30) {
-      toast.error("Pick at most 30 photos at a time.");
+    if (files.length > MAX_BATCH_PHOTOS) {
+      toast.error(`Pick at most ${MAX_BATCH_PHOTOS} photos at a time. You picked ${files.length}.`);
       input.value = "";
       return;
     }
+    uploadingRef.current = true;
     setUploading(true);
+    const releaseLeave = guardLeavePage();
     const n = files.length;
     const progressId = n > 1 ? toast.loading(`Uploading photo 1 of ${n}…`) : null;
-    let ok = 0;
+    const counts = { added: 0, sameInBatch: 0, already: 0, archived: 0 };
+    const seen = new Set();
     const failed = [];
     try {
       for (let k = 0; k < n; k++) {
@@ -94,23 +107,31 @@ export default function PhotoTray() {
           fd.append("file", files[k]);
           fd.append("project_id", activeId);
           fd.append("capture_source", "manual_upload");
-          await api.post("/photo-tray", fd, { headers: { "Content-Type": "multipart/form-data" } });
-          ok += 1;
+          const r = await api.post("/photo-tray", fd, { headers: { "Content-Type": "multipart/form-data" } });
+          const outcome = trayUploadOutcome(r?.data, seen);
+          if (r?.data?.id) seen.add(r.data.id);
+          if (outcome === "same_in_batch") counts.sameInBatch += 1;
+          else if (outcome === "already_in_tray") counts.already += 1;
+          else if (outcome === "archived") counts.archived += 1;
+          else counts.added += 1;
         } catch (err) {
-          failed.push({ name: files[k].name, msg: err.response?.data?.detail || "Upload failed" });
+          const cls = classifyPhotoError(err);
+          failed.push({ name: files[k].name, reason: failureReason(err, cls.kind), retry: cls.retry });
         }
       }
     } finally {
       if (progressId) toast.dismiss(progressId);
+      releaseLeave();
+      uploadingRef.current = false;
       setUploading(false);
       input.value = "";
     }
-    if (ok) toast.success(ok === 1 ? "Photo uploaded." : `${ok} photos uploaded.`);
+    const okText = trayResultText(n, counts);
+    if (okText) toast.success(okText);
     if (failed.length) {
-      const m = typeof failed[0].msg === "string" ? failed[0].msg : "Upload failed";
-      toast.error(`${failed.length} photo${failed.length === 1 ? "" : "s"} could not be uploaded (${failed[0].name}: ${m}).`);
+      toast.error(failedText(failed, { verb: "uploaded", retryHint: "Upload" }));
     }
-    if (ok) load();
+    if (counts.added || counts.already || counts.archived) load();
   };
 
   const archive = (id) => {
@@ -186,11 +207,12 @@ export default function PhotoTray() {
           </span>
         </div>
         <div className="flex items-center gap-2">
-          <label data-testid="photo-tray-upload" className="block">
-            <span className="sbtn sbtn-md sbtn-primary cursor-pointer">
+          <label data-testid="photo-tray-upload" className="block" aria-disabled={uploading || undefined}>
+            <span className={`sbtn sbtn-md sbtn-primary ${uploading ? "cursor-wait opacity-70" : "cursor-pointer"}`}>
               <Upload /> {uploading ? "Uploading…" : "Upload photo"}
             </span>
-            <input type="file" accept="image/*" multiple onChange={onUpload} className="hidden" data-testid="tray-upload-input" />
+            <input type="file" accept="image/*" multiple onChange={onUpload} className="hidden"
+              disabled={uploading} data-testid="tray-upload-input" />
           </label>
         </div>
       </header>

@@ -21,6 +21,10 @@ import { getUser } from "../../lib/auth";
 import { localTodayISO } from "../../lib/dateUtil";
 import { queuePhoto } from "../../lib/drPhotoQueue";
 import { compressImage } from "../../lib/imageCompress";
+import {
+  MAX_BATCH_PHOTOS, classifyPhotoError, failureReason, failedText, dialogResultText,
+  stoppedBatchText, tagOutcome, guardLeavePage,
+} from "../../lib/photoBatch";
 import { drainOfflineQueue, getQueue, PROGRESS_DROP_EVENT } from "../../lib/drOfflineSync";
 import { queuedCrewChanges, applyQueuedCrews, crewSaveErrorText, isCrewAlreadyGone } from "../../lib/drQueuedCrews";
 import { useSaveState } from "../../lib/saveState";
@@ -95,8 +99,8 @@ const OPT = {
     ["Safety", "safety"], ["Coordination", "coordination"], ["Closeout", "closeout"],
   ]),
   photoEvent: opt([
-    ["General progress", "progress"], ["Delay", "delay"], ["RFI", "rfi"], ["QC", "qc"],
-    ["Safety", "safety"], ["Coord", "coord"], ["Delivery", "delivery"],
+    ["General progress", "progress"], ["Delay", "delay"], ["RFI", "rfi"], ["Quality check", "qc"],
+    ["Safety", "safety"], ["Coordination", "coord"], ["Delivery", "delivery"],
   ]),
   noWork: opt([
     ["Weather (storm, extreme cold, snow, etc.)", "weather"], ["Holiday", "holiday"],
@@ -205,7 +209,7 @@ const WeatherIcon = () => (
 
 /* ================================================================== */
 // Most photos one desktop "Add photos" dialog takes at once (12/11/2026).
-const MAX_BATCH_PHOTOS = 30;
+// (MAX_BATCH_PHOTOS comes from lib/photoBatch.)
 
 export default function DrGuidedDesktop({
   id, report, project, grid, presence, photos, voiceAnnotations,
@@ -989,14 +993,47 @@ export default function DrGuidedDesktop({
     // the tray once per dialog: if a later step fails and the super hits
     // Save again, files that already reached the tray are not uploaded twice
     // (keyed to the picked File object, so picking again starts fresh).
-    const trayIds = new Map();
-    const tagged = new Set();
+    // QA follow-ups (12/11/2026): the counts say what really happened (the
+    // server can return the same tray entry for near-identical shots, and a
+    // photo already on this row is left alone with its caption); the
+    // caption and the event answer travel inside the tag request so a tag
+    // queued by a network drop keeps them; only failures a retry can fix
+    // invite one; a report submitted while the dialog was open stops the
+    // batch; the review step shows which files are done and which failed.
+    const trayIds = new Map();      // File -> tray id
+    const tagged = new Set();       // Files finished (added, already there, queued)
+    const givenUp = new Set();      // Files a retry can't fix (bad file, archived)
+    const reachedRow = new Set();   // tray ids that reached this row in this dialog
+    const status = new Map();       // File -> { ok, text } for the review step
+    let stopped = null;             // { text } once the whole batch was refused
+    const sentReason = !!addReasonPatch.add_reason;
+    const reviewList = (v) => {
+      const files = Array.isArray(v) ? v : (v ? [v] : []);
+      if (!files.some((f) => status.has(f))) return files.length === 1 ? files[0].name
+        : `${files.length} photos: ${files.slice(0, 5).map((f) => f.name).join(", ")}${files.length > 5 ? ` and ${files.length - 5} more` : ""}`;
+      return (
+        <ul className="pstat" data-testid="photo-review-status">
+          {files.map((f, k) => {
+            const st = status.get(f);
+            return (
+              <li key={`${k}-${f.name}`} className={st ? (st.ok ? "ok" : "bad") : ""}>
+                <span className="pn">{f.name}</span>
+                <span className="ps">{st ? st.text : "not sent yet"}</span>
+              </li>
+            );
+          })}
+        </ul>
+      );
+    };
     return {
     title: "Photos", sub: m.row.activity_description, save: "Add photos", saving: "Uploading…",
+    busyCloseText: "Photos are still uploading. Closing this won't stop them, but don't reload or leave the page until they're done.",
     steps: [
       { q: "Add photos", gloss: `Pick one or more photos from this computer (up to ${MAX_BATCH_PHOTOS} at a time). Photos are usually added from your phone.`,
-        fields: [{ k: "pfile", label: "Photos", t: "file", req: 1, multiple: 1 }] },
-      { q: "Add a caption", gloss: "A few words about the photos — used for every photo you picked. You can leave it blank.",
+        fields: [{ k: "pfile", label: "Photos", t: "file", req: 1, multiple: 1, fmt: reviewList,
+          check: (v) => (Array.isArray(v) && v.length > MAX_BATCH_PHOTOS
+            ? `Pick at most ${MAX_BATCH_PHOTOS} photos at a time. You picked ${v.length}.` : null) }] },
+      { q: "Add a caption", gloss: "A few words about the photos — used for every photo you picked. You can leave it blank. Photos already on this report keep their caption.",
         fields: [{ k: "cap", label: "Caption", t: "text", ph: "A few words about the photos" }] },
       { q: "Tag these photos — optional", optional: 1, gloss: "Helps the office file them. Skip if you're not sure.",
         fields: [{ k: "pevent", label: "What was happening in the photos?", mini: "(the event they belong to)", t: "choice", opts: OPT.photoEvent },
@@ -1004,77 +1041,144 @@ export default function DrGuidedDesktop({
     ],
     onSave: async (a) => {
       if (needReason()) throw new Error("reason");
+      if (stopped) { toast.error(stopped.text); throw new Error("stopped"); }
       const all = (Array.isArray(a.pfile) ? a.pfile : (a.pfile ? [a.pfile] : []));
       if (all.length > MAX_BATCH_PHOTOS) {
         toast.error(`Pick at most ${MAX_BATCH_PHOTOS} photos at a time.`);
         throw new Error("too many");
       }
-      const files = all.filter((f) => !tagged.has(f));
+      const files = all.filter((f) => !tagged.has(f) && !givenUp.has(f));
+      if (!files.length) {
+        toast.error("None of these photos can be added. Go back to pick other photos.");
+        throw new Error("nothing left");
+      }
       const photoClass = a.pclass || "progress";
+      const eventType = a.pevent || null;
       const cap = (a.cap || "").trim();
       const n = files.length;
-      let added = 0, queued = 0, capFailed = 0;
+      const counts = { added: 0, sameInBatch: 0, already: 0, queued: 0, tagWaiting: 0, capFailed: 0 };
       const failed = [];
+      let stop = null;
       const progressId = n > 1 ? toast.loading(`Uploading photo 1 of ${n}…`) : null;
-      for (let k = 0; k < n; k++) {
-        const file = files[k];
-        if (progressId) toast.loading(`Uploading photo ${k + 1} of ${n}…`, { id: progressId });
-        let blob = file;
-        try { blob = await compressImage(file); } catch (e) { blob = file; }
-        try {
-          if (!trayIds.has(file)) {
-            const fd = new FormData();
-            fd.append("file", blob, file.name || "photo.jpg");
-            fd.append("project_id", project.id);
-            fd.append("capture_source", "manual_upload");
-            const up = await api.post(`/photo-tray`, fd, { headers: { "Content-Type": "multipart/form-data" } });
-            trayIds.set(file, up.data.id);
-          }
-          const tag = await api.post(`/photo-tags`, {
-            tray_photo_id: trayIds.get(file), daily_report_id: id,
-            daily_report_activity_id: m.row.id, photo_class: photoClass, ...addReasonPatch,
-          });
-          tagged.add(file);
-          if (tag?.data?._offline) { queued += 1; continue; }
-          added += 1;
-          if (cap && tag?.data?.id) {
-            // On a submitted report the caption is a change too: it needs
-            // the reason, and a refusal is counted instead of swallowed.
-            try {
-              await api.patch(`/photos/${tag.data.id}`, { caption: cap, ...editReasonPatch });
-            } catch (e) { capFailed += 1; }
-          }
-        } catch (e) {
-          // Full offline queue ONLY when the tray upload itself never landed —
-          // if the tray already has the bytes, queueing the blob again would
-          // produce a duplicate photo on reconnect.
-          if (!e?.response && !trayIds.has(file)) {
-            await queuePhoto({
-              blob, mimeType: blob.type || file.type || "image/jpeg",
-              dailyReportId: id, projectId: project.id,
-              activityRowId: m.row.id, taskId: m.row.schedule_activity_id,
-              caption: cap || null, photoClass,
+      const releaseLeave = guardLeavePage();
+      const done = (file, text) => { tagged.add(file); status.set(file, { ok: true, text }); };
+      try {
+        for (let k = 0; k < n; k++) {
+          const file = files[k];
+          if (progressId) toast.loading(`Uploading photo ${k + 1} of ${n}…`, { id: progressId });
+          let blob = file;
+          try { blob = await compressImage(file); } catch (e) { blob = file; }
+          try {
+            if (!trayIds.has(file)) {
+              const fd = new FormData();
+              fd.append("file", blob, file.name || "photo.jpg");
+              fd.append("project_id", project.id);
+              fd.append("capture_source", "manual_upload");
+              const up = await api.post(`/photo-tray`, fd, { headers: { "Content-Type": "multipart/form-data" } });
+              trayIds.set(file, up.data.id);
+            }
+            const trayId = trayIds.get(file);
+            // The server gave this file the same tray entry as a photo that
+            // already reached this row in this dialog: it is one photo.
+            if (reachedRow.has(trayId)) {
+              counts.sameInBatch += 1;
+              done(file, "same as another photo in this batch");
+              continue;
+            }
+            const tag = await api.post(`/photo-tags`, {
+              tray_photo_id: trayId, daily_report_id: id,
+              daily_report_activity_id: m.row.id, photo_class: photoClass,
+              ...(cap ? { caption: cap } : {}),
+              ...(eventType ? { event_type: eventType } : {}),
+              ...addReasonPatch,
             });
-            tagged.add(file);
-            queued += 1;
-            continue;
+            reachedRow.add(trayId);
+            const outcome = tagOutcome(tag?.data);
+            if (outcome === "tag_waiting") {
+              // The caption and event ride inside the queued request.
+              counts.tagWaiting += 1;
+              done(file, "uploaded, will be added once the connection is back");
+              continue;
+            }
+            if (outcome === "already") {
+              counts.already += 1;
+              done(file, "already on this report (left as it was)");
+              continue;
+            }
+            counts.added += 1;
+            done(file, "added");
+            // Older server: the caption wasn't stored with the tag. Save it
+            // separately (on a submitted report it needs the reason, and a
+            // refusal is counted instead of swallowed).
+            const storedCap = tag?.data?.caption ?? tag?.data?.tag_caption;
+            if (cap && tag?.data?.id && (storedCap === undefined || storedCap === null || storedCap === "")) {
+              try {
+                await api.patch(`/photos/${tag.data.id}`, { caption: cap, ...editReasonPatch });
+              } catch (e) {
+                counts.capFailed += 1;
+                status.set(file, { ok: true, text: "added, without the caption" });
+              }
+            }
+          } catch (e) {
+            // Full offline queue ONLY when the tray upload itself never landed —
+            // if the tray already has the bytes, queueing the blob again would
+            // produce a duplicate photo on reconnect.
+            if (!e?.response && !trayIds.has(file)) {
+              try {
+                await queuePhoto({
+                  blob, mimeType: blob.type || file.type || "image/jpeg",
+                  dailyReportId: id, projectId: project.id,
+                  activityRowId: m.row.id, taskId: m.row.schedule_activity_id,
+                  caption: cap || null, photoClass,
+                  eventType, editReason: addReasonPatch.add_reason || null,
+                });
+                counts.queued += 1;
+                done(file, "saved on this device, will upload once the connection is back");
+                continue;
+              } catch (qe) {
+                const reason = /25\s?MB|too large/i.test(String(qe?.message || ""))
+                  ? "the file is over 25 MB" : "the connection dropped and it couldn't be saved on this device";
+                failed.push({ name: file.name, reason, retry: !/25 MB/.test(reason) });
+                status.set(file, { ok: false, text: `could not be added: ${reason}` });
+                if (/25 MB/.test(reason)) givenUp.add(file);
+                continue;
+              }
+            }
+            const cls = classifyPhotoError(e, { sentReason });
+            if (cls.stopBatch) { stop = { e, cls }; break; }
+            const reason = failureReason(e, cls.kind);
+            failed.push({ name: file.name, reason, retry: cls.retry });
+            status.set(file, { ok: false, text: `could not be added: ${reason}` });
+            if (!cls.retry) givenUp.add(file);
           }
-          failed.push({ file, err: e });
         }
+      } finally {
+        if (progressId) toast.dismiss(progressId);
+        releaseLeave();
       }
-      if (progressId) toast.dismiss(progressId);
-      if (added || queued) { touch(m.row.id); reload(); }
-      const plural = (c, w) => `${c} ${w}${c === 1 ? "" : "s"}`;
-      if (added) {
-        toast.success(n === 1 && !capFailed ? "Photo added."
-          : `${plural(added, "photo")} added${capFailed ? ` (${capFailed} without the caption)` : ""}.`);
-      }
-      if (queued) {
-        toast.success(`${plural(queued, "photo")} saved on this device — ${queued === 1 ? "it" : "they"} will upload when you reconnect.`);
+      const didSomething = counts.added + counts.sameInBatch + counts.already + counts.queued + counts.tagWaiting;
+      if (didSomething) { touch(m.row.id); reload(); }
+      const okText = dialogResultText(n, counts);
+      if (okText) toast.success(okText);
+      if (stop) {
+        // The same refusal would hit every photo left (the report was just
+        // submitted, the role can't add, the reason was refused): stop here
+        // instead of sending the rest or inviting a retry that can't work.
+        const text = stoppedBatchText(stop.e, stop.cls.kind);
+        stopped = { text };
+        for (const f of files) {
+          if (!status.has(f)) status.set(f, { ok: false, text: "not added" });
+        }
+        toast.error(text);
+        if (stop.cls.kind === "locked_now") reload();
+        throw stop.e;
       }
       if (failed.length) {
-        toast.error(`${plural(failed.length, "photo")} could not be added: ${fmtErr(failed[0].err, "Add photo")}. Press Save to try ${failed.length === 1 ? "it" : "them"} again.`);
-        throw failed[0].err;
+        toast.error(failedText(failed));
+        // Keep the dialog open (with the done/failed list on the review
+        // step) when a retry can help, or when nothing at all was added so
+        // the super can go back and pick other photos.
+        if (failed.some((f) => f.retry) || !didSomething) throw new Error("some photos failed");
       }
     },
     };
@@ -1664,8 +1768,9 @@ export default function DrGuidedDesktop({
             <div className="rl">Notes</div>
             <div className="rc">
               <ActivityNoteField value={r.notes} testid={`drgx-act-note-${r.id}`} className="gi"
-                disabled={locked && !lockedReasonOk}
-                disabledHint="Enter the edit reason at the top to change this note"
+                disabled={viewOnly || (locked && !lockedReasonOk)}
+                disabledHint={viewOnly ? "View only: you can't change this note"
+                  : "Enter the edit reason at the top to change this note"}
                 onSave={saveNote(r)} />
             </div>
             <div className="ra" />

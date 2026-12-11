@@ -337,6 +337,14 @@ main.drgx-host{overflow:visible!important}
 .drgx .sumrow:last-child{border-bottom:0}
 .drgx .sumrow .sl{color:var(--muted);width:215px;flex:none;font-weight:600;font-size:14px}
 .drgx .sumrow .sv{flex:1;font-weight:600;min-width:0;overflow-wrap:anywhere}
+/* Photo dialog review after a partial save: each picked file with what
+   happened to it (12/11/2026). */
+.drgx .pstat{list-style:none;margin:0;padding:0;max-height:240px;overflow:auto}
+.drgx .pstat li{display:flex;gap:10px;align-items:baseline;padding:3px 0;font-size:14px}
+.drgx .pstat .pn{flex:1;min-width:0;overflow-wrap:anywhere}
+.drgx .pstat .ps{flex:none;max-width:60%;font-weight:500;color:var(--muted);text-align:right}
+.drgx .pstat li.ok .ps{color:var(--done-fg)}
+.drgx .pstat li.bad .ps{color:var(--open-fg)}
 .drgx .sedit{border:0;background:none;color:var(--brand-primary-strong);text-decoration:underline;
   font-size:14px;font-weight:600;cursor:pointer;padding:4px 2px}
 

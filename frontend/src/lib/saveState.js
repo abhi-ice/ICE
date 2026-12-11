@@ -62,7 +62,8 @@ const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
  *  held    - changes kept on this device that will not sync on their own
  *  saving  - changes being sent right now
  *  failed  - the last change was not saved
- * Returns { tone: "saved" | "saving" | "pending" | "offline" | "failed", text, title }.
+ * Returns { tone: "saved" | "saving" | "pending" | "offline" | "failed", text, short, title }.
+ * `short` is the phone top bar's compact label (empty when all is saved).
  */
 export function describeSaveState({ online = true, pending = 0, held = 0, saving = 0, failed = false } = {}) {
   const p = Math.max(0, Number(pending) || 0);
@@ -70,26 +71,29 @@ export function describeSaveState({ online = true, pending = 0, held = 0, saving
   if (!online) {
     return p > 0
       ? { tone: "offline", text: `Offline · ${plural(p, "change", "changes")} waiting to sync`,
+        short: `Offline · ${p} to sync`,
         title: "You're offline. Your changes are saved on this device and sync when you reconnect." }
-      : { tone: "offline", text: "Offline",
+      : { tone: "offline", text: "Offline", short: "Offline",
         title: "You're offline. New changes are saved on this device and sync when you reconnect." };
   }
   if (saving > 0) {
-    return { tone: "saving", text: "Saving…", title: "Your latest change is being saved." };
+    return { tone: "saving", text: "Saving…", short: "Saving…", title: "Your latest change is being saved." };
   }
   if (failed) {
-    return { tone: "failed", text: "A change was not saved",
+    return { tone: "failed", text: "A change was not saved", short: "Not saved",
       title: "Your last change was not saved. Check the message on screen and try again." };
   }
   if (h > 0) {
     return { tone: "failed", text: `${plural(h, "change", "changes")} not sent`,
+      short: `${h} not sent`,
       title: "Some changes are kept on this device and were not sent. See the message on screen." };
   }
   if (p > 0) {
     return { tone: "pending", text: `${plural(p, "change", "changes")} waiting to sync`,
+      short: `${p} to sync`,
       title: "These changes are saved on this device and are being sent now." };
   }
-  return { tone: "saved", text: "All changes saved", title: "Your work is saved automatically." };
+  return { tone: "saved", text: "All changes saved", short: "", title: "Your work is saved automatically." };
 }
 
 async function countWaiting() {
@@ -100,6 +104,8 @@ async function countWaiting() {
     const c = await sync.getPendingSyncCounts(null);
     pending += c.total || 0;
     held += (sync.getHeldRequests() || []).length;
+    // Photos kept on this device (for example waiting for an edit reason).
+    held += c.heldPhotos || 0;
   } catch { /* ignore */ }
   try {
     const notes = await import("./drNoteQueue");
@@ -126,11 +132,11 @@ export function useSaveState() {
         ...waiting,
         ...getSaveActivity(),
       });
-      setState((cur) => (cur.text === next.text && cur.tone === next.tone ? cur : next));
+      setState((cur) => (cur.text === next.text && cur.tone === next.tone && cur.short === next.short ? cur : next));
     };
     refresh();
     const events = [SAVE_STATE_EVENT, "ice-offline-queue-changed", "online", "offline",
-      "ice-offline-held", "ice-offline-release-held"];
+      "ice-offline-held", "ice-offline-release-held", "ice-offline-photos-need-reason"];
     events.forEach((n) => window.addEventListener(n, refresh));
     const t = setInterval(refresh, 5000);
     return () => {

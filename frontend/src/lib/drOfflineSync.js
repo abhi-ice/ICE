@@ -222,6 +222,56 @@ const HELD_CODES = [NOT_REPORT_AUTHOR_CODE, REPORT_NOT_DRAFT_CODE];
 export const HELD_EVENT = "ice-offline-held";
 export const RELEASE_HELD_EVENT = "ice-offline-release-held";
 
+// Missing edit reason (12/11/2026). A save added to a submitted or approved
+// report needs a reason of at least 10 characters; the server refuses one
+// without it with
+//   422 {"detail": "Give a reason of at least 10 characters for adding to a
+//        submitted report."}
+// (or a validation error on the add_reason field). Retrying the same save
+// never helps, but it is not lost either: the photo queue holds it on the
+// device until the person opens the report and gives a reason
+// (lib/drPhotoQueue sendHeldPhotosWithReason).
+export const REASON_REQUIRED_CODES = ["edit_reason_required", "reason_required"];
+const REASON_REQUIRED_RE = /^give a reason of at least \d+ characters/i;
+const REASON_FIELDS = ["add_reason", "edit_reason", "reason"];
+
+export function isReasonRequiredRejection(err) {
+  const resp = err?.response;
+  if (!resp || resp.status !== 422) return false;
+  const d = resp.data;
+  if (!d || typeof d !== "object") return false;
+  if (REASON_REQUIRED_CODES.includes(d.code)) return true;
+  if (typeof d.detail === "string" && REASON_REQUIRED_RE.test(d.detail.trim())) return true;
+  const errs = Array.isArray(d.errors) ? d.errors : (Array.isArray(d.detail) ? d.detail : []);
+  return errs.some((x) => Array.isArray(x?.loc) && x.loc.some((l) => REASON_FIELDS.includes(l)));
+}
+
+// A queued photo request (POST /photo-tags or /photo-tray/attach-to-dr)
+// refused for a missing reason is held in this queue with this code, the
+// same code the photo queue uses (lib/drPhotoQueue NEEDS_REASON_CODE), and
+// the page is told with the photo queue's event, so the report screen's
+// "give a reason" banner sends both kinds (12/11/2026 review: the file had
+// reached the server but its tag request was dropped).
+export const NEEDS_REASON_HELD_CODE = "needs_reason";
+export const PHOTOS_NEED_REASON_EVENT = "ice-offline-photos-need-reason";
+const PHOTO_LANDING_RE = /\/photo-(tags|tray\/attach-to-dr)\/?(\?|$)/;
+
+/** True for a queued request that puts a photo on a daily report. */
+export function isPhotoLandingRequest(req) {
+  return String(req?.method || "").toUpperCase() === "POST"
+    && PHOTO_LANDING_RE.test(String(req?.url || ""));
+}
+
+function heldCodeOf(r) {
+  return r?.held && typeof r.held === "object" ? r.held.code || null : null;
+}
+
+function requestReportId(r) {
+  const d = r?.data;
+  const id = d && typeof d === "object" ? d.daily_report_id : null;
+  return typeof id === "string" ? resolveOfflineId(id) : null;
+}
+
 export function isRoleReadOnlyRejection(err) {
   const resp = err?.response;
   const d = resp?.data;
@@ -362,7 +412,9 @@ export function releaseHeldSaves() {
   const q = readQueue();
   let changed = false;
   const out = q.map((r) => {
-    if (r.held && belongsToCurrentUser(r, owner)) {
+    // Photos waiting for a reason stay held: sending them again without one
+    // is refused again (they go with releaseRequestsWithReason).
+    if (r.held && belongsToCurrentUser(r, owner) && heldCodeOf(r) !== NEEDS_REASON_HELD_CODE) {
       changed = true;
       const rest = { ...r };
       delete rest.held;
@@ -372,6 +424,48 @@ export function releaseHeldSaves() {
   });
   if (changed) writeQueue(out);
   try { window.dispatchEvent(new Event(RELEASE_HELD_EVENT)); } catch { /* non-window env */ }
+}
+
+/** The signed-in user's queued photo requests held for a missing reason,
+ *  optionally for one daily report. */
+export function getRequestsNeedingReason(dailyReportId = null) {
+  const want = dailyReportId ? resolveOfflineId(dailyReportId) : null;
+  return getHeldRequests().filter((r) => heldCodeOf(r) === NEEDS_REASON_HELD_CODE
+    && (!want || requestReportId(r) === want));
+}
+
+/**
+ * Put the reason the person just gave on their queued photo requests held
+ * for a missing reason (one report, or all when no id), release them and,
+ * with `api`, send them. Waits for a drain already running first: that
+ * drain writes back its own copy of the queue, which would put the hold
+ * back. Returns { released, sent, left } (left = still held after sending).
+ */
+export async function releaseRequestsWithReason(dailyReportId, reason, api = null) {
+  const r0 = typeof reason === "string" ? reason.trim().slice(0, 500) : "";
+  if (!r0) return { released: 0, sent: 0, left: 0 };
+  if (!getRequestsNeedingReason(dailyReportId).length) return { released: 0, sent: 0, left: 0 };
+  while (_drainInFlight) {
+    try { await _drainInFlight; } catch { /* ignore */ }
+  }
+  // From here to drainOfflineQueue below nothing awaits, so no other drain
+  // can start with the old (held) copy of these entries.
+  const ids = new Set(getRequestsNeedingReason(dailyReportId).map((r) => r.id));
+  if (!ids.size) return { released: 0, sent: 0, left: 0 };
+  const q = readQueue().map((r) => {
+    if (!ids.has(r.id)) return r;
+    const rest = { ...r };
+    delete rest.held;
+    delete rest.nextTryAt;
+    rest.data = { ...(r.data && typeof r.data === "object" ? r.data : {}), add_reason: r0 };
+    return rest;
+  });
+  writeQueue(q);
+  if (!api) return { released: ids.size, sent: 0, left: 0 };
+  try { await drainOfflineQueue(api); } catch { /* counted below */ }
+  const after = readQueue().filter((r) => ids.has(r.id));
+  const left = after.filter((r) => heldCodeOf(r) === NEEDS_REASON_HELD_CODE).length;
+  return { released: ids.size, sent: ids.size - after.length, left };
 }
 
 // ---------------------------------------------------------------------------
@@ -550,6 +644,12 @@ export async function getPendingSyncCounts(dailyReportId = null) {
     counts.voice = (await listPending(dailyReportId)).filter((r) => !r.held).length;
   } catch { /* ignore */ }
   counts.total = counts.requests + counts.photos + counts.voice;
+  // Held saves of every queue (kept on this device, not sent on their own):
+  // the top bar says "not sent" for these instead of "all saved".
+  try {
+    const { listPendingPhotos } = await import("./drPhotoQueue");
+    counts.heldPhotos = (await listPendingPhotos(dailyReportId)).filter((r) => r.held).length;
+  } catch { counts.heldPhotos = 0; }
   return counts;
 }
 
@@ -678,6 +778,8 @@ async function _drainQueueOnce(api) {
   };
 
   const keep = [];
+  // Photo requests held this drain for a missing reason, per report.
+  const needReason = new Map();
   // Set when an unowned save got a role_read_only refusal ("wait"): the
   // rest of the queue is kept as it is for someone who may change reports.
   let stopDrain = false;
@@ -767,6 +869,21 @@ async function _drainQueueOnce(api) {
       // minutes of downtime or a logged-out tab and silently lose a day's
       // records. retryCount is informational only (mirrors drPhotoQueue's
       // policy); only a DEFINITIVE server rejection drops.
+      // 12/11/2026: a photo's tag (or attach) refused because the report
+      // was submitted and no reason came with it. Retrying never helps and
+      // dropping it leaves the photo off the report: hold it until the
+      // person gives a reason on the report screen.
+      if (isReasonRequiredRejection(e) && isPhotoLandingRequest(req)) {
+        keep.push({
+          ...req, id: raw.id,
+          retryCount: (raw.retryCount || 0) + 1,
+          lastError: e?.response?.data?.detail || "reason needed",
+          held: { code: NEEDS_REASON_HELD_CODE, at: new Date().toISOString() },
+        });
+        const key = requestReportId(req) || "";
+        needReason.set(key, (needReason.get(key) || 0) + 1);
+        continue;
+      }
       const action = rejectionAction(e, raw, owner);
       if (action === "wait") {
         // Unowned save refused for the signed-in read-only role: keep it
@@ -837,6 +954,15 @@ async function _drainQueueOnce(api) {
   } catch {
     writeQueue(finalQueue);
   }
+  if (needReason.size) {
+    try {
+      const dailyReportIds = [...needReason.keys()].filter(Boolean);
+      const count = [...needReason.values()].reduce((a, b) => a + b, 0);
+      window.dispatchEvent(new CustomEvent(PHOTOS_NEED_REASON_EVENT, {
+        detail: { dailyReportIds, count },
+      }));
+    } catch { /* non-window env */ }
+  }
   if (remapGrew) {
     // Wake the photo/voice IndexedDB queues — they may hold rows keyed to a
     // provisional DR id that just became resolvable.
@@ -902,4 +1028,25 @@ export function installOfflineInterceptor(apiClient) {
   window.addEventListener("online", () => {
     drainOfflineQueue(apiClient).catch(() => { /* swallow */ });
   });
+  // 12/11/2026 (m4): a save queued by a short network blip while the
+  // browser stayed online used to wait for the 60-second heartbeat or the
+  // next page load. Retry sooner: every 30 seconds while something is
+  // waiting, and when the person comes back to the tab.
+  const drainIfWaiting = () => {
+    try {
+      if (typeof navigator !== "undefined" && !navigator.onLine) return;
+      if (getQueueSize() > 0) drainOfflineQueue(apiClient).catch(() => {});
+    } catch { /* ignore */ }
+  };
+  try {
+    const t = setInterval(drainIfWaiting, 30000);
+    if (t && typeof t.unref === "function") t.unref();
+  } catch { /* ignore */ }
+  try {
+    if (typeof document !== "undefined" && document.addEventListener) {
+      document.addEventListener("visibilitychange", () => {
+        if (document.visibilityState === "visible") drainIfWaiting();
+      });
+    }
+  } catch { /* no document */ }
 }

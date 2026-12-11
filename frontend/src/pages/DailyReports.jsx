@@ -26,7 +26,10 @@ import { loadPhotoFile, loadViewable } from "../lib/photoBlob";
 // Round 5 (2026-07-06): STATIC imports — the old lazy require() left the
 // offline photo queue unreachable if the require ever failed, turning an
 // offline photo into "Photo upload failed" instead of a local save.
-import { queuePhoto, listPendingPhotos } from "../lib/drPhotoQueue";
+import {
+  queuePhoto, listPendingPhotos, listPhotosNeedingReason, sendHeldPhotosWithReason,
+  describePhotoBatchResult, needsReasonMessage, NEEDS_REASON_EVENT, NEEDS_REASON_CODE,
+} from "../lib/drPhotoQueue";
 // Client-side photo compression — a 10MB phone photo becomes ~0.5MB before
 // upload, so "Add photo" feels instant on site connectivity.
 import { compressImage, compressImages } from "../lib/imageCompress";
@@ -1386,6 +1389,7 @@ function DailyReportDetail({ id, intakeMode = "manual", onBack }) {
   const USE_GUIDED_DESKTOP = true;
   if (USE_GUIDED_DESKTOP) {
     return (
+      <>
       <DrGuidedDesktop
         id={id}
         report={report}
@@ -1417,6 +1421,11 @@ function DailyReportDetail({ id, intakeMode = "manual", onBack }) {
         queueSize={queueSize}
         changedAfterApproval={bundle.changed_after_approval}
       />
+      {/* 12/11/2026 (QA M1): photos kept on this device for a missing
+          reason. Floating, so the desktop layout does not move; renders
+          nothing when there are none. */}
+      <HeldPhotosBanner dailyReportId={id} onSent={reload} floating testid="dr-desktop-held-photos" />
+      </>
     );
   }
 
@@ -4983,6 +4992,9 @@ function PhotosPanel({ rows, dailyReportId, projectId, locked, reload }) {
             dailyReportId,
             projectId,
             photoClass: "progress",
+            // 12/11/2026 (QA M1): a submitted report needs the reason on
+            // the replay too, or the server refuses the photo.
+            editReason: locked ? (addReason || "").trim() : null,
           });
         } catch (qe) {
           // Real reason (25MB cap / session memory full) — not a vague fail.
@@ -5689,6 +5701,25 @@ function CheckField({ label, value, onChange, disabled, testid }) {
 }
 
 // Surface backend errors as helpfully as possible — never "Load failed".
+// 12/11/2026: true for the "ask for edit access" refusal handled by
+// handleLockedAddError, without showing anything.
+function handleLockedAddErrorQuiet(e) {
+  const d = e?.response?.data?.detail;
+  return e?.response?.status === 403 && !!d && typeof d === "object" && d.error === "edit_request_required";
+}
+
+// The server's own reason for one refused photo, in plain words.
+function photoErrorReason(e) {
+  const r = e?.response;
+  if (!r) return e?.message || "no connection";
+  const d = r.data?.detail;
+  if (typeof d === "string" && d.length < 200 && !/</.test(d)) return d;
+  if (d && typeof d === "object" && typeof d.message === "string") return d.message;
+  if (r.status === 413) return "the photo is too large (use photos under 25 MB)";
+  if (r.status >= 500) return "the server had a problem; try again";
+  return "the server refused it";
+}
+
 function formatErr(e, action = "Action") {
   const r = e.response;
   if (!r) return `${action} failed: ${e.message || "network error"}`;
@@ -5815,6 +5846,9 @@ function GuidedDrFlow({
   // everyone else), so nobody else is shown the Approve button.
   const canApprove = ["admin", "pm"].includes((getUser()?.role || "").toLowerCase());
   const [queueCount, setQueueCount] = useState(0);
+  // Photos kept on this phone for this report (12/11/2026, QA m11): shown
+  // on their activity screen as "waiting" tiles so nobody re-takes them.
+  const [queuedPhotos, setQueuedPhotos] = useState([]);
   // Locked-DR (spec B / v7 spec #5): ONE reason, entered once on any
   // activity screen, unlocks EVERYTHING on that activity — it feeds
   // edit_reason on grid PATCHes, add_reason on photo tags, AND is carried
@@ -5824,6 +5858,14 @@ function GuidedDrFlow({
   const lockedReasonOk = isFlowReasonValid(lockedReason);
   // Per-activity photo upload busy flag.
   const [photoBusy, setPhotoBusy] = useState(false);
+  // 12/11/2026 (QA m5): warn before leaving the page while photos are still
+  // uploading — closing or reloading mid-batch used to drop the rest.
+  useEffect(() => {
+    if (!photoBusy) return undefined;
+    const warn = (e) => { e.preventDefault(); e.returnValue = ""; return ""; };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [photoBusy]);
   // Screen changes reset scroll so each step starts at its title. (spec #6:
   // the big-% readout above the slider was removed; EodSlider's own compact
   // right-side value is the live readout now.)
@@ -5892,8 +5934,11 @@ function GuidedDrFlow({
       setVoiceNotePending((noteClips || []).length);
     } catch { /* ignore */ }
     try {
-      const pend = await listPendingPhotos(id);
-      total += (pend || []).length;
+      const pend = (await listPendingPhotos(id)) || [];
+      // Held photos (waiting for a reason) do not sync on their own; the
+      // banner above the screen asks for the reason instead.
+      total += pend.filter((r) => !r.held).length;
+      setQueuedPhotos(pend);
     } catch { /* ignore */ }
     setQueueCount(total);
     // Child-id sets come from the live bundle props — refresh when they change.
@@ -6154,16 +6199,31 @@ function GuidedDrFlow({
       return;
     }
     setPhotoBusy(true);
+    const reason = locked ? lockedReason.trim() : null;
     // Offline queue (spec F.4): a network failure (no err.response) means we're
     // offline — stash the bytes in lib/drPhotoQueue so they upload + tag to
     // this activity on reconnect, instead of silently losing the photo. Any
     // other error (validation / locked-add / server reject) still surfaces.
-    let tagged = 0;
-    let queued = 0;
-    let memOnly = 0;
-    let hardErr = null;
+    // 12/11/2026 (QA M1/M2/m1/m4/m7): count honestly. A file the server
+    // matched to a photo already on this row (or to another photo in this
+    // batch) is not "added"; a photo kept on the device says whether it is
+    // waiting to send (online) or waiting for a connection (offline); every
+    // failed file is named; and the queued copy carries the edit reason.
+    let added = 0;
+    let duplicates = 0;
+    let waiting = 0;
+    let savedOffline = 0;
+    let memoryOnly = 0;
+    const failed = [];
+    let lockedAddErr = null;
+    const seenTrayIds = new Set();
+    const keptOnDevice = () => {
+      if (typeof navigator !== "undefined" && navigator.onLine === false) savedOffline += 1;
+      else waiting += 1;
+    };
     try {
       for (const rawFile of files) {
+        const name = rawFile?.name || "photo";
         // Compress BEFORE upload/queue: a 10MB phone photo becomes ~0.5MB, so
         // the upload is near-instant and the offline queue stays small. Any
         // compression failure falls back to the original bytes.
@@ -6175,15 +6235,21 @@ function GuidedDrFlow({
           fd.append("capture_source", "manual_upload");
           const r = await api.post(`/photo-tray`, fd, { headers: { "Content-Type": "multipart/form-data" } });
           const trayId = r.data?.id;
-          if (!trayId) continue;
-          await api.post(`/photo-tags`, {
+          if (!trayId) { failed.push({ name, reason: "the server did not accept it" }); continue; }
+          if (seenTrayIds.has(trayId)) { duplicates += 1; continue; }
+          seenTrayIds.add(trayId);
+          const tag = await api.post(`/photo-tags`, {
             tray_photo_id: trayId,
             daily_report_id: id,
             daily_report_activity_id: row.id,
             photo_class: "progress",
-            ...(locked ? { add_reason: lockedReason.trim() } : {}),
+            ...(reason ? { add_reason: reason } : {}),
           });
-          tagged += 1;
+          // The tag request was kept on this device by the offline queue
+          // (network blip after the file reached the server).
+          if (tag?.data?._offline) { keptOnDevice(); continue; }
+          if (tag?.data?.already_tagged === true) duplicates += 1;
+          else added += 1;
         } catch (e) {
           // No response object => network/offline. Never lose the photo:
           // queue it (tagged to THIS activity) for a reconnect drain.
@@ -6202,37 +6268,39 @@ function GuidedDrFlow({
                 // report whose provisional row ids never reach the server.
                 taskId: row.schedule_activity_id || null,
                 photoClass: "progress",
+                // The reason goes with the queued photo: without it a
+                // submitted report refuses the photo when it syncs.
+                editReason: reason,
               });
-              if (rec && rec._memoryOnly) memOnly += 1;
-              else queued += 1;
-              continue;
+              if (rec && rec._memoryOnly) memoryOnly += 1;
+              else keptOnDevice();
             } catch (qe) {
               // Surface the REAL reason (25MB cap / memory full) — not the
               // original network error, which read as an offline bug.
-              hardErr = qe;
-              continue;
+              failed.push({ name, reason: qe?.message || "it could not be saved on this device" });
             }
+            continue;
           }
-          hardErr = e;
+          // "Ask for edit access": every other file would be refused the
+          // same way. Stop here, like the desktop dialog does, and show only
+          // that message (12/11/2026 review).
+          if (handleLockedAddErrorQuiet(e)) { lockedAddErr = e; break; }
+          failed.push({ name, reason: photoErrorReason(e) });
         }
       }
     } finally { setPhotoBusy(false); }
-    if (queued > 0) {
-      toast(`${queued} photo${queued === 1 ? "" : "s"} saved — will upload when you reconnect.`);
+    if (added > 0 || duplicates > 0) reload();
+    if (waiting > 0 || savedOffline > 0 || memoryOnly > 0) refreshQueueCount();
+    // The edit-request case keeps its own message (how to ask for edits);
+    // the summary only adds what happened to the files before it, if any.
+    if (lockedAddErr) {
+      handleLockedAddError(lockedAddErr, "photo");
+      if (!(added || duplicates || waiting || savedOffline || memoryOnly || failed.length)) return;
     }
-    if (memOnly > 0) {
-      // Storage was blocked; the photo lives in session memory only — an
-      // honest warning, not the usual "saved" promise (a reload loses it).
-      toast.error(`${memOnly} photo${memOnly === 1 ? "" : "s"} saved for THIS SESSION only — keep the app open until you reconnect.`);
-    }
-    if (tagged > 0) { reload(); toast.success(`${tagged} photo${tagged === 1 ? "" : "s"} added.`); }
-    if (hardErr) {
-      if (!handleLockedAddError(hardErr, "photo")) {
-        toast.error(formatErr(hardErr, "Photo upload"));
-      }
-    } else if (tagged === 0 && queued === 0 && memOnly === 0) {
-      toast.error("Upload failed — try again.");
-    }
+    const summary = describePhotoBatchResult({ added, duplicates, waiting, savedOffline, memoryOnly, failed });
+    if (summary.tone === "error") toast.error(summary.text, { duration: 15000 });
+    else if (summary.tone === "success") toast.success(summary.text);
+    else toast(summary.text);
   };
 
   // One crew chip (activity screens and the "not tied to an activity"
@@ -6376,6 +6444,10 @@ function GuidedDrFlow({
           <div className="dr-flow-syncchip" data-testid="dr-flow-syncchip">
             <span className="dr-flow-rec-dot" /> {queueCount} item{queueCount === 1 ? "" : "s"} will sync
           </div>
+        )}
+        {!viewOnly && (
+          <HeldPhotosBanner dailyReportId={id} defaultReason={lockedReasonOk ? lockedReason.trim() : ""}
+            onSent={() => { reload(); refreshQueueCount(); }} testid="dr-flow-held-photos-landing" />
         )}
         <div className="dr-flow-hero">
           {/* back-to-list — the landing is the flow's root, so it carries
@@ -6582,6 +6654,10 @@ function GuidedDrFlow({
           {locked && !viewOnly && (
             <LockedReasonCard value={lockedReason} onChange={setLockedReason} status={report.status} />
           )}
+          {!viewOnly && (
+            <HeldPhotosBanner dailyReportId={id} defaultReason={lockedReasonOk ? lockedReason.trim() : ""}
+              onSent={() => { reload(); refreshQueueCount(); }} testid={`dr-flow-held-photos-${screen}`} />
+          )}
           <div className="dr-flow-actname">{r.activity_description || r.activity_code}</div>
           {sectionLabel(r.section_path) && (
             <div className="text-sm opacity-70 -mt-1 mb-1" data-testid="dr-flow-act-section">{sectionLabel(r.section_path)}</div>
@@ -6704,6 +6780,8 @@ function GuidedDrFlow({
               reconciles it in place across Next/Back and a revisited activity
               would show 0 pinned (auto-pin only fires for never-seen ids). */}
           <FlowPhotos key={r.id} dailyReportId={id} photos={taskPhotos}
+            queued={queuedPhotos.filter((q) => q.activityRowId === r.id
+              || (!!q.taskId && q.taskId === r.schedule_activity_id))}
             canAdd={!locked || lockedReasonOk} photoBusy={photoBusy}
             removeReason={lockedStatus && !viewOnly ? (lockedReasonOk ? lockedReason.trim() : "") : null}
             onAddFiles={(files) => uploadActivityPhotos(r, files)} reload={reload} />
@@ -7078,7 +7156,143 @@ function DrFlowExport({ id, report, testidPrefix = "dr-flow-export" }) {
 //    (POST /photo-tray/review lens "combined", GET photo-reviews,
 //    edit/copy/retry/delete) in a full-screen dialog. Fixes the old bug
 //    where the run button vanished after the first photo/review.
-function FlowPhotos({ dailyReportId, photos, canAdd, photoBusy, onAddFiles, reload, removeReason = null }) {
+// A photo kept on this phone that has not reached the report yet
+// (12/11/2026, QA m11): shown beside the saved ones with a "Waiting" label
+// ("Needs reason" when the report was submitted and no reason went with it).
+function FlowQueuedPhotoTile({ rec }) {
+  const [src, setSrc] = useState(null);
+  useEffect(() => {
+    let url = null;
+    try {
+      const blob = rec?.bytes
+        ? new Blob([rec.bytes], { type: rec.mimeType || "image/jpeg" })
+        : rec?.blob;
+      if (blob && typeof URL !== "undefined" && URL.createObjectURL) {
+        url = URL.createObjectURL(blob);
+        setSrc(url);
+      }
+    } catch { /* placeholder */ }
+    return () => { if (url) try { URL.revokeObjectURL(url); } catch { /* ignore */ } };
+  }, [rec]);
+  // Only a photo held for a missing reason says "Needs reason" (the banner
+  // above asks for one). A photo held because someone else started the
+  // report, or it was submitted before it arrived, says "Not sent": a
+  // reason would not help there (12/11/2026 review).
+  const held = !!rec?.held;
+  const needsReason = held && rec?.heldCode === NEEDS_REASON_CODE;
+  const label = needsReason ? "Needs reason" : (held ? "Not sent" : "Waiting");
+  const title = needsReason
+    ? "Kept on this phone. This report was submitted: give a reason to send it."
+    : held
+    ? "Kept on this phone. This report can't take it right now; an admin or project manager can hand the report to you."
+    : (typeof navigator !== "undefined" && navigator.onLine === false
+      ? "Saved on this phone. It will upload when you reconnect."
+      : "Saved on this phone. It is waiting to send and will be sent automatically.");
+  return (
+    <div className="dr-flow-thumb" data-testid={`dr-flow-thumb-queued-${rec.id}`} title={title}
+      style={{ opacity: 0.85 }}>
+      {src ? <img src={src} alt="" /> : <Clock className="h-4 w-4" />}
+      <span style={{
+        position: "absolute", left: 0, right: 0, bottom: 0, fontSize: 9.5, fontWeight: 700,
+        textAlign: "center", padding: "2px 0", color: "#fff",
+        background: held ? "rgba(185,28,28,.85)" : "rgba(180,83,9,.85)",
+      }}>{label}</span>
+    </div>
+  );
+}
+
+// Photos kept on this device because the report was submitted (or
+// approved) and no reason went with them (12/11/2026, QA M1). Says so in
+// plain words and lets the person send them with a reason. Shows nothing
+// when there are none. `floating` pins it to the bottom corner (desktop),
+// so the page layout does not move.
+function HeldPhotosBanner({ dailyReportId, defaultReason = "", onSent, floating = false, testid = "dr-held-photos" }) {
+  const [count, setCount] = useState(0);
+  const [reason, setReason] = useState("");
+  const [sending, setSending] = useState(false);
+  const refresh = useCallback(async () => {
+    if (!dailyReportId) { setCount(0); return; }
+    try { setCount(((await listPhotosNeedingReason(dailyReportId)) || []).length); }
+    catch { setCount(0); }
+  }, [dailyReportId]);
+  useEffect(() => {
+    refresh();
+    const on = () => refresh();
+    window.addEventListener("ice-offline-queue-changed", on);
+    window.addEventListener(NEEDS_REASON_EVENT, on);
+    const t = setInterval(refresh, 15000);
+    return () => {
+      window.removeEventListener("ice-offline-queue-changed", on);
+      window.removeEventListener(NEEDS_REASON_EVENT, on);
+      clearInterval(t);
+    };
+  }, [refresh]);
+  useEffect(() => {
+    if (defaultReason && !reason) setReason(defaultReason);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [defaultReason]);
+  if (count < 1) return null;
+  const ok = isFlowReasonValid(reason);
+  const send = async () => {
+    if (!ok || sending) return;
+    setSending(true);
+    try {
+      const res = await sendHeldPhotosWithReason({ dailyReportId, editReason: reason.trim(), api });
+      const left = ((await listPhotosNeedingReason(dailyReportId)) || []).length;
+      const sent = res?.synced || 0;
+      if (sent > 0) toast.success(`${sent} photo${sent === 1 ? "" : "s"} sent to the report.`);
+      if (left > 0) toast.error(`${left} photo${left === 1 ? " was" : "s were"} still not accepted. Check the reason and try again.`);
+      else if (sent === 0 && typeof navigator !== "undefined" && navigator.onLine === false) {
+        toast("You're offline. The photos will be sent with your reason when you reconnect.");
+      } else if (sent === 0) {
+        // Released but not sent yet (a short network problem): say so
+        // instead of closing the banner with no message.
+        toast("Your reason was saved. The photos will be sent in a moment.");
+      }
+      if (onSent) onSent();
+    } catch (e) {
+      toast.error(e?.message || "The photos could not be sent. Try again.");
+    } finally {
+      setSending(false);
+      refresh();
+    }
+  };
+  const box = (
+    <div className="dr-flow-instr" data-testid={testid} role="alert"
+      style={floating ? undefined : { marginBottom: 10 }}>
+      <div style={{ fontWeight: 600, marginBottom: 6 }}>{needsReasonMessage(count)}</div>
+      <input type="text" value={reason} maxLength={500}
+        onChange={(e) => setReason(e.target.value)}
+        placeholder="Reason for adding these photos (at least 10 characters)"
+        aria-label="Reason for adding these photos"
+        data-testid={`${testid}-reason`}
+        style={{
+          width: "100%", minHeight: 40, padding: "6px 10px", borderRadius: 8,
+          border: "1px solid var(--v4-border)", background: "var(--v4-bg-surface-2)", color: "inherit",
+        }} />
+      <button type="button" disabled={!ok || sending} onClick={send}
+        data-testid={`${testid}-send`}
+        style={{
+          marginTop: 8, minHeight: 40, padding: "6px 14px", borderRadius: 8, fontWeight: 600,
+          background: ok ? "#10b981" : "rgba(148,163,184,.35)", color: "#fff", border: 0,
+          cursor: ok && !sending ? "pointer" : "default",
+        }}>
+        {sending ? "Sending…" : `Send ${count === 1 ? "the photo" : `${count} photos`}`}
+      </button>
+    </div>
+  );
+  if (!floating) return box;
+  return (
+    <div style={{
+      position: "fixed", right: 16, bottom: 16, zIndex: 60, width: 360, maxWidth: "calc(100vw - 32px)",
+      background: "var(--v4-bg-surface, #0f172a)", borderRadius: 12, boxShadow: "0 8px 28px rgba(0,0,0,.35)",
+    }}>
+      {box}
+    </div>
+  );
+}
+
+function FlowPhotos({ dailyReportId, photos, queued = [], canAdd, photoBusy, onAddFiles, reload, removeReason = null }) {
   const photoIds = (photos || []).map((p) => p.id).filter(Boolean);
   const seenRef = useRef(new Set());
   const [pinned, setPinned] = useState(() => new Set(photoIds));
@@ -7212,6 +7426,7 @@ function FlowPhotos({ dailyReportId, photos, canAdd, photoBusy, onAddFiles, relo
           <FlowPhotoTile key={p.id} photo={p} pinned={pinned.has(p.id)} onTogglePin={togglePin}
             onEnlarge={setLightbox} onDelete={deletePhoto} deleting={deletingId === p.id} canEdit={canAdd} />
         ))}
+        {(queued || []).map((q) => <FlowQueuedPhotoTile key={q.id} rec={q} />)}
         {canAdd && (
           <label className="dr-flow-thumb-add" data-testid="dr-flow-photo-add">
             {photoBusy
@@ -7222,7 +7437,7 @@ function FlowPhotos({ dailyReportId, photos, canAdd, photoBusy, onAddFiles, relo
               onChange={(e) => { onAddFiles(Array.from(e.target.files || [])); e.target.value = ""; }} />
           </label>
         )}
-        {!canAdd && photoIds.length === 0 && (
+        {!canAdd && photoIds.length === 0 && !(queued || []).length && (
           <div className="dr-flow-muted-note">No photos on this activity.</div>
         )}
       </div>

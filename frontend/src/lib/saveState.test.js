@@ -53,3 +53,13 @@ describe("save activity counters", () => {
     expect(getSaveActivity().failed).toBe(true);
   });
 });
+
+describe("compact phone label (12/11/2026)", () => {
+  test("short text for each state", () => {
+    expect(describeSaveState({ online: true }).short).toBe("");
+    expect(describeSaveState({ online: true, pending: 3 }).short).toBe("3 to sync");
+    expect(describeSaveState({ online: true, held: 2 }).short).toBe("2 not sent");
+    expect(describeSaveState({ online: false, pending: 1 }).short).toBe("Offline · 1 to sync");
+    expect(describeSaveState({ online: false }).short).toBe("Offline");
+  });
+});

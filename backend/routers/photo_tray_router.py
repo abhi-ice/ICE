@@ -39,7 +39,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, UploadFi
 from database import get_db, tenant_filter
 from auth import require_tenant, require_daily_report_writer
 from audit import write_audit
-from models import (PhotoTray, PhotoTagCreate, EVIDENTIARY_CLASSES,
+from models import (PhotoTray, PhotoTrayUploadResult, PhotoTagCreate, EVIDENTIARY_CLASSES,
                      TenantAiBudgetUpdate,
                      gen_id, utc_now)
 from services.storage import (
@@ -116,14 +116,70 @@ def _extract_image_meta(body: bytes) -> dict:
     return out
 
 
+# HEIC / HEIF photos (iPhone default) are recognised by the "ftyp" box at
+# the start of the file, so they are accepted even where the server has no
+# HEIC decoder installed.
+_HEIF_BRANDS = {
+    b"heic", b"heix", b"hevc", b"hevx", b"heim", b"heis", b"hevm", b"hevs",
+    b"mif1", b"msf1", b"avif", b"avis",
+}
+
+
+def _is_heif(body: bytes) -> bool:
+    if len(body) < 12 or body[4:8] != b"ftyp":
+        return False
+    if body[8:12] in _HEIF_BRANDS:
+        return True
+    # Compatible brands follow the major brand + minor version.
+    try:
+        box_len = int.from_bytes(body[0:4], "big")
+    except Exception:
+        return False
+    end = min(max(box_len, 16), len(body), 256)
+    for i in range(16, end - 3, 4):
+        if body[i:i + 4] in _HEIF_BRANDS:
+            return True
+    return False
+
+
+def _opens_as_image(body: bytes) -> bool:
+    """True when the bytes are a picture (QA 12/11/2026, m8). Only the
+    file header is read, so this is quick even for a 25 MB photo. A very
+    large picture (a "decompression bomb" by pixel count) still counts as
+    an image here; its metadata is skipped later, as before."""
+    if _is_heif(body):
+        return True
+    from PIL import Image, UnidentifiedImageError
+    try:
+        img = Image.open(io.BytesIO(body))
+        try:
+            fmt = img.format
+        finally:
+            img.close()
+        return bool(fmt)
+    except Image.DecompressionBombError:
+        return True
+    except (UnidentifiedImageError, OSError, ValueError, SyntaxError):
+        return False
+    except Exception:
+        return False
+
+
 async def _find_dedup(tenant_id: str, project_id: str,
                        sha256: Optional[str], phash: Optional[str]) -> Optional[dict]:
     """Return an existing tray row that matches on SHA-256 (any time) or
-    pHash within the dedup window. None if no match."""
+    pHash within the dedup window. None if no match.
+
+    Archived entries are skipped (QA 12/11/2026, m2): an archived entry
+    can never be tagged again, so matching it made the same photo
+    impossible to add back. A re-upload of an archived photo now stores
+    a fresh tray entry instead."""
     db = get_db()
+    not_archived = {"$ne": "archived"}
     if sha256:
         existing = await db.photo_tray.find_one(
-            tenant_filter(tenant_id, {"project_id": project_id, "sha256": sha256}),
+            tenant_filter(tenant_id, {"project_id": project_id, "sha256": sha256,
+                                      "status": not_archived}),
             {"_id": 0},
         )
         if existing:
@@ -134,6 +190,7 @@ async def _find_dedup(tenant_id: str, project_id: str,
             tenant_filter(tenant_id, {
                 "project_id": project_id, "phash": phash,
                 "uploaded_at": {"$gte": cutoff},
+                "status": not_archived,
             }),
             {"_id": 0},
         )
@@ -145,7 +202,7 @@ async def _find_dedup(tenant_id: str, project_id: str,
 # ============================================================
 # Upload
 # ============================================================
-@router.post("/photo-tray", response_model=PhotoTray, dependencies=[Depends(require_daily_report_writer)])
+@router.post("/photo-tray", response_model=PhotoTrayUploadResult, dependencies=[Depends(require_daily_report_writer)])
 async def upload_to_tray(
     project_id: str = Form(...),
     capture_source: str = Form("manual_upload"),
@@ -185,6 +242,16 @@ async def upload_to_tray(
         raise HTTPException(413, "Photo exceeds 25MB limit")
     if not body:
         raise HTTPException(400, "Empty file")
+    # QA 12/11/2026 (m8): a file that is not a picture (for example a text
+    # file renamed .jpg) used to be stored and showed as a blank tile.
+    if not await asyncio.to_thread(_opens_as_image, body):
+        name = (file.filename or "").strip()
+        raise HTTPException(
+            422,
+            (f'"{name}" is not a photo. ' if name else "This file is not a photo. ")
+            + "It could not be opened as an image. "
+            "Pick a JPEG, PNG, WebP or HEIC photo.",
+        )
 
     # Day-1 audit findings 39/42: image decode + hashing and the storage
     # upload run in worker threads so a photo upload never freezes the
@@ -192,7 +259,10 @@ async def upload_to_tray(
     meta = await asyncio.to_thread(_extract_image_meta, body)
     dup = await _find_dedup(ctx["tenant_id"], project_id, meta["sha256"], meta["phash"])
     if dup:
-        return PhotoTray(**dup)
+        # QA 12/11/2026 (M2): tell the caller this is an EXISTING entry (an
+        # exact copy, or a near-identical shot within 24 hours), so a batch
+        # does not count it as a new photo.
+        return PhotoTrayUploadResult(**dup, deduplicated=True)
 
     ext = (file.filename.rsplit(".", 1)[-1] if "." in (file.filename or "") else "jpg").lower()
     if ext not in ("jpg", "jpeg", "png", "webp", "heic"):
@@ -279,7 +349,7 @@ async def upload_to_tray(
                     "auto-trigger AI failed: %s", exc,
                 )
         bg.add_task(_run_ai, ctx["tenant_id"], doc["id"], ctx["user"]["id"])
-    return PhotoTray(**doc)
+    return PhotoTrayUploadResult(**doc, deduplicated=False)
 
 
 # ============================================================
@@ -574,6 +644,17 @@ async def create_photo_tag(
     db = get_db()
     ref_field = _xor_check(payload)
     ref_id = getattr(payload, ref_field)
+    # QA 12/11/2026 (m9): the "What was happening in the photos?" answer.
+    from models import normalize_photo_event_type
+    try:
+        event_type = normalize_photo_event_type(payload.event_type)
+    except ValueError:
+        raise HTTPException(
+            422,
+            "Pick what was happening in the photos from the list "
+            "(general progress, delay, RFI, quality issue, safety, "
+            "coordination or delivery).",
+        )
 
     tray = await db.photo_tray.find_one(
         tenant_filter(ctx["tenant_id"], {"id": payload.tray_photo_id}),
@@ -582,7 +663,11 @@ async def create_photo_tag(
     if not tray:
         raise HTTPException(404, "Tray entry not found")
     if tray.get("status") == "archived":
-        raise HTTPException(409, "Tray entry is archived")
+        raise HTTPException(
+            409,
+            "This photo was archived from the photo tray, so it cannot be "
+            "added. Upload the photo again to add it.",
+        )
 
     dr = await db.daily_reports.find_one(
         tenant_filter(ctx["tenant_id"], {"id": payload.daily_report_id}),
@@ -623,8 +708,24 @@ async def create_photo_tag(
         }),
         {"_id": 0},
     )
+    if not existing_tag and tray.get("sha256"):
+        # Review fix 12/11/2026: archived tray entries are skipped by the
+        # upload dedupe (m2), so re-uploading a photo whose old tray entry
+        # was archived makes a NEW tray entry. The old photo can still be
+        # on this same report row; an exact byte copy already there counts
+        # as "already added" so the row never shows the same image twice.
+        existing_tag = await db.photos.find_one(
+            tenant_filter(ctx["tenant_id"], {
+                "daily_report_id": payload.daily_report_id,
+                "sha256_hash": tray["sha256"],
+                ref_field: ref_id,
+            }),
+            {"_id": 0},
+        )
     if existing_tag:
-        return existing_tag
+        # QA 12/11/2026 (m1): the photo is already on this row. Say so and
+        # leave its caption and event exactly as they are.
+        return {**existing_tag, "already_tagged": True}
 
     # Addition 5 (2026-05-12) -- "add to locked DR" flow. The prior 409
     # reject is replaced with the tiered add-permission check. Caller
@@ -705,6 +806,11 @@ async def create_photo_tag(
         or ref_field == "drawing_pin_id"
     )
 
+    # QA 12/11/2026 (M3): the caption may come with the tag (so a queued
+    # tag keeps it). "caption" wins over the older "tag_caption".
+    new_caption = payload.caption if payload.caption else payload.tag_caption
+    new_caption = new_caption or None
+
     now_iso = utc_now().isoformat()
     photo_doc = {
         "id": gen_id(),
@@ -715,7 +821,7 @@ async def create_photo_tag(
         "tray_photo_id": tray["id"],
         "tagged_at": now_iso,
         "tagged_by": ctx["user"]["id"],
-        "tag_caption": payload.tag_caption,
+        "tag_caption": new_caption,
         # Event-ref XOR
         "daily_report_activity_id": payload.daily_report_activity_id,
         "delay_id": payload.delay_id,
@@ -742,7 +848,8 @@ async def create_photo_tag(
         # Legacy/additional
         "schedule_activity_id": schedule_activity_id,
         "tags": [],
-        "caption": payload.tag_caption,
+        "caption": new_caption,
+        "event_type": event_type,
         "is_supplement": False,
         "created_at": now_iso,
         # Bucket F Phase 1 -- AI lineage on the tag row.
@@ -790,6 +897,8 @@ async def create_photo_tag(
             "ref_field": ref_field, "ref_id": ref_id,
             "photo_class": payload.photo_class,
             "evidentiary_flag": evidentiary,
+            "caption": new_caption,
+            "event_type": event_type,
         },
         actor_id=ctx["user"]["id"], request_id=ctx["request_id"],
     )
@@ -825,7 +934,7 @@ async def create_photo_tag(
         logging.getLogger("photo_tray_router").warning(
             "photo_ai field_suggestion producer failed: %s", exc,
         )
-    return photo_doc
+    return {**photo_doc, "already_tagged": False}
 
 
 # =====================================================================
@@ -1065,8 +1174,12 @@ async def delete_photo_tag(photo_id: str, ctx: dict = Depends(require_tenant),
             tenant_filter(ctx["tenant_id"], {"tray_photo_id": tray_id}),
         )
         if remaining == 0:
+            # QA 12/11/2026 (m10): an archived entry stays archived; only
+            # a live entry goes back to "untagged".
             await db.photo_tray.update_one(
-                tenant_filter(ctx["tenant_id"], {"id": tray_id}),
+                tenant_filter(ctx["tenant_id"], {
+                    "id": tray_id, "status": {"$ne": "archived"},
+                }),
                 {"$set": {"status": "untagged"}},
             )
     await write_audit(

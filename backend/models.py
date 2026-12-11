@@ -2627,6 +2627,38 @@ class Photo(ReadModel):
     # "AI badge" on a tagged photo can drift from the truth as users
     # re-touch suggestions.
     user_overridden_at_tag_time: bool = False
+    # QA 12/11/2026 (m9): the "What was happening in the photos?" answer
+    # from the daily report photo dialog. One of PHOTO_EVENT_TYPES.
+    event_type: Optional[str] = None
+
+
+# Answers to "What was happening in the photos?" (stored on Photo.event_type).
+# Short names the screens send are mapped to these by normalize_photo_event_type.
+PHOTO_EVENT_TYPES = (
+    "progress", "delay", "rfi", "qc_issue", "safety_event",
+    "coordination_event", "delivery", "none",
+)
+_PHOTO_EVENT_ALIASES = {
+    "general": "progress", "general_progress": "progress",
+    "qc": "qc_issue", "quality": "qc_issue",
+    "safety": "safety_event",
+    "coord": "coordination_event", "coordination": "coordination_event",
+    "deliveries": "delivery", "other": "none",
+}
+
+
+def normalize_photo_event_type(value: Optional[str]) -> Optional[str]:
+    """Map a screen's answer to a stored value. None or blank -> None.
+    Raises ValueError for an answer that is not on the list."""
+    if value is None:
+        return None
+    v = str(value).strip().lower().replace("-", "_").replace(" ", "_")
+    if not v:
+        return None
+    v = _PHOTO_EVENT_ALIASES.get(v, v)
+    if v not in PHOTO_EVENT_TYPES:
+        raise ValueError(value)
+    return v
 
 
 # ============================================================
@@ -2722,6 +2754,13 @@ class PhotoTray(ReadModel):
     ai_reused_from_phash: bool = False
 
 
+class PhotoTrayUploadResult(PhotoTray):
+    """POST /photo-tray reply. deduplicated=True when the server handed
+    back an EXISTING tray entry (an exact copy, or a near-identical photo
+    within 24 hours) instead of storing a new one (QA 12/11/2026, M2)."""
+    deduplicated: bool = False
+
+
 class PhotoTagCreate(StrictModel):
     """Phase 2 endpoint payload. Exactly one of the event-ref fields
     must be non-null; XOR enforced router-side."""
@@ -2753,6 +2792,12 @@ class PhotoTagCreate(StrictModel):
     # it's allowed with an add_reason captured here. Server stamps
     # post_submit_added=true + writes EVENT_ADDED_POST_SUBMIT audit.
     add_reason: Optional[str] = Field(default=None, max_length=500)
+    # QA 12/11/2026 (M3, m1, m9): the photo's caption and the "What was
+    # happening in the photos?" answer travel with the tag, so a tag that
+    # waits in the offline queue keeps them. Both are applied only when
+    # the photo is created; an existing tag is never changed.
+    caption: Optional[str] = Field(default=None, max_length=2000)
+    event_type: Optional[str] = Field(default=None, max_length=40)
 
 
 # ---------- Work items / field issues ----------

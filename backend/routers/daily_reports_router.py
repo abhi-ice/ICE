@@ -3253,6 +3253,13 @@ async def daily_report_context(daily_report_id: str, ctx: dict = Depends(require
             r["constraint_auto_filled"] = True
     presence = await db.daily_presence.find(tenant_filter(ctx["tenant_id"], {"daily_report_id": daily_report_id}), {"_id": 0}).sort("trade", 1).to_list(200)
     photos = await db.photos.find(tenant_filter(ctx["tenant_id"], {"daily_report_id": daily_report_id}), {"_id": 0}).sort("captured_at", -1).to_list(200)
+    # QA 12/11/2026 (M4 follow-up): the page lists at most 200 photos;
+    # photos_total carries the true count so a screen can say how many
+    # more there are. Counted only when the list is full.
+    photos_total = len(photos)
+    if photos_total >= 200:
+        photos_total = await db.photos.count_documents(
+            tenant_filter(ctx["tenant_id"], {"daily_report_id": daily_report_id}))
 
     voice = await db.voice_annotations.find(
         tenant_filter(ctx["tenant_id"], {"linked_entity_type": "daily_report", "linked_entity_id": daily_report_id}), {"_id": 0},
@@ -3339,6 +3346,7 @@ async def daily_report_context(daily_report_id: str, ctx: dict = Depends(require
                     "contract_number": proj.get("contract_number"),
                     "contractor_name": proj.get("contractor_name")},
         "grid": grid, "presence": presence, "photos": photos,
+        "photos_total": photos_total,
         "voice_annotations": voice, "delays": delays,
         "safety_events": safety, "qc_issues": qc, "rfis": rfis,
         "deliveries": deliveries, "audit_log": audit_log,
