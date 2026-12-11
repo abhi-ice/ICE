@@ -31,6 +31,12 @@ function hasVal(v) {
   return String(v).trim() !== "";
 }
 function dispVal(v) {
+  // Several picked photos (12/11/2026): "3 photos: a.jpg, b.png, c.jpg".
+  if (Array.isArray(v) && v.length && typeof File !== "undefined" && v.every((x) => x instanceof File)) {
+    const names = v.slice(0, 5).map((f) => f.name).join(", ");
+    return v.length === 1 ? v[0].name
+      : `${v.length} photos: ${names}${v.length > 5 ? ` and ${v.length - 5} more` : ""}`;
+  }
   if (Array.isArray(v))
     return v
       .map((x) =>
