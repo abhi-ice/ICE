@@ -174,25 +174,30 @@ export function failedText(failed, { verb = "added", retryHint = "Press Save to 
 /**
  * Photo Tray page: what one upload reply means for this batch.
  *   seen: Set of tray ids this batch has already received.
- * Returns "added" | "same_in_batch" | "already_in_tray" | "archived".
+ * Returns "added" | "same_in_batch" | "already_in_tray" | "already_tagged"
+ * (it was uploaded and tagged before, e.g. on a daily report) | "archived".
  * Works when the server does not send "deduplicated" (older server): a
  * repeated id is still recognised as the same photo.
  */
 export function trayUploadOutcome(data, seen) {
   const tid = data?.id;
   if (tid && seen && seen.has(tid)) return "same_in_batch";
-  if (data?.deduplicated === true) return data?.status === "archived" ? "archived" : "already_in_tray";
+  if (data?.deduplicated === true) {
+    if (data?.status === "archived") return "archived";
+    return ["fully_tagged", "partially_tagged"].includes(data?.status) ? "already_tagged" : "already_in_tray";
+  }
   if (data?.status === "archived") return "archived";
   return "added";
 }
 
 export function trayResultText(picked, counts) {
-  const c = { added: 0, sameInBatch: 0, already: 0, archived: 0, ...counts };
-  const done = c.added + c.sameInBatch + c.already + c.archived;
+  const c = { added: 0, sameInBatch: 0, already: 0, tagged: 0, archived: 0, ...counts };
+  const done = c.added + c.sameInBatch + c.already + c.tagged + c.archived;
   if (!done) return null;
   if (picked === 1) {
     if (c.added) return "Photo uploaded.";
     if (c.already) return "This photo is already in the tray.";
+    if (c.tagged) return "This photo was already uploaded and tagged.";
     if (c.archived) return "This photo is already in the tray but archived. Pick \"Archived\" under Status to see it.";
   }
   if (c.added === picked) return `${plural(c.added, "photo")} uploaded.`;
@@ -201,6 +206,7 @@ export function trayResultText(picked, counts) {
   if (c.added) parts.push(`${c.added} uploaded`);
   if (c.sameInBatch) parts.push(`${c.sameInBatch} ${was(c.sameInBatch)} the same as another photo in this batch`);
   if (c.already) parts.push(`${c.already} ${was(c.already)} already in the tray`);
+  if (c.tagged) parts.push(`${c.tagged} ${was(c.tagged)} already uploaded and tagged`);
   if (c.archived) parts.push(`${c.archived} ${was(c.archived)} already in the tray but archived`);
   return `${plural(picked, "photo")} picked: ${joinParts(parts)}.`;
 }

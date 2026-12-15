@@ -31,6 +31,7 @@ import asyncio
 import hashlib
 import io
 import uuid
+import weakref
 from datetime import datetime, timedelta, timezone
 from typing import Literal, Optional
 
@@ -165,6 +166,23 @@ def _opens_as_image(body: bytes) -> bool:
         return False
 
 
+# One upload of the same file at a time (12/15/2026): the same photo sent
+# twice at the same moment (two open tabs, a retry racing the first try)
+# used to pass the "already here?" check twice and be stored twice. The
+# second copy now waits for the first and is matched to it. The server runs
+# as one process; entries vanish when nobody holds them.
+_same_file_locks: "weakref.WeakValueDictionary[tuple, asyncio.Lock]" = weakref.WeakValueDictionary()
+
+
+def _same_file_lock(tenant_id: str, project_id: str, sha256: Optional[str]) -> asyncio.Lock:
+    key = (tenant_id, project_id, sha256)
+    lock = _same_file_locks.get(key)
+    if lock is None:
+        lock = asyncio.Lock()
+        _same_file_locks[key] = lock
+    return lock
+
+
 async def _find_dedup(tenant_id: str, project_id: str,
                        sha256: Optional[str], phash: Optional[str]) -> Optional[dict]:
     """Return an existing tray row that matches on SHA-256 (any time) or
@@ -257,73 +275,74 @@ async def upload_to_tray(
     # upload run in worker threads so a photo upload never freezes the
     # server for other users.
     meta = await asyncio.to_thread(_extract_image_meta, body)
-    dup = await _find_dedup(ctx["tenant_id"], project_id, meta["sha256"], meta["phash"])
-    if dup:
-        # Say so: the screen tells the person the photo is already there
-        # instead of silently showing nothing new (12/08/2026 finding 44).
-        # QA 12/11/2026 (M2): also mark it as an EXISTING entry (an exact
-        # copy, or a near-identical shot within 24 hours), so a batch does
-        # not count it as a new photo. Both flags are read by the screens.
-        return PhotoTrayUploadResult(**{
-            **dup, "already_uploaded": True, "deduplicated": True,
-        })
+    async with _same_file_lock(ctx["tenant_id"], project_id, meta["sha256"]):
+        dup = await _find_dedup(ctx["tenant_id"], project_id, meta["sha256"], meta["phash"])
+        if dup:
+            # Say so: the screen tells the person the photo is already there
+            # instead of silently showing nothing new (12/08/2026 finding 44).
+            # QA 12/11/2026 (M2): also mark it as an EXISTING entry (an exact
+            # copy, or a near-identical shot within 24 hours), so a batch does
+            # not count it as a new photo. Both flags are read by the screens.
+            return PhotoTrayUploadResult(**{
+                **dup, "already_uploaded": True, "deduplicated": True,
+            })
 
-    ext = (file.filename.rsplit(".", 1)[-1] if "." in (file.filename or "") else "jpg").lower()
-    if ext not in ("jpg", "jpeg", "png", "webp", "heic"):
-        ext = "jpg"
-    storage_path = make_path(ctx["tenant_id"], "tray", ext)
-    ct = file.content_type or "image/jpeg"
-    try:
-        await aput_object(storage_path, body, ct)
-    except Exception as e:
-        raise HTTPException(500, f"storage: {e}")
-    await record_file(
-        tenant_id=ctx["tenant_id"], storage_path=storage_path,
-        original_filename=file.filename or f"photo.{ext}",
-        content_type=ct, size=len(body), kind="photo_tray",
-        actor_id=ctx["user"]["id"],
-    )
-    now_iso = utc_now().isoformat()
-    # Bucket F Phase 2 -- pre-check CUI/AI gates so we can decide
-    # whether to stamp pending or skipped on the freshly created
-    # tray row. The auto-trigger BackgroundTask also re-checks at
-    # service entry (belt + suspenders).
-    from services.photo_ai import check_cui_safety
-    safety = await check_cui_safety(
-        tenant_id=ctx["tenant_id"], project_id=project_id,
-    )
-    if safety.get("safe_to_analyze"):
-        initial_ai_status = "pending"
-        initial_ai_failure_reason = None
-    else:
-        initial_ai_status = "skipped"
-        initial_ai_failure_reason = safety.get("reason")
-    doc = {
-        "id": gen_id(),
-        "tenant_id": ctx["tenant_id"],
-        "project_id": project_id,
-        "uploaded_by": ctx["user"]["id"],
-        "uploaded_at": now_iso,
-        "capture_source": capture_source,
-        "source_path": file.filename,
-        "storage_key": storage_path,
-        "phash": meta["phash"],
-        "sha256": meta["sha256"],
-        "exif_taken_at": meta["exif_taken_at"],
-        "exif_gps_lat": meta["exif_gps_lat"],
-        "exif_gps_lng": meta["exif_gps_lng"],
-        "width": meta["width"],
-        "height": meta["height"],
-        "file_size_bytes": len(body),
-        "status": "untagged",
-        # Bucket F Phase 2 -- AI fields stamped at insert time.
-        "ai_analysis_status": initial_ai_status,
-        "ai_failure_reason": initial_ai_failure_reason,
-        "ai_user_overridden": False,
-        "ai_safety_concerns_detected": [],
-        "ai_reused_from_phash": False,
-    }
-    await db.photo_tray.insert_one(doc.copy())
+        ext = (file.filename.rsplit(".", 1)[-1] if "." in (file.filename or "") else "jpg").lower()
+        if ext not in ("jpg", "jpeg", "png", "webp", "heic"):
+            ext = "jpg"
+        storage_path = make_path(ctx["tenant_id"], "tray", ext)
+        ct = file.content_type or "image/jpeg"
+        try:
+            await aput_object(storage_path, body, ct)
+        except Exception as e:
+            raise HTTPException(500, f"storage: {e}")
+        await record_file(
+            tenant_id=ctx["tenant_id"], storage_path=storage_path,
+            original_filename=file.filename or f"photo.{ext}",
+            content_type=ct, size=len(body), kind="photo_tray",
+            actor_id=ctx["user"]["id"],
+        )
+        now_iso = utc_now().isoformat()
+        # Bucket F Phase 2 -- pre-check CUI/AI gates so we can decide
+        # whether to stamp pending or skipped on the freshly created
+        # tray row. The auto-trigger BackgroundTask also re-checks at
+        # service entry (belt + suspenders).
+        from services.photo_ai import check_cui_safety
+        safety = await check_cui_safety(
+            tenant_id=ctx["tenant_id"], project_id=project_id,
+        )
+        if safety.get("safe_to_analyze"):
+            initial_ai_status = "pending"
+            initial_ai_failure_reason = None
+        else:
+            initial_ai_status = "skipped"
+            initial_ai_failure_reason = safety.get("reason")
+        doc = {
+            "id": gen_id(),
+            "tenant_id": ctx["tenant_id"],
+            "project_id": project_id,
+            "uploaded_by": ctx["user"]["id"],
+            "uploaded_at": now_iso,
+            "capture_source": capture_source,
+            "source_path": file.filename,
+            "storage_key": storage_path,
+            "phash": meta["phash"],
+            "sha256": meta["sha256"],
+            "exif_taken_at": meta["exif_taken_at"],
+            "exif_gps_lat": meta["exif_gps_lat"],
+            "exif_gps_lng": meta["exif_gps_lng"],
+            "width": meta["width"],
+            "height": meta["height"],
+            "file_size_bytes": len(body),
+            "status": "untagged",
+            # Bucket F Phase 2 -- AI fields stamped at insert time.
+            "ai_analysis_status": initial_ai_status,
+            "ai_failure_reason": initial_ai_failure_reason,
+            "ai_user_overridden": False,
+            "ai_safety_concerns_detected": [],
+            "ai_reused_from_phash": False,
+        }
+        await db.photo_tray.insert_one(doc.copy())
     await write_audit(
         tenant_id=ctx["tenant_id"], table_name="photo_tray",
         op="PHOTO_TRAY_UPLOAD",

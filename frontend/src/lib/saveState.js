@@ -147,3 +147,13 @@ export function useSaveState() {
   }, []);
   return state;
 }
+
+/** "Not found" that leaves nothing to save: removing something already gone,
+ *  or editing a crew someone else has removed (the screen says so and takes
+ *  the crew off the list). Any other "not found" is still a failed save. */
+export function isGoneAlready(cfg, status) {
+  if (status !== 404) return false;
+  const method = String(cfg?.method || "").toUpperCase();
+  if (method === "DELETE") return true;
+  return method === "PATCH" && /\/daily-presence\/[^/?]+(\?|$)/.test(cfg?.url || "");
+}

@@ -322,6 +322,10 @@ function FlowRunner({ flow, fromChooser, onClose, closeReq }) {
   const stepValid = (st) => !st || st.fields.every((fd) => filledOk(fd)
     && !fieldError(fd, answers[fd.k]));
   const canNext = onSum || stepValid(s);
+  // Why Next is off when names are still blank: with a long list the blank
+  // box can be far off screen, so the count shows next to the button.
+  const blankNames = s ? s.fields.reduce((t, fd) => t + (fd.t === "names" && fd.req
+    ? missingNames(answers[fd.k], namesCount(fd, answers)) : 0), 0) : 0;
 
   // A field may fill other answers when it changes (fd.fill), e.g. picking a
   // company fills in that company's last crew names.
@@ -559,6 +563,11 @@ function FlowRunner({ flow, fromChooser, onClose, closeReq }) {
             {Array.from({ length: total }, (_, n) => <i key={n} className={n <= idx ? "on" : ""} />)}
           </span>
         </div>
+        {blankNames > 0 && (
+          <span className="wn-warn" role="status" data-testid="g-names-blank">
+            {blankNames} name{blankNames === 1 ? "" : "s"} still blank
+          </span>
+        )}
         {s && s.optional && <button className="btn" onClick={skip}>Skip</button>}
         <button className="btn green" disabled={!canNext || busy} onClick={next} data-testid="g-next">
           {onSum ? (busy ? (flow.saving || "Saving…") : flow.save) : "Next"}

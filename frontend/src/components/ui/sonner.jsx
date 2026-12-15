@@ -12,14 +12,15 @@ import { Toaster as Sonner, toast } from "sonner"
 // top of the enlarged photo's Delete / Close bar and the activity screen's
 // close X, and taps went to the message instead. Now, on phones:
 //   * messages appear at the top but BELOW the header area
-//     (PHONE_TOP_OFFSET), clear of the top bars of full-screen views and of
+//     (PHONE_TOP_OFFSET: the top bar plus the activity screen's own title
+//     row with its close X, 12/15/2026), clear of the top bars of full-screen views and of
 //     the Submit / Export bars at the bottom;
 //   * errors still stay until closed (X or swipe), as the field-tested
 //     round 4 rule says, so a failed save is never missed.
 // On desktop, errors stay until closed too (bottom-right, where they cover
 // no page controls; the daily-report bottom bar lifts them, see index.css).
 export const PHONE_QUERY = "(max-width: 767.98px)";
-export const PHONE_TOP_OFFSET = "calc(env(safe-area-inset-top, 0px) + 76px)";
+export const PHONE_TOP_OFFSET = "calc(env(safe-area-inset-top, 0px) + 128px)";
 
 export function isPhoneScreen() {
   return typeof window !== "undefined"

@@ -2279,18 +2279,19 @@ html[data-theme="dark"] .focus-within\:ring-blue-500:focus-within    { --tw-ring
 
 /* Sonner error / destructive toast variant â€” group-[.destructive]
    in toast.jsx targets these via Radix slot variants */
+/* Solid backgrounds (12/15/2026): the page must not show through a message. */
 [data-sonner-toast][data-type="error"] {
-    background-color: rgba(239, 68, 68, 0.15) !important;
+    background-color: #3b1d20 !important;
     border-color: rgba(239, 68, 68, 0.45) !important;
     color: rgb(252 165 165) !important;
 }
 [data-sonner-toast][data-type="success"] {
-    background-color: rgba(16, 185, 129, 0.12) !important;
+    background-color: #15302a !important;
     border-color: rgba(16, 185, 129, 0.35) !important;
     color: rgb(110 231 183) !important;
 }
 [data-sonner-toast][data-type="warning"] {
-    background-color: rgba(245, 158, 11, 0.12) !important;
+    background-color: #372a15 !important;
     border-color: rgba(245, 158, 11, 0.35) !important;
     color: rgb(253 224 71) !important;
 }

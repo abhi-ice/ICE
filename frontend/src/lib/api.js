@@ -320,9 +320,10 @@ try {
 // sync" instead of a fixed "All changes saved" (lib/saveState). Registered
 // LAST, so it sees the final outcome: a change queued offline arrives here
 // as the queue's "saved on this device" answer, not as an error. Replays of
-// queued changes are counted as "waiting", not here. A removal answered
-// "not found" means the thing is already gone, so it is not a failure.
-import { noteSaveStart, noteSaveEnd, noteSyncRefused } from "./saveState";
+// queued changes are counted as "waiting", not here. "Not found" for a
+// removal, or for an edit of a crew someone else removed, is not a failure
+// (isGoneAlready).
+import { isGoneAlready, noteSaveStart, noteSaveEnd, noteSyncRefused } from "./saveState";
 // isQueueable comes from the drOfflineSync import near the top of this file
 // (a second import of the same name is a syntax error).
 const tracksSave = (cfg) => !!cfg && cfg.headers?.["X-Drain-Replay"] !== "1"
@@ -344,7 +345,7 @@ client.interceptors.response.use(
       const cfg = err?.config;
       if (cfg?.__iceSaveTracked) {
         cfg.__iceSaveTracked = false;
-        const goneAlready = String(cfg.method || "").toUpperCase() === "DELETE" && err?.response?.status === 404;
+        const goneAlready = isGoneAlready(cfg, err?.response?.status);
         const canceled = err?.code === "ERR_CANCELED" || err?.name === "CanceledError";
         noteSaveEnd(goneAlready || canceled);
       }

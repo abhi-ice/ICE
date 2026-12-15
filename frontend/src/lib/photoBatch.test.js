@@ -130,6 +130,10 @@ describe("Photo Tray counts", () => {
   test("single photo wording and archived entries", () => {
     expect(trayResultText(1, { added: 1 })).toBe("Photo uploaded.");
     expect(trayResultText(1, { already: 1 })).toBe("This photo is already in the tray.");
+    expect(trayUploadOutcome({ id: "t8", deduplicated: true, status: "fully_tagged" }, new Set())).toBe("already_tagged");
+    expect(trayUploadOutcome({ id: "t8", deduplicated: true, status: "untagged" }, new Set())).toBe("already_in_tray");
+    expect(trayResultText(1, { tagged: 1 })).toBe("This photo was already uploaded and tagged.");
+    expect(trayResultText(3, { added: 1, tagged: 2 })).toBe("3 photos picked: 1 uploaded and 2 were already uploaded and tagged.");
     expect(trayUploadOutcome({ id: "t9", status: "archived" }, new Set())).toBe("archived");
     expect(trayResultText(1, { archived: 1 })).toMatch(/archived/);
     expect(trayResultText(30, { added: 30 })).toBe("30 photos uploaded.");

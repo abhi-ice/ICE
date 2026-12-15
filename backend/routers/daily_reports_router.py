@@ -1930,13 +1930,15 @@ async def weekly_rollup(project_id: str, week_starting: date, ctx: dict = Depend
     dr_ids = [d["id"] for d in drs]
     rows = await db.daily_report_activities.find({"daily_report_id": {"$in": dr_ids}}, {"_id": 0}).to_list(2000)
 
-    total_hours = sum(float(r.get("hours_worked") or 0) for r in rows)
     delay_minutes = sum(int(r.get("delay_minutes") or 0) for r in rows)
     weather_minutes = sum(int(r.get("weather_impact_minutes") or 0) for r in rows)
     # Hours by trade come from the crew rows, which carry the trade
     # (regression 12/08/2026 #89; see hours_by_trade_for_reports).
     from services.recovery_report import hours_by_trade_for_reports
     by_trade = await hours_by_trade_for_reports(db, ctx["tenant_id"], dr_ids, rows)
+    # Same hours as the trade table: crew rows (crews not tied to an
+    # activity included), or the activity rows when no crews were logged.
+    total_hours = round(sum(by_trade.values()), 2)
 
     # Crew hours from every crew logged that week (crews not tied to an
     # activity included; mixed-hours crews count their real total).

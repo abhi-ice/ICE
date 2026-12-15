@@ -174,3 +174,49 @@ test("progress kept as the page closes goes into the request queue (one entry pe
   expect(q).toHaveLength(1);
   expect(q[0].data.pct_complete_end_of_day).toBe(40);
 });
+
+describe("two open tabs share one queue (12/15/2026)", () => {
+  // Stands in for the browser's tab locks.
+  const held = new Set();
+  const locks = {
+    request: async (name, opts, cb) => {
+      const fn = typeof opts === "function" ? opts : cb;
+      const ifAvailable = typeof opts === "object" && opts.ifAvailable;
+      if (held.has(name) && ifAvailable) return fn(null);
+      while (held.has(name)) await new Promise((r) => setTimeout(r, 5));
+      held.add(name);
+      try { return await fn({ name }); } finally { held.delete(name); }
+    },
+  };
+  beforeEach(() => { held.clear(); navigator.locks = locks; });
+  afterEach(() => { delete navigator.locks; });
+  const ok = (url) => ({ data: url === "/photo-tray" ? { id: "t1" } : { id: "ph1" } });
+
+  test("a photo another tab is sending is skipped and stays queued", async () => {
+    const rec = await photo();
+    held.add(`ice-photo-upload-${rec.id}`);
+    const api = fakeApi(async (url) => ok(url));
+    const res = await drainQueue(api, { force: true });
+    expect(api.calls).toEqual([]);
+    expect(res.failed).toBe(0);
+    expect((await listPending()).map((r) => r.id)).toEqual([rec.id]);
+    held.clear();
+    expect((await drainQueue(api, { force: true })).synced).toBe(1);
+    expect(api.calls.filter((c) => c.url === "/photo-tray")).toHaveLength(1);
+    expect(await listPending()).toEqual([]);
+  });
+
+  test("a photo the other tab finished meanwhile is not sent again", async () => {
+    const { removePhoto } = require("./drPhotoQueue");
+    const rec = await photo();
+    const name = `ice-photo-upload-${rec.id}`;
+    held.add(name);
+    const api = fakeApi(async (url) => ok(url));
+    const now = uploadQueuedPhotoNow(api, rec.id);
+    await new Promise((r) => setTimeout(r, 20));
+    await removePhoto(rec.id);
+    held.delete(name);
+    expect(await now).toEqual({ status: "synced" });
+    expect(api.calls).toEqual([]);
+  });
+});

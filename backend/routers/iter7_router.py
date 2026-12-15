@@ -468,6 +468,9 @@ class KbEntryCreate(StrictModel):
 
 @router.post("/kb/entries")
 async def kb_create(payload: KbEntryCreate, ctx: dict = Depends(require_tenant)):
+    # A viewer may read the knowledge base but not add to it.
+    from auth import ensure_not_read_only
+    ensure_not_read_only(ctx, "Viewers can't add knowledge base entries.")
     db = get_db()
     # A given project must belong to the caller's company (404 otherwise);
     # an entry without a project stays allowed.

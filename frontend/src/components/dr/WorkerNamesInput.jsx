@@ -17,10 +17,17 @@ export function cleanNames(names, count) {
   return fitNames(names, count).map((x) => x.replace(/\s+/g, " ").trim());
 }
 
+// Blank names among the workers who have a name box. A crew may have up to
+// 999 workers, but names are kept for the first MAX_NAME_BOXES only, so the
+// workers above that are not counted as missing (12/15/2026).
 export function missingNames(names, count) {
-  // Workers beyond the box limit can't be named here: count them as missing.
-  const over = Math.max(0, (parseInt(count, 10) || 0) - MAX_NAME_BOXES);
-  return cleanNames(names, count).filter((x) => !x).length + over;
+  return cleanNames(names, count).filter((x) => !x).length;
+}
+
+/** The note for a crew with more workers than name boxes, or "". */
+export function namesLimitNote(count) {
+  return (parseInt(count, 10) || 0) > MAX_NAME_BOXES
+    ? `Names are kept for the first ${MAX_NAME_BOXES} workers.` : "";
 }
 
 // For the review reminder: each card (planned activity or unplanned work)
@@ -77,6 +84,9 @@ export default function WorkerNamesInput({
   const missing = boxes.filter((x) => !x.trim()).length;
   return (
     <div className="wn-list" data-testid={testid}>
+      {namesLimitNote(count) && (
+        <span className="wn-empty" data-testid={`${testid}-limit`}>{namesLimitNote(count)}</span>
+      )}
       {boxes.map((v, i) => (
         <div className="wn-row" key={i}>
           <span className="wn-num">{i + 1}.</span>

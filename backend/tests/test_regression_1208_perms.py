@@ -475,3 +475,10 @@ def test_limited_admin_still_enforced_with_switch_off(db, monkeypatch):
         assert _status(coro) == 404
     for coro in calls(_ctx("admin2"), P2):
         assert run(coro) is not None
+
+
+def test_viewer_cannot_add_kb_entries(db):
+    i7 = importlib.import_module("routers.iter7_router")
+    body = i7.KbEntryCreate(title="T", body="B")
+    assert _status(i7.kb_create(body, ctx=_ctx("viewer1", method="POST"))) == 403
+    assert run(i7.kb_create(body, ctx=_ctx("super1", method="POST")))["title"] == "T"

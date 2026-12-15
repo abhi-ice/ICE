@@ -239,7 +239,7 @@ describe("#42 pop-up messages on phones", () => {
   test("phone messages sit below the header area", () => {
     const src = read("components/ui/sonner.jsx");
     expect(src).toMatch(/mobileOffset=\{phone \? \{ top: PHONE_TOP_OFFSET \}/);
-    expect(src).toMatch(/PHONE_TOP_OFFSET = "calc\(env\(safe-area-inset-top, 0px\) \+ 76px\)"/);
+    expect(src).toMatch(/PHONE_TOP_OFFSET = "calc\(env\(safe-area-inset-top, 0px\) \+ 128px\)"/);
   });
 });
 

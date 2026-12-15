@@ -214,6 +214,9 @@ def test_text_export_and_weekly_rollup_use_the_real_total(client, db):
     assert r.status_code == 200, r.text[:300]
     # + the 2x8 crews already on the approved report and on drA
     assert r.json()["total_crew_hours"] == 36.6 + 16 + 16
+    # The Hours figure is the trade table's total.
+    assert r.json()["total_hours_worked"] == pytest.approx(sum(r.json()["hours_by_trade"].values()))
+    assert r.json()["total_hours_worked"] == pytest.approx(68.6)
 
 
 def test_client_form_payload_carries_the_breakdown():

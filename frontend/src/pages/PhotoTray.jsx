@@ -96,7 +96,7 @@ export default function PhotoTray() {
     const releaseLeave = guardLeavePage();
     const n = files.length;
     const progressId = n > 1 ? toast.loading(`Uploading photo 1 of ${n}…`) : null;
-    const counts = { added: 0, sameInBatch: 0, already: 0, archived: 0 };
+    const counts = { added: 0, sameInBatch: 0, already: 0, tagged: 0, archived: 0 };
     const seen = new Set();
     const failed = [];
     try {
@@ -112,6 +112,7 @@ export default function PhotoTray() {
           if (r?.data?.id) seen.add(r.data.id);
           if (outcome === "same_in_batch") counts.sameInBatch += 1;
           else if (outcome === "already_in_tray") counts.already += 1;
+          else if (outcome === "already_tagged") counts.tagged += 1;
           else if (outcome === "archived") counts.archived += 1;
           else counts.added += 1;
         } catch (err) {
@@ -131,7 +132,7 @@ export default function PhotoTray() {
     if (failed.length) {
       toast.error(failedText(failed, { verb: "uploaded", retryHint: "Upload" }));
     }
-    if (counts.added || counts.already || counts.archived) load();
+    if (counts.added || counts.already || counts.tagged || counts.archived) load();
   };
 
   const archive = (id) => {

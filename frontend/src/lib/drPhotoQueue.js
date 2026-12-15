@@ -422,6 +422,48 @@ async function patchRecord(id, apply) {
   }
 }
 
+/** One queued photo as it is now: the record, null when it has left the
+ *  queue, or undefined when the device store can't be read. */
+async function readRecord(id) {
+  const mem = _memPending.find((r) => r.id === id);
+  if (mem) return mem;
+  try {
+    const db = await openDb();
+    return await new Promise((resolve, reject) => {
+      const req = db.transaction(STORE, "readonly").objectStore(STORE).get(id);
+      req.onsuccess = () => resolve(req.result || null);
+      req.onerror = () => reject(req.error);
+    });
+  } catch {
+    healDb();
+    return undefined;
+  }
+}
+
+/**
+ * Only one browser tab sends a given photo (12/15/2026): every open tab
+ * works through the same queue when the connection returns, and each used
+ * to upload every photo. `send` gets the photo as it is now, so a photo
+ * another tab has finished is not sent again.
+ *   wait = false: skip the photo while another tab is sending it.
+ * Returns { done: true, value } or { done: false, gone } (gone: it left the
+ * queue; otherwise another tab has it). Browsers without tab locks send
+ * directly; the server then matches the copy.
+ */
+async function withPhotoLock(photo, send, { wait = false } = {}) {
+  const run = async () => {
+    const now = await readRecord(photo.id);
+    if (now === null) return { done: false, gone: true };
+    return { done: true, value: await send(now || photo) };
+  };
+  const locks = typeof navigator !== "undefined" ? navigator.locks : null;
+  if (!locks || typeof locks.request !== "function") return run();
+  const name = `ice-photo-upload-${photo.id}`;
+  if (wait) return locks.request(name, run);
+  return locks.request(name, { ifAvailable: true },
+    (lock) => (lock ? run() : { done: false, gone: false }));
+}
+
 /** Explicit alias — the guided flow calls listPendingPhotos(drId). */
 export const listPendingPhotos = listPending;
 
@@ -642,9 +684,13 @@ export async function uploadQueuedPhotoNow(api, id) {
   }
   const run = (async () => {
     try {
-      const res = await uploadOne(api, { ...rec, dailyReportId: resolveOfflineId(rec.dailyReportId) });
-      await removePhoto(id);
-      return { status: "uploaded", ...res };
+      const sent = await withPhotoLock(rec, async (now) => {
+        const r = await uploadOne(api, { ...now, dailyReportId: resolveOfflineId(now.dailyReportId) });
+        await removePhoto(id);
+        return r;
+      }, { wait: true });
+      if (!sent.done) return { status: "synced" };
+      return { status: "uploaded", ...sent.value };
     } catch (e) {
       const msg = e?.response?.data?.detail || e?.message;
       // Submitted or approved report and no (valid) reason: keep the photo
@@ -750,12 +796,13 @@ async function _drainAll(api, force = false) {
     // Still waiting after a failed try (automatic drains only).
     if (!force && !isRetryDue(photo)) continue;
     try {
-      await uploadOne(api, {
-        ...photo,
-        dailyReportId: resolveOfflineId(photo.dailyReportId),
+      const sent = await withPhotoLock(photo, async (now) => {
+        if (now.held) return false; // another tab has just held it
+        await uploadOne(api, { ...now, dailyReportId: resolveOfflineId(now.dailyReportId) });
+        await removePhoto(photo.id);
+        return true;
       });
-      await removePhoto(photo.id);
-      synced += 1;
+      if (sent.done && sent.value) synced += 1;
     } catch (e) {
       // Day-1 fix (2026-10-25, finding 35): only a genuine JSON rejection
       // from the app drops the photo. 5xx, 401/403, 408/425/429 and non-JSON

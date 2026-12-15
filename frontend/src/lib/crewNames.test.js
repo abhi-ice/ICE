@@ -1,4 +1,4 @@
-import { fitNames, cleanNames, missingNames, editStartCount, MAX_NAME_BOXES } from "../components/dr/WorkerNamesInput";
+import { fitNames, cleanNames, missingNames, namesLimitNote, editStartCount, MAX_NAME_BOXES } from "../components/dr/WorkerNamesInput";
 import { dispositionFilename } from "./download";
 
 describe("worker name helpers", () => {
@@ -7,10 +7,17 @@ describe("worker name helpers", () => {
     expect(fitNames(["A", "B", "C"], 2)).toEqual(["A", "B"]);
     expect(cleanNames(["  Ann   Lee ", ""], 2)).toEqual(["Ann Lee", ""]);
   });
-  test("missing names counts blanks and workers over the box limit", () => {
+  test("missing names counts blank boxes only; workers over the box limit need no name", () => {
     expect(missingNames(["A", " "], 3)).toBe(2);
     expect(missingNames(["A", "B"], 2)).toBe(0);
-    expect(missingNames([], MAX_NAME_BOXES + 5)).toBe(MAX_NAME_BOXES + 5);
+    const all = Array.from({ length: MAX_NAME_BOXES }, (_, i) => `W${i + 1}`);
+    expect(missingNames(all, 500)).toBe(0);
+    expect(missingNames(all, 501)).toBe(0);
+    expect(missingNames(all, 999)).toBe(0);
+    expect(missingNames(all.slice(1), 999)).toBe(1);
+    expect(missingNames([], 999)).toBe(MAX_NAME_BOXES);
+    expect(namesLimitNote(500)).toBe("");
+    expect(namesLimitNote(501)).toBe("Names are kept for the first 500 workers.");
   });
   test("edit screen never starts below the saved names", () => {
     expect(editStartCount({ headcount: 0, worker_names: ["A", "B", "C"] })).toBe(3);

@@ -635,3 +635,25 @@ def test_pdf_photo_grid_flows_across_pages(monkeypatch):
     assert head, "heading missing"
     assert "Photo number" in pages[head[0]], "grid did not start on the heading's page"
     assert sum(t.count("Photo number") for t in pages) == 30
+
+
+def test_same_photo_sent_three_times_at_once_is_stored_once(env, monkeypatch):
+    ptr, db, _a, stored = env
+    real = ptr.aput_object
+
+    async def slow_put(*a, **k):
+        await asyncio.sleep(0.05)
+        return await real(*a, **k)
+    monkeypatch.setattr(ptr, "aput_object", slow_put)
+    from starlette.datastructures import UploadFile
+    body = _png_bytes()
+
+    async def three():
+        return await asyncio.gather(*[ptr.upload_to_tray(
+            project_id="p1", capture_source="mobile_camera", bg=None, ctx=ADMIN,
+            file=UploadFile(file=io.BytesIO(body), filename=f"dr_{i}.png"),
+        ) for i in range(3)])
+    out = asyncio.run(three())
+    assert len({r.id for r in out}) == 1
+    assert sorted(r.deduplicated for r in out) == [False, True, True]
+    assert len(db.photo_tray.docs) == 1 and len(stored) == 1

@@ -63,3 +63,14 @@ describe("compact phone label (12/11/2026)", () => {
     expect(describeSaveState({ online: false }).short).toBe("Offline");
   });
 });
+
+describe("isGoneAlready: which 'not found' replies are not a failed save", () => {
+  const { isGoneAlready } = require("./saveState");
+  test("removals, and edits of a crew someone else removed", () => {
+    expect(isGoneAlready({ method: "delete", url: "/photos/p1" }, 404)).toBe(true);
+    expect(isGoneAlready({ method: "patch", url: "/daily-presence/c1" }, 404)).toBe(true);
+    expect(isGoneAlready({ method: "patch", url: "/daily-presence/c1" }, 422)).toBe(false);
+    expect(isGoneAlready({ method: "patch", url: "/daily-reports/r1" }, 404)).toBe(false);
+    expect(isGoneAlready({ method: "post", url: "/daily-reports/r1/presence" }, 404)).toBe(false);
+  });
+});

@@ -134,10 +134,12 @@ async def _gather_weekly_rollup(
             {"_id": 0},
         ).to_list(length=None)
 
-    total_hours = sum(float(r.get("hours_worked") or 0) for r in rows)
     delay_minutes = sum(int(r.get("delay_minutes") or 0) for r in rows)
     weather_minutes = sum(int(r.get("weather_impact_minutes") or 0) for r in rows)
     by_trade = await hours_by_trade_for_reports(db, tenant_id, dr_ids, rows)
+    # Same hours as the trade table: crew rows (crews not tied to an
+    # activity included), or the activity rows when no crews were logged.
+    total_hours = round(sum(by_trade.values()), 2)
     completed = sum(1 for r in rows
                     if (r.get("pct_complete_end_of_day") or 0) >= 100)
     total = len(rows)
