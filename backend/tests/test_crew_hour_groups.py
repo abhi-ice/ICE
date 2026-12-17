@@ -305,3 +305,24 @@ def test_deleted_delivery_not_on_report(client, db):
     ctx = client.get("/api/daily-reports/drAp/context", headers=_h("super1")).json()
     ids = [d["id"] for d in ctx.get("deliveries") or []]
     assert "dvDel" not in ids and "dvAp" in ids
+
+
+def test_reading_an_unknown_project_says_not_found(client, monkeypatch):
+    """An empty list (or zeros) used to come back for a made-up project id."""
+    week = {"week_starting": "2026-11-02"}
+    for uid in ("admin1", "super2"):
+        r = client.get("/api/projects/nope/weekly-rollup", params=week, headers=_h(uid))
+        assert r.status_code == 404, (uid, r.text[:200])
+        assert r.json()["detail"] == "Project not found"
+        r = client.get(f"/api/projects/{P1}/weekly-rollup", params=week, headers=_h(uid))
+        assert r.status_code == 200, (uid, r.text[:200])
+    # A save is left to its own checks: a phone drops a queued save on a 404.
+    from services import project_access as pa
+    asked = []
+
+    async def _asked(ctx, template, params):
+        asked.append(template)
+    monkeypatch.setattr(pa, "require_known_project_page", _asked)
+    client.post("/api/projects/nope/weekly-rollup", headers=_h("admin1"))
+    _add(client, {"headcount": 1})
+    assert asked == []

@@ -8713,7 +8713,7 @@ function FlowCrewForm({
         </div>
       )}
       {locked && !reasonOk && (
-        <button type="button" className="dr-flow-reason-hint" data-testid="dr-flow-crew-reason-hint"
+        <button type="button" className="dr-flow-reason-hint allow-wrap" data-testid="dr-flow-crew-reason-hint"
           onClick={goToReason}>
           Type the reason in the box at the top of this panel (at least 10 characters) to {editing ? "save or remove this crew" : "add this crew"}.
         </button>

@@ -574,6 +574,33 @@ def is_exempt(path: str) -> bool:
     return any((path or "").startswith(p) for p in EXEMPT_PREFIXES)
 
 
+# /projects/{project_id} and everything under it (the caller's project page).
+_PROJECT_PAGE_RE = re.compile(r"^(?:/api)?/projects/\{(project_id|pid)\}(?:/|$)")
+
+
+async def require_known_project_page(ctx: dict, template: str, path_params) -> None:
+    """404 for reading a project page when the project is not in the
+    caller's company. Many list pages used to answer an empty list (or a
+    report full of zeros) for an id that does not exist (12/17/2026). Reads
+    only: a phone drops a queued save that gets a 404, so saves keep their
+    own checks. A database hiccup lets the request through."""
+    m = _PROJECT_PAGE_RE.match(template or "")
+    pid = (path_params or {}).get(m.group(1)) if m else None
+    if not isinstance(pid, str) or not pid:
+        return
+    allowed = await allowed_project_ids(ctx)
+    if allowed is not None and pid in allowed:
+        return
+    try:
+        found = await get_db().projects.find_one(
+            {"tenant_id": ctx.get("tenant_id"), "id": pid}, {"_id": 0, "id": 1})
+    except Exception as e:
+        log.warning("project access: could not look up a project (%s)", e)
+        return
+    if not found:
+        raise HTTPException(404, NOT_FOUND)
+
+
 async def enforce_project_scope(conn: HTTPConnection) -> None:
     """Route-level dependency on every /api route (wired in server.py).
 
@@ -597,9 +624,13 @@ async def enforce_project_scope(conn: HTTPConnection) -> None:
         return
     from auth import context_for_connection
     ctx = await context_for_connection(conn)
-    if not ctx or not ctx.get("tenant_id") or is_full_admin(ctx):
+    if not ctx or not ctx.get("tenant_id"):
         return
     write = method not in _SAFE_METHODS
+    if not write:
+        await require_known_project_page(ctx, template, conn.path_params)
+    if is_full_admin(ctx):
+        return
 
     async def _pid(kind: str, rid: str) -> Optional[str]:
         return rid if kind == "project" else await resolve_project_id(ctx, kind, rid)
