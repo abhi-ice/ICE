@@ -48,3 +48,11 @@ railway up frontend -s web -e qa --path-as-root --detach
 ```
 
 Always pass `-e qa`: the repo is linked to staging.
+
+## Staging uses the same kind of database (since 12/17/2026)
+
+- Service `mongodb-search` in the Railway environment `staging` (US West, same region as the staging server), database `ice_staging`. Same image, start command and boot script as `mongodb-qa`.
+- The staging server's `MONGO_URL` is the reference `${{mongodb-search.MONGO_URL}}`.
+- All 86 collections were copied from the old `MongoDB` service with writes blocked, and every collection's hash and indexes matched. The server then made the two search indexes itself.
+- The old `MongoDB` service is kept as a backup from 12/17/2026. It no longer receives changes. To go back, set the staging server's `MONGO_URL` to `${{MongoDB.MONGO_URL}}` after checking that it holds the private address; anything saved on staging since the switch would be missing.
+- Set start commands with a JSON patch on stdin (`railway environment edit -e staging --json < patch.json`). On Windows the `--service-config` form loses the quotes and pipes.
