@@ -15,6 +15,9 @@ from __future__ import annotations
 
 PROTECTED_FIELDS = frozenset({
     "id", "_id", "tenant_id", "created_at", "created_by",
+    # who logged a record (12/23/2026): the "only who logged it may delete"
+    # rule reads these, so an edit must not be able to claim a record
+    "reported_by", "opened_by", "created_by_user_id",
     "updated_at", "updated_by",
     # stored files: keys are only ever built on the server (make_path)
     "storage_path", "storage_key", "thumbnail_path", "source_path",

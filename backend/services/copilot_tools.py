@@ -389,6 +389,16 @@ def _role_refusal(tool: str, args: dict, role: str) -> Optional[str]:
                 or (tool in ("update_entity", "delete_entity") and et in _SETUP_ENTITY_TYPES)):
             return ("Not done: only an admin or a project manager can change a "
                     "project's floors and locations.")
+    # 12/23/2026 (security review): the assistant follows the same role
+    # rules as the screens for change orders: admin or project manager only
+    # (services/record_roles.py). Schedule activities stay as they were: a
+    # superintendent may add one through the assistant (deliberate, see
+    # tests/test_search_copilot_usage_fixes.py).
+    et_lower = str((args or {}).get("entity_type") or "").lower()
+    if tool in ("update_entity", "delete_entity") and et_lower == "change_order":
+        from services.record_roles import role_can_write_change_orders, CHANGE_ORDER_READ_ONLY_MESSAGE
+        if not role_can_write_change_orders(role):
+            return "Not done: " + CHANGE_ORDER_READ_ONLY_MESSAGE
     allowed = _ROLE_WRITE_TOOLS.get(role)
     if allowed is not None and tool not in allowed:
         return (f"Not done: your role ({role or 'unknown'}) can't make this change through "

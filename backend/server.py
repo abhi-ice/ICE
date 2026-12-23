@@ -1286,6 +1286,12 @@ app.add_middleware(IdempotencyMiddleware)
 from services.write_freeze import WriteFreezeMiddleware  # noqa: E402
 app.add_middleware(WriteFreezeMiddleware)
 
+# Size limit for form saves (services/body_limit.py, 12/23/2026). Outside the
+# duplicate-save guard so an oversized body is refused before anything reads
+# it; inside CORS so browsers can read the 413.
+from services.body_limit import BodySizeLimitMiddleware  # noqa: E402
+app.add_middleware(BodySizeLimitMiddleware)
+
 app.add_middleware(
     CORSMiddleware,
     allow_credentials=True,

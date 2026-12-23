@@ -1155,6 +1155,14 @@ async def ensure_can_delete_field_record(ctx: dict, record: Optional[dict]) -> N
     if user_id and user_id in record_creator_ids(record):
         return
     ids = report_link_ids(record)
+    # 12/23/2026: only links to a report that really exists in this company
+    # count, so pointing a record at a made-up report id first can't be used
+    # to get around the rule.
+    if ids:
+        db = get_db()
+        tenant_id = (ctx or {}).get("tenant_id")
+        ids = [rid for rid in ids if await db.daily_reports.find_one(
+            tenant_filter(tenant_id, {"id": rid}), {"_id": 0, "id": 1})]
     # 12/09/2026: a record filed on a daily report follows the report's
     # rule -- every role that may write daily reports may change or remove
     # it (a reason is still asked for on a submitted or approved report by

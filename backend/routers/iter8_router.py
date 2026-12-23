@@ -190,6 +190,7 @@ _FIELD_RECORD_ENTITIES = {
     "work-items", "change-orders", "photos",
 }
 _PROJECT_SETUP_ENTITIES = {"floors", "locations"}
+_SOFT_DELETE_STATUSES = {"deleted", "void", "voided", "archived", "removed"}
 
 
 async def _ensure_role_may_change(ctx: dict, entity: str, before: Optional[dict],
@@ -238,7 +239,12 @@ async def crud_patch(entity: str, id: str, payload: dict,
     # (services/record_roles.py).
     ensure_crud_entity_writer(ctx, entity)
     await _ensure_daily_report_rules(ctx, entity, before, payload)
-    await _ensure_role_may_change(ctx, entity, before, delete=False)
+    # 12/23/2026: setting a status like "deleted" through the edit is a
+    # delete, so the delete rules apply (as the assistant already does).
+    _soft = str((payload or {}).get("status") or "").strip().lower()
+    is_soft_delete = (_soft in _SOFT_DELETE_STATUSES
+                      or any((payload or {}).get(k) for k in ("deleted_at", "archived_at", "is_deleted")))
+    await _ensure_role_may_change(ctx, entity, before, delete=is_soft_delete)
     locked_change = await _locked_report_rules(
         ctx, entity, before, payload, action="edit", reason=edit_reason, record_id=id,
         updates={k: v for k, v in payload.items()}, before=before or {},

@@ -33,7 +33,8 @@ class _RedactTokens(logging.Filter):
 
 
 class _OnlyFailedRequests(logging.Filter):
-    """Keep only failed requests (status 400 and up) in the access log.
+    """Keep only failed requests (status 400 and up) in the access log, plus
+    every sign-in route (/api/auth/...).
 
     One line per request made Railway's log rate limit drop lines under load
     (12/08/2026: 12,607 lines lost), and real errors can be among the lost
@@ -44,6 +45,10 @@ class _OnlyFailedRequests(logging.Filter):
         args = record.args
         # uvicorn: (client_addr, method, full_path, http_version, status_code)
         if isinstance(args, tuple) and len(args) >= 5:
+            # Sign-in, invite and password routes are always kept (12/23/2026),
+            # so a successful sign-in still leaves a line with its address.
+            if isinstance(args[2], str) and args[2].startswith("/api/auth/"):
+                return True
             try:
                 return int(args[4]) >= 400
             except (TypeError, ValueError):

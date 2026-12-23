@@ -206,12 +206,42 @@ async def list_imports(ctx: dict = Depends(require_tenant)):
 
 
 # --- AI ---
+# Per-person limit on assistant messages (12/23/2026, security review). Each
+# message can run several paid AI and search calls. Same sliding one-minute
+# window as search everything; change it with AI_ASSISTANT_PER_MINUTE.
+_ASSISTANT_TOO_MANY = "Too many assistant messages in a short time. Wait a moment and try again."
+_assistant_calls: dict = {}
+
+
+def _check_assistant_rate(user_id: str, now: Optional[float] = None) -> None:
+    import os, time
+    from collections import deque
+    now = time.monotonic() if now is None else now
+    try:
+        limit = max(1, int(os.environ.get("AI_ASSISTANT_PER_MINUTE") or 20))
+    except ValueError:
+        limit = 20
+    calls = _assistant_calls.get(user_id)
+    if calls is None:
+        calls = _assistant_calls[user_id] = deque()
+    while calls and now - calls[0] >= 60.0:
+        calls.popleft()
+    if len(calls) >= limit:
+        retry = max(1, int(60.0 - (now - calls[0])) + 1)
+        raise HTTPException(429, _ASSISTANT_TOO_MANY, headers={"Retry-After": str(retry)})
+    calls.append(now)
+    if len(_assistant_calls) > 5000:
+        for uid in [u for u, c in _assistant_calls.items() if not c or now - c[-1] >= 60.0]:
+            _assistant_calls.pop(uid, None)
+
+
 @router.post("/ai/copilot", response_model=CopilotResponse)
 async def ai_copilot(payload: CopilotMessage, ctx: dict = Depends(require_tenant)):
     """Tool-using copilot — can READ + WRITE to the project DB. Strips
     markdown from the LLM reply (strict requirement). Each turn audited
     in copilot_messages with the JSON action plan + executed tool results.
     """
+    _check_assistant_rate(str(((ctx or {}).get("user") or {}).get("id") or ""))
     from services.copilot_tools import execute_copilot_turn
     # A given project must belong to the caller's company (404 otherwise),
     # so the assistant never reads or writes another company's project.

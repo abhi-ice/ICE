@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { getQueueOwner } from "../../lib/auth";
 
 // Per-activity super note; shared by the desktop guided view and the phone
 // flow.
@@ -14,23 +15,36 @@ import { useCallback, useEffect, useRef, useState } from "react";
 //  - when the page closes with an unsaved note, onKeep(text) is called so
 //    the parent can put the save into the offline request queue.
 // A save is never refused here: a failed save keeps the draft.
-const DRAFT_PREFIX = "ice-dr-note-draft-";
+// 12/23/2026: a draft is kept under the signed-in person (and company), so
+// on a shared phone the next person never sees or re-saves someone else's
+// unsaved note. Drafts kept before this change had no owner and are left
+// alone (never shown or saved).
+const DRAFT_PREFIX = "ice-dr-note-draft-v2-";
 const SAVE_DELAY_MS = 900;
 
-function readDraft(key) {
+function storageKey(key) {
   if (!key) return null;
+  const owner = getQueueOwner();
+  if (!owner) return null;
+  return `${DRAFT_PREFIX}${owner.userId}|${owner.tenantId || ""}|${key}`;
+}
+function readDraft(key) {
+  const k = storageKey(key);
+  if (!k) return null;
   try {
-    const raw = localStorage.getItem(DRAFT_PREFIX + key);
+    const raw = localStorage.getItem(k);
     return raw == null ? null : JSON.parse(raw);
   } catch { return null; }
 }
 function writeDraft(key, text) {
-  if (!key) return;
-  try { localStorage.setItem(DRAFT_PREFIX + key, JSON.stringify(text)); } catch { /* storage blocked */ }
+  const k = storageKey(key);
+  if (!k) return;
+  try { localStorage.setItem(k, JSON.stringify(text)); } catch { /* storage blocked */ }
 }
 function clearDraft(key) {
-  if (!key) return;
-  try { localStorage.removeItem(DRAFT_PREFIX + key); } catch { /* storage blocked */ }
+  const k = storageKey(key);
+  if (!k) return;
+  try { localStorage.removeItem(k); } catch { /* storage blocked */ }
 }
 
 export default function ActivityNoteField({ value, onSave, onKeep, draftKey, disabled, className, testid, disabledHint }) {

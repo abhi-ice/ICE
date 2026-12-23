@@ -92,9 +92,9 @@ def is_guarded_request(method: str, path: str) -> bool:
 
 def _caller(scope) -> Optional[tuple[str, str]]:
     """(company id, user id) from the sign-in token, or None. Only the
-    token's signature is checked here; the route itself still does the full
-    sign-in check, so a stored answer is only ever given back to the same
-    signed-in user who got it the first time."""
+    token's signature is checked here; before a stored answer is given back,
+    _still_signed_in runs the full sign-in check, so a stored answer only goes
+    back to the same signed-in user who got it the first time."""
     raw = _header(scope, b"authorization") or ""
     scheme, _, token = raw.partition(" ")
     if scheme.lower() != "bearer" or not token.strip():
@@ -109,6 +109,21 @@ def _caller(scope) -> Optional[tuple[str, str]]:
     if not user_id or not tenant_id:
         return None
     return str(tenant_id), str(user_id)
+
+
+async def _still_signed_in(scope) -> bool:
+    """True when the sign-in token is still valid in full: the user exists
+    and the token was not retired (the same check every route runs through
+    require_tenant). Only used before giving back a stored answer."""
+    raw = _header(scope, b"authorization") or ""
+    scheme, _, token = raw.partition(" ")
+    if scheme.lower() != "bearer" or not token.strip():
+        return False
+    try:
+        from auth import _resolve_via_jwt
+        return (await _resolve_via_jwt(token.strip())) is not None
+    except Exception:
+        return False
 
 
 def _canonical_body(body: bytes) -> Optional[str]:
@@ -286,6 +301,11 @@ class IdempotencyMiddleware:
             await self.app(scope, receive, send)
             return
 
+        if state == "done" and doc is not None and not await _still_signed_in(scope):
+            # 12/23/2026: a retired sign-in (password reset, removed from the
+            # company) gets no stored answer; the route refuses it as usual.
+            await self.app(scope, receive, send)
+            return
         if state == "done" and doc is not None:
             log.info("idempotency: repeat of %s answered from the first save", path)
             await _send_stored(send, doc)
