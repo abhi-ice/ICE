@@ -1175,7 +1175,10 @@ export default function DrGuidedDesktop({
                  { k: "po", label: "PO #", t: "text", ph: "e.g. 4471" }] },
       { q: "Tasks consuming this delivery", gloss: "Pick every task that will use it.",
         fields: [{ k: "tasks", label: "Tasks consuming this delivery", t: "multichips", req: 1,
-          opts: taskOpts.map((t) => ({ label: t.name, value: t.id })) }] },
+          opts: taskOpts.map((t) => ({ label: t.name, value: t.id })),
+          // Pre-pick the activity the delivery is logged from (regression 12/23/2026).
+          def: m.row.schedule_activity_id && taskOpts.some((t) => t.id === m.row.schedule_activity_id)
+            ? [m.row.schedule_activity_id] : [] }] },
     ],
     onSave: async (a) => {
       if (needReason()) throw new Error("reason");

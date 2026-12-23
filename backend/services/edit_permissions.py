@@ -1051,6 +1051,10 @@ def ensure_can_delete_report(ctx: dict, daily_report: dict) -> None:
     if is_privileged(ctx):
         return
     authors = report_author_ids(daily_report)
+    # A draft an admin or project manager opened has no author yet; only its
+    # opener (or another manager) may throw it away (regression 12/23/2026).
+    if not authors and daily_report.get("opened_by"):
+        authors = {daily_report.get("opened_by")}
     if authors and ((ctx or {}).get("user") or {}).get("id") not in authors:
         raise NotReportAuthorError(DRAFT_DELETE_FORBIDDEN)
 

@@ -611,6 +611,9 @@ async def upsert_master_doc(project_id: str, payload: MasterDocUpsert, ctx: dict
     # Shared company + assignment check (404 unknown, 403 not assigned).
     from services.project_scope import require_project
     await require_project(ctx, project_id)
+    # Project setup: admin or project manager (regression 12/23/2026).
+    from auth import ensure_manager
+    ensure_manager(ctx, "Only an admin or a project manager can change the master doc.")
     doc = {
         "id": f"masterdoc_{project_id}",
         "tenant_id": ctx["tenant_id"],

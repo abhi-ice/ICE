@@ -32,7 +32,10 @@ export default function MasterDoc() {
   const save = async () => {
     setBusy(true);
     try {
-      await api.put(`/projects/${activeId}/master-doc`, doc);
+      // The read adds fields the server owns (_default on a blank doc; id,
+      // company and last-saved stamps on a saved one); never send them back.
+      const { _default, id, tenant_id, updated_at, updated_by, ...body } = doc || {};
+      await api.put(`/projects/${activeId}/master-doc`, body);
       toast.success("Master doc saved — AI agents will use this on next call");
     } catch (e) {
       toast.error(e.response?.data?.detail?.[0]?.msg || "Save failed");

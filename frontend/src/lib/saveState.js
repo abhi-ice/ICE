@@ -151,6 +151,17 @@ export function useSaveState() {
 /** "Not found" that leaves nothing to save: removing something already gone,
  *  or editing a crew someone else has removed (the screen says so and takes
  *  the crew off the list). Any other "not found" is still a failed save. */
+// A refusal the screen itself handles, with nothing typed lost (regression
+// 12/23/2026): adding an activity that has an open delay answers 409
+// open_delay and the screen offers to resolve the delay. The save status must
+// not say "A change was not saved" for it.
+export function isHandledRefusal(status, data) {
+  if (status !== 409) return false;
+  const d = data && data.detail;
+  const code = (d && typeof d === "object" && d.code) || (data && data.code);
+  return code === "open_delay";
+}
+
 export function isGoneAlready(cfg, status) {
   if (status !== 404) return false;
   const method = String(cfg?.method || "").toUpperCase();

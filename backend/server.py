@@ -1158,6 +1158,8 @@ def plain_validation_message(e: dict) -> str:
         return f"{label} is too long (at most {ctx['max_length']} characters)."
     if typ in ("date_from_datetime_parsing", "date_parsing", "date_type"):
         return f"{label} must be a valid date."
+    if typ == "finite_number":
+        return f"{label} must be a real number."
     if typ in ("float_parsing", "int_parsing", "float_type", "int_type", "int_from_float"):
         return f"{label} must be a number."
     if typ == "literal_error":

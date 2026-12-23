@@ -885,12 +885,19 @@ async def apply_recovery(recovery_id: str, payload: ApplyRecoveryRequest, ctx: d
     (mark target activity status='in_progress' and lengthen its planned_finish by the
     suggestion's predicted_time_recovery_days, capped at 60d). Audit-logged.
     Master prompt §6 — recovery agent must support 'apply' end-to-end."""
+    # Regression 12/23/2026: applying a suggestion can move an activity's
+    # planned finish, so only schedule writers (admin, project manager,
+    # scheduler) on a project they can change may do it.
+    from auth import role_can_write_schedule, _ctx_role, RoleReadOnlyError
+    if not role_can_write_schedule(_ctx_role(ctx)):
+        raise RoleReadOnlyError("Only an admin, a project manager or a scheduler can apply a recovery suggestion.")
     db = get_db()
     rec = await db.ai_recovery_suggestions.find_one(
         tenant_filter(ctx["tenant_id"], {"id": recovery_id}), {"_id": 0},
     )
     if not rec:
         raise HTTPException(404, "Suggestion not found")
+    await check_project_access(ctx, rec.get("project_id"), write=True)
     suggestions = rec.get("suggestions") or []
     if payload.suggestion_index < 0 or payload.suggestion_index >= len(suggestions):
         raise HTTPException(400, "Suggestion index out of range")

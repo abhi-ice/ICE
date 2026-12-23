@@ -323,7 +323,7 @@ try {
 // queued changes are counted as "waiting", not here. "Not found" for a
 // removal, or for an edit of a crew someone else removed, is not a failure
 // (isGoneAlready).
-import { isGoneAlready, noteSaveStart, noteSaveEnd, noteSyncRefused } from "./saveState";
+import { isGoneAlready, isHandledRefusal, noteSaveStart, noteSaveEnd, noteSyncRefused } from "./saveState";
 // isQueueable comes from the drOfflineSync import near the top of this file
 // (a second import of the same name is a syntax error).
 const tracksSave = (cfg) => !!cfg && cfg.headers?.["X-Drain-Replay"] !== "1"
@@ -347,7 +347,8 @@ client.interceptors.response.use(
         cfg.__iceSaveTracked = false;
         const goneAlready = isGoneAlready(cfg, err?.response?.status);
         const canceled = err?.code === "ERR_CANCELED" || err?.name === "CanceledError";
-        noteSaveEnd(goneAlready || canceled);
+        const handled = isHandledRefusal(err?.response?.status, err?.response?.data);
+        noteSaveEnd(goneAlready || canceled || handled);
       }
     } catch { /* ignore */ }
     return Promise.reject(err);

@@ -245,8 +245,11 @@ async def crud_patch(entity: str, id: str, payload: dict,
     is_soft_delete = (_soft in _SOFT_DELETE_STATUSES
                       or any((payload or {}).get(k) for k in ("deleted_at", "archived_at", "is_deleted")))
     await _ensure_role_may_change(ctx, entity, before, delete=is_soft_delete)
+    # A removal status on a submitted / approved report needs a reason like
+    # a real delete (regression 12/23/2026), not the close-out rule.
     locked_change = await _locked_report_rules(
-        ctx, entity, before, payload, action="edit", reason=edit_reason, record_id=id,
+        ctx, entity, before, payload, action="delete" if is_soft_delete else "edit",
+        reason=edit_reason, record_id=id,
         updates={k: v for k, v in payload.items()}, before=before or {},
     )
     if entity == "deliveries" and "status" in payload:

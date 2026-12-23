@@ -321,6 +321,8 @@ async def get_copilot_session(session_id: str, ctx: dict = Depends(require_tenan
 
 @router.post("/ai/recovery")
 async def ai_recovery(payload: RecoveryRequest, ctx: dict = Depends(require_tenant)):
+    from auth import ensure_not_read_only
+    ensure_not_read_only(ctx, "Viewers can't ask for recovery suggestions.")
     # The project and target activity come in the body.
     await check_project_access(ctx, payload.project_id, write=True)
     await check_record_access(ctx, "task", payload.target_activity_id, write=True)

@@ -158,6 +158,8 @@ async def kick_off_generation(
     The hard 5-minute timeout from C3c Phase 6 is gone -- BG task path
     has no request-thread limit, and the sync path's small-job
     estimate makes a runaway sync gather very unlikely."""
+    from auth import ensure_not_read_only
+    ensure_not_read_only(ctx, "Viewers can't generate a time impact analysis.")
     if payload.project_id != project_id:
         raise HTTPException(400, "project_id mismatch")
     db = get_db()

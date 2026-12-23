@@ -2229,7 +2229,7 @@ class DelayCreate(StrictModel):
     description: str
     severity: Severity = "minor"
     photo_urls: List[str] = Field(default_factory=list)
-    delay_days: Optional[float] = None
+    delay_days: Optional[float] = Field(default=None, ge=0)  # no negative days (12/23/2026)
     reason_category: Optional[str] = None
     # New (Phase A): multi-task linkage with per-task impact entries.
     linked_task_ids: List[str] = Field(default_factory=list)

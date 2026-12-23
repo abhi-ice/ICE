@@ -81,3 +81,30 @@ def test_assistant_rate_limit():
         _check_assistant_rate("u-rate", now=1030.0)
     assert e.value.status_code == 429
     _check_assistant_rate("u-rate", now=1070.0)  # window moved on
+
+
+# ---- regression 12/23/2026 ----
+def test_manager_opened_draft_only_opener_or_manager_may_delete():
+    from fastapi import HTTPException
+    from services.edit_permissions import ensure_can_delete_report
+    dr = {"status": "draft", "prepared_by": None, "created_by": None, "opened_by": "admin-1"}
+    sup = {"user": {"id": "super-1", "role": "super"}, "role": "super"}
+    with pytest.raises(HTTPException):
+        ensure_can_delete_report(sup, dr)
+    ensure_can_delete_report({"user": {"id": "admin-1", "role": "admin"}, "role": "admin"}, dr)
+    # a super's own draft stays theirs
+    ensure_can_delete_report(sup, {"status": "draft", "prepared_by": "super-1"})
+
+
+def test_negative_delay_days_refused():
+    from pydantic import ValidationError
+    from models import DelayCreate
+    base = {"project_id": "p", "description": "d", "linked_task_ids": ["t"]}
+    with pytest.raises(ValidationError):
+        DelayCreate(**base, delay_days=-5)
+
+
+def test_finite_number_wording():
+    from server import plain_validation_message
+    m = plain_validation_message({"type": "finite_number", "msg": "Input should be a finite number", "loc": ("body", "delay_days")})
+    assert "real number" in m and "finite" not in m

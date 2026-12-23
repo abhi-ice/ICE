@@ -138,6 +138,14 @@ import { parseCarryGuard, stringifyCarryGuard, tasksToCarry, carryRowsFor, dayGa
 import { signInUrl, SIGN_IN_LABELS } from "../lib/crewSignIn";
 
 // Names on a saved crew card; flags workers whose names are still missing.
+// A crew chip lists at most 6 names, then "and N more" (regression 12/23/2026:
+// a 500-name crew filled several phone screens).
+function crewNamesShort(names) {
+  const list = (names || []).filter(Boolean);
+  if (list.length <= 6) return list.join(", ");
+  return `${list.slice(0, 6).join(", ")} and ${list.length - 6} more`;
+}
+
 function CrewNamesLine({ names, headcount }) {
   const list = (names || []).filter(Boolean);
   const blank = Math.max(0, (Number(headcount) || 0) - list.length);
@@ -6583,7 +6591,7 @@ function GuidedDrFlow({
       <CheckCircle2 className="h-3.5 w-3.5 dr-flow-ck" />
       <span className="dr-flow-crewtext">
         {(p.company_name || p.trade)}{crewHoursLabel(p) ? ` · ${crewHoursLabel(p)}` : ""}
-        {(p.worker_names || []).length > 0 && <span className="dr-flow-crewnames"> · {p.worker_names.join(", ")}</span>}
+        {(p.worker_names || []).length > 0 && <span className="dr-flow-crewnames"> · {crewNamesShort(p.worker_names)}</span>}
         {missingNames(p.worker_names, crewHeadcount(p)) > 0 && (
           <span className="dr-flow-crewmissing"> · {missingNames(p.worker_names, crewHeadcount(p))} name{missingNames(p.worker_names, crewHeadcount(p)) === 1 ? "" : "s"} missing</span>
         )}
