@@ -278,7 +278,7 @@ def test_work_added_after_submit_clears_the_no_work_heading(captured_html):
                                    "activity_code": "A100", "description": "Footings",
                                    "status": "in_progress"})
         try:
-            await drr.add_grid_row(nw, drr.AddActivityRow(schedule_activity_id=tid),
+            await drr.add_grid_row(nw, drr.AddActivityRow(schedule_activity_id=tid, add_reason="Work found after submit"),
                                    ctx=_ctx(tenant))
             doc = await db.daily_reports.find_one({"id": nw}, {"_id": 0})
             audit = await db.audit_log.find_one(

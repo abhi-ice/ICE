@@ -553,8 +553,8 @@ export default function DailyReports() {
         ? `Delete draft daily report for ${formatDateDisplay(r.report_date)}?`
         : `Delete ${r.status} daily report for ${formatDateDisplay(r.report_date)}?`,
       message: isDraft
-        ? "Any progress, crew and hours this report put on the schedule will be undone. Linked delays / QC / safety / RFIs / photos keep their records."
-        : "This report is part of the project record. Deleting it undoes the progress, crew and hours it put on the schedule. Linked delays / QC / safety / RFIs / photos keep their records.",
+        ? "Any progress, crew and hours this report put on the schedule will be undone. Its photos are removed (the uploads stay in the photo tray). Linked delays, quality issues, safety events and RFIs keep their records."
+        : "This report is part of the project record. Deleting it undoes the progress, crew and hours it put on the schedule. Its photos are removed (the uploads stay in the photo tray). Linked delays, quality issues, safety events and RFIs keep their records.",
       confirmText: "Delete report",
       icon: "trash",
       ...(isDraft ? {} : { requireReason: { min: 10, label: "Reason for deleting (saved to the audit trail)" } }),

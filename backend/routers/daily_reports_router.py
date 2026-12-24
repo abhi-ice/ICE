@@ -490,9 +490,10 @@ async def delete_daily_report(daily_report_id: str, reason: Optional[str] = None
 
     Cascade:
       - hard delete daily_report_activities + daily_presence for this DR
+      - hard delete this DR's photos (the uploads stay in the photo tray)
       - null out daily_report_id on linked field-event records (delays,
-        qc_issues, safety_events, rfis, photos, voice_annotations) so
-        those independent records survive but stop pointing at a ghost.
+        qc_issues, safety_events, rfis, voice_annotations) so those
+        independent records survive but stop pointing at a ghost.
     """
     db = get_db()
     before = await db.daily_reports.find_one(
@@ -532,10 +533,37 @@ async def delete_daily_report(daily_report_id: str, reason: Optional[str] = None
             actor_id=ctx["user"]["id"], request_id=ctx["request_id"],
         )
 
+    # Photos on this report go with it (12/24/2026): a photo row is the
+    # picture's place on this report, so with no report it is useless.
+    # The upload itself stays in the photo tray, back to "untagged" when
+    # no other report still uses it (same rule as removing one photo).
+    photos_to_delete = await db.photos.find(
+        tenant_filter(ctx["tenant_id"], {"daily_report_id": daily_report_id}),
+        {"_id": 0},
+    ).to_list(None)
+    if photos_to_delete:
+        await db.photos.delete_many(
+            tenant_filter(ctx["tenant_id"], {"daily_report_id": daily_report_id}),
+        )
+        for ph in photos_to_delete:
+            await write_audit(
+                tenant_id=ctx["tenant_id"], table_name="photos",
+                op="CASCADE_DELETE_FROM_DR",
+                record_id=ph.get("id"), before=ph, after=None,
+                actor_id=ctx["user"]["id"], request_id=ctx["request_id"],
+            )
+        for tray_id in {ph.get("tray_photo_id") for ph in photos_to_delete if ph.get("tray_photo_id")}:
+            if not await db.photos.count_documents(
+                    tenant_filter(ctx["tenant_id"], {"tray_photo_id": tray_id})):
+                await db.photo_tray.update_one(
+                    tenant_filter(ctx["tenant_id"], {"id": tray_id, "status": {"$ne": "archived"}}),
+                    {"$set": {"status": "untagged"}},
+                )
+
     # Null out daily_report_id on independent linked records — they live
     # in their own collections and shouldn't disappear with the DR.
     cascade_collections = ["delays", "qc_issues", "safety_events", "rfis",
-                            "photos", "voice_annotations"]
+                            "voice_annotations"]
     for coll in cascade_collections:
         await db[coll].update_many(
             tenant_filter(ctx["tenant_id"], {"daily_report_id": daily_report_id}),
@@ -586,7 +614,8 @@ async def delete_daily_report(daily_report_id: str, reason: Optional[str] = None
     )
     return {"ok": True,
             "cascade_unlinked": cascade_collections + ["coordination_events"],
-            "cascade_deleted": {"daily_presence": len(presence_to_delete)},
+            "cascade_deleted": {"daily_presence": len(presence_to_delete),
+                                "photos": len(photos_to_delete)},
             "schedule_reverted": {"tasks_reverted": len(affected_task_ids),
                                   "unplanned_tasks_removed": len(reversal["removed"])}}
 

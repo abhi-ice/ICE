@@ -121,6 +121,12 @@ def mongo(monkeypatch):
             holder["db"] = factory()
         return holder["db"]
     monkeypatch.setattr(idem, "_get_db", _get)
+
+    # The test accounts are not in the database; the 12/23/2026 check that
+    # the sender is still signed in is covered on its own elsewhere.
+    async def _signed_in(scope):
+        return True
+    monkeypatch.setattr(idem, "_still_signed_in", _signed_in)
     idem.reset_for_tests()
 
     async def _clean():
