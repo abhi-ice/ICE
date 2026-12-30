@@ -28,7 +28,7 @@ except Exception:  # pragma: no cover - optional
     pass
 
 
-NOT_A_PHOTO = "It could not be opened as an image. Pick a JPEG, PNG, WebP or HEIC photo."
+NOT_A_PHOTO = "It could not be opened as an image. Pick a JPEG, PNG, WebP, HEIC, AVIF or GIF photo."
 
 # Pillow format name -> the content type the photo is stored and served as.
 PHOTO_FORMATS = {
