@@ -245,7 +245,10 @@ def test_photo_upload_and_file_route_run_storage_off_loop(monkeypatch):
 
     tenant = "t-" + uuid.uuid4().hex
     pid = "p-" + uuid.uuid4().hex
-    body = b"not really a jpeg " + uuid.uuid4().bytes
+    from PIL import Image
+    _buf = io.BytesIO()
+    Image.new("RGB", (16, 12), tuple(uuid.uuid4().bytes[:3])).save(_buf, "PNG")
+    body = _buf.getvalue()  # a real (unique) picture: the route checks it is one
 
     async def go():
         db = database.get_db()

@@ -1294,6 +1294,11 @@ app.add_middleware(WriteFreezeMiddleware)
 from services.body_limit import BodySizeLimitMiddleware  # noqa: E402
 app.add_middleware(BodySizeLimitMiddleware)
 
+# Content-Security-Policy on every data answer (services/security_headers.py,
+# 12/23/2026 security review).
+from services.security_headers import SecurityHeadersMiddleware  # noqa: E402
+app.add_middleware(SecurityHeadersMiddleware)
+
 app.add_middleware(
     CORSMiddleware,
     allow_credentials=True,

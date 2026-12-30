@@ -117,9 +117,9 @@ def _extract_image_meta(body: bytes) -> dict:
     return out
 
 
-# HEIC / HEIF photos (iPhone default) are recognised by the "ftyp" box at
-# the start of the file, so they are accepted even where the server has no
-# HEIC decoder installed.
+# HEIC / HEIF photos (iPhone default) carry an "ftyp" box at the start of
+# the file. This only recognises the header; whether the file really opens
+# is checked by services.image_check.
 _HEIF_BRANDS = {
     b"heic", b"heix", b"hevc", b"hevx", b"heim", b"heis", b"hevm", b"hevs",
     b"mif1", b"msf1", b"avif", b"avis",
@@ -144,26 +144,11 @@ def _is_heif(body: bytes) -> bool:
 
 
 def _opens_as_image(body: bytes) -> bool:
-    """True when the bytes are a picture (QA 12/11/2026, m8). Only the
-    file header is read, so this is quick even for a 25 MB photo. A very
-    large picture (a "decompression bomb" by pixel count) still counts as
-    an image here; its metadata is skipped later, as before."""
-    if _is_heif(body):
-        return True
-    from PIL import Image, UnidentifiedImageError
-    try:
-        img = Image.open(io.BytesIO(body))
-        try:
-            fmt = img.format
-        finally:
-            img.close()
-        return bool(fmt)
-    except Image.DecompressionBombError:
-        return True
-    except (UnidentifiedImageError, OSError, ValueError, SyntaxError):
-        return False
-    except Exception:
-        return False
+    """True when the bytes are a photo the server accepts (see
+    services.image_check: a HEIC header alone is no longer enough, only
+    photo formats pass, and a "decompression bomb" picture is refused)."""
+    from services.image_check import photo_problem
+    return photo_problem(body) is None
 
 
 # One upload of the same file at a time (12/15/2026): the same photo sent
@@ -262,14 +247,12 @@ async def upload_to_tray(
         raise HTTPException(400, "Empty file")
     # QA 12/11/2026 (m8): a file that is not a picture (for example a text
     # file renamed .jpg) used to be stored and showed as a blank tile.
-    if not await asyncio.to_thread(_opens_as_image, body):
-        name = (file.filename or "").strip()
-        raise HTTPException(
-            422,
-            (f'"{name}" is not a photo. ' if name else "This file is not a photo. ")
-            + "It could not be opened as an image. "
-            "Pick a JPEG, PNG, WebP or HEIC photo.",
-        )
+    # 12/23/2026 security review: one shared check (also on /photos/upload);
+    # a fake HEIC header and "decompression bomb" pictures are refused.
+    from services.image_check import inspect_photo
+    problem, detected_ct = await asyncio.to_thread(inspect_photo, body, file.filename)
+    if problem:
+        raise HTTPException(422, problem)
 
     # Day-1 audit findings 39/42: image decode + hashing and the storage
     # upload run in worker threads so a photo upload never freezes the
@@ -291,7 +274,7 @@ async def upload_to_tray(
         if ext not in ("jpg", "jpeg", "png", "webp", "heic"):
             ext = "jpg"
         storage_path = make_path(ctx["tenant_id"], "tray", ext)
-        ct = file.content_type or "image/jpeg"
+        ct = detected_ct or "image/jpeg"  # from the file itself, not the uploader's claim
         try:
             await aput_object(storage_path, body, ct)
         except Exception as e:

@@ -173,9 +173,13 @@ async def export_photo_evidence_pack(
             date_range_end=date_range_end,
             photo_class=photo_class,
             evidentiary_only=evidentiary_only,
+            zip_as_file=True,
         )
     except ValueError as exc:
         raise HTTPException(422, str(exc))
+    zip_path = blob if format == "zip" else None
+    import os
+    size = os.path.getsize(zip_path) if zip_path else len(blob)
 
     try:
         await write_audit(
@@ -188,7 +192,7 @@ async def export_photo_evidence_pack(
                 "date_range_end": date_range_end,
                 "photo_class": photo_class,
                 "evidentiary_only": evidentiary_only,
-                "byte_count": len(blob),
+                "byte_count": size,
             },
             actor_id=ctx["user"]["id"], request_id=ctx["request_id"],
         )
@@ -196,4 +200,16 @@ async def export_photo_evidence_pack(
         pass
 
     headers = {"Content-Disposition": f'attachment; filename="{fn}"'}
+    if zip_path:
+        # Streamed from disk, then deleted (never held whole in memory).
+        from fastapi.responses import FileResponse
+        from starlette.background import BackgroundTask
+
+        def _remove(p=zip_path):
+            try:
+                os.unlink(p)
+            except OSError:
+                pass
+        return FileResponse(zip_path, media_type=ct, headers=headers,
+                            background=BackgroundTask(_remove))
     return Response(content=blob, media_type=ct, headers=headers)

@@ -39,14 +39,29 @@ HEADER = b"idempotency-key"
 TTL_SECONDS = 24 * 3600
 MAX_KEY_LEN = 200
 MAX_REQUEST_BYTES = 1024 * 1024        # larger bodies (uploads) are not guarded
-MAX_STORED_RESPONSE_BYTES = 1024 * 1024
+# 12/23/2026 security review: answers over this size are not stored (a
+# save's answer is one record, far smaller), and each user may hold at
+# most MAX_ACTIVE_KEYS_PER_USER stored answers; past that, saves simply
+# run unguarded (never refused) until old ones expire.
+MAX_STORED_RESPONSE_BYTES = 128 * 1024
+MAX_ACTIVE_KEYS_PER_USER = 500
 WAIT_SECONDS = 20.0
 POLL_SECONDS = 0.2
+MAX_POLL_SECONDS = 1.0
 STALE_PENDING_SECONDS = 120.0           # a claim left by a crashed request
 REPLAY_HEADER = b"idempotent-replayed"
 
 # Never guarded: sign-in and similar routes (their answers carry tokens).
 _EXEMPT_PREFIXES = ("/api/auth/",)
+# Only the daily report saves the website can queue offline are guarded
+# (12/23/2026 security review): the same list as QUEUEABLE_PREFIXES in
+# frontend/src/lib/drOfflineSync.js. Search, previews and other routes
+# that only read are never stored.
+GUARDED_PARTS = (
+    "/daily-reports/", "/daily-presence", "/daily-report-activities/",
+    "/delays", "/safety-events", "/qc-issues", "/rfis", "/deliveries",
+    "/coordination-events", "/photo-tags", "/photo-tray/attach-to-dr",
+)
 
 _index_ready = False
 
@@ -62,6 +77,7 @@ async def _ensure_index(db) -> None:
         return
     try:
         await db[COLLECTION].create_index("created_at", expireAfterSeconds=TTL_SECONDS)
+        await db[COLLECTION].create_index("user_id")
         _index_ready = True
     except Exception as exc:  # never blocks a save
         log.debug("idempotency index not created: %s", type(exc).__name__)
@@ -87,7 +103,9 @@ def is_guarded_request(method: str, path: str) -> bool:
         return False
     if not (path == "/api" or path.startswith("/api/")):
         return False
-    return not any(path.startswith(p) for p in _EXEMPT_PREFIXES)
+    if any(path.startswith(p) for p in _EXEMPT_PREFIXES):
+        return False
+    return any(part in path for part in GUARDED_PARTS)
 
 
 def _caller(scope) -> Optional[tuple[str, str]]:
@@ -239,8 +257,10 @@ async def _wait_for_answer(db, fp: str, meta: dict) -> tuple[str, Optional[dict]
     """A copy of this save is running. Wait for its answer; if it fails (its
     claim disappears) claim the key and run this copy instead."""
     deadline = time.monotonic() + WAIT_SECONDS
+    pause = POLL_SECONDS
     while time.monotonic() < deadline:
-        await asyncio.sleep(POLL_SECONDS)
+        await asyncio.sleep(pause)
+        pause = min(MAX_POLL_SECONDS, pause * 1.5)  # back off: fewer reads
         doc = await db[COLLECTION].find_one({"_id": fp})
         if doc is None:
             state, doc = await _claim_once_more(db, fp, meta)
@@ -293,6 +313,11 @@ class IdempotencyMiddleware:
         try:
             db = _get_db()
             await _ensure_index(db)
+            if await _over_user_limit(db, fp, tenant_id, user_id):
+                log.warning("idempotency: user %s has %s+ stored answers; not guarding",
+                            user_id, MAX_ACTIVE_KEYS_PER_USER)
+                await self.app(scope, receive, send)
+                return
             state, doc = await _claim(db, fp, meta)
             if state == "busy":
                 state, doc = await _wait_for_answer(db, fp, meta)
@@ -358,6 +383,18 @@ class IdempotencyMiddleware:
                 await _release(db, fp)
         else:
             await _release(db, fp)
+
+
+async def _over_user_limit(db, fp: str, tenant_id: str, user_id: str) -> bool:
+    """True when this user already holds the most stored answers allowed
+    and this request is not a repeat of one of them (a repeat is always
+    answered). Counted across every company the user belongs to, so a
+    different X-Tenant-ID header does not start a fresh count."""
+    n = await db[COLLECTION].count_documents(
+        {"user_id": user_id}, limit=MAX_ACTIVE_KEYS_PER_USER)
+    if n < MAX_ACTIVE_KEYS_PER_USER:
+        return False
+    return await db[COLLECTION].find_one({"_id": fp}, {"_id": 1}) is None
 
 
 async def _release(db, fp: str) -> None:

@@ -52,6 +52,29 @@ except Exception:  # pragma: no cover - optional
     pass
 
 
+# When no preview can be made, the original is sent in its place only if
+# it is small; a big original would be sent whole to every viewer
+# (12/23/2026 security review).
+THUMB_FALLBACK_MAX_BYTES = 4 * 1024 * 1024
+
+
+_BUILDS_AT_ONCE = 3
+_gates: "weakref.WeakKeyDictionary" = None
+
+
+def _build_gate():
+    """One limit per event loop (the server has one; tests make many)."""
+    global _gates
+    import weakref
+    if _gates is None:
+        _gates = weakref.WeakKeyDictionary()
+    loop = asyncio.get_running_loop()
+    gate = _gates.get(loop)
+    if gate is None:
+        gate = _gates[loop] = asyncio.Semaphore(_BUILDS_AT_ONCE)
+    return gate
+
+
 def thumb_suffix() -> str:
     return f".thumb{THUMB_VERSION}-{THUMB_PX}.jpg"
 
@@ -75,8 +98,15 @@ def make_thumbnail(data: bytes) -> bytes | None:
     """JPEG thumbnail bytes, or None when the bytes cannot be made into one."""
     try:
         from PIL import Image, ImageOps
-        img = storage.open_image_capped(data)
+        # A plain (baseline) JPEG is shrunk while it is decoded (draft), so
+        # even a large one is cheap to preview. A progressive JPEG is not
+        # (its decoder holds the full-size data), and neither is any other
+        # format, so those keep the normal decode cap (image_check rules).
+        from services.image_check import JPEG_MAX_PIXELS, max_pixels_for
+        img = storage.open_image_capped(data, max_pixels=JPEG_MAX_PIXELS)
         try:
+            if img.size[0] * img.size[1] > max_pixels_for(img):
+                raise storage.ImageTooLarge(f"{img.size[0]}x{img.size[1]} {img.format}")
             img.draft("RGB", (THUMB_PX * 2, THUMB_PX * 2))  # fast JPEG downscale while decoding
             img = ImageOps.exif_transpose(img)
             img.thumbnail((THUMB_PX, THUMB_PX))
@@ -121,7 +151,8 @@ async def _build(storage_path: str, read_original) -> bytes | None:
     except Exception:
         pass  # not made yet (or storage hiccup): build it from the original
     original, _ct = await read_original(storage_path)  # errors go to the caller
-    thumb = await asyncio.to_thread(make_thumbnail, original)
+    async with _build_gate():  # at most a few previews decoded at once
+        thumb = await asyncio.to_thread(make_thumbnail, original)
     if thumb is None:
         return None
     try:
@@ -174,7 +205,8 @@ def _safe_image_type(ct: str | None) -> str:
 
 async def image_response(key: str, *, size: str | None, read_original, ident: str):
     """The HTTP answer for one stored photo: its thumbnail when size is
-    "thumb" (falling back to the original if no thumbnail can be made),
+    "thumb" (falling back to the original if no thumbnail can be made and
+    the original is small; otherwise 404 "no preview"),
     otherwise the original. A storage failure is usually temporary, so it
     is logged with the real reason and answered 503 (try again shortly).
     The caller must already have checked the key belongs to the company."""
@@ -191,6 +223,9 @@ async def image_response(key: str, *, size: str | None, read_original, ident: st
                     ident, size or "full", type(e).__name__, str(e)[:300])
         raise HTTPException(503, "Photo is temporarily unavailable, try again",
                             headers={"Retry-After": "2"})
+    if size == "thumb" and len(data) > THUMB_FALLBACK_MAX_BYTES:
+        log.info("photo_preview_unavailable %s bytes=%s", ident, len(data))
+        raise HTTPException(404, "No preview for this photo. Open the full photo instead.")
     return Response(content=data, media_type=_safe_image_type(ct), headers=headers)
 
 

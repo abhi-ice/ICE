@@ -53,6 +53,8 @@ def _patch_common(monkeypatch, dup):
     # The upload refuses files that don't open as a picture (12/11/2026);
     # these tests send a few stand-in bytes, so treat them as a picture.
     monkeypatch.setattr(photo_tray_router, "_opens_as_image", lambda body: True)
+    from services import image_check
+    monkeypatch.setattr(image_check, "inspect_photo", lambda body, name=None: (None, "image/jpeg"))
     monkeypatch.setattr(photo_tray_router, "_extract_image_meta",
                         lambda body: {"sha256": "abc", "phash": None, "exif_taken_at": None,
                                       "exif_gps_lat": None, "exif_gps_lng": None,

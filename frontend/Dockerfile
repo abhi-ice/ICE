@@ -29,7 +29,7 @@ COPY . .
 # CI=false keeps lint warnings as warnings; no source maps in the public site.
 RUN test -n "$REACT_APP_BACKEND_URL" \
       || { echo "REACT_APP_BACKEND_URL must be set on the web service (for example https://app.example.com)"; exit 1; } \
- && REACT_APP_BACKEND_URL="$REACT_APP_BACKEND_URL" CI=false GENERATE_SOURCEMAP=false yarn build
+ && REACT_APP_BACKEND_URL="$REACT_APP_BACKEND_URL" CI=false GENERATE_SOURCEMAP=false INLINE_RUNTIME_CHUNK=false yarn build
 
 # ---- Step 2: serve it with Caddy ----------------------------------------
 FROM caddy:2-alpine

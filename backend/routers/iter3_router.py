@@ -266,7 +266,14 @@ async def upload_photo(
     if photo_class not in valid_classes:
         photo_class = "progress"
 
-    ct = file.content_type or "image/jpeg"
+    # 12/23/2026 security review: the same "is it really a photo?" check
+    # as the photo tray, so web pages, SVG files and programs are refused.
+    from services.image_check import inspect_photo
+    problem, detected_ct = await asyncio.to_thread(inspect_photo, body, file.filename)
+    if problem:
+        raise HTTPException(422, problem)
+
+    ct = detected_ct or "image/jpeg"  # from the file itself, not the uploader's claim
     ext = (file.filename.rsplit(".", 1)[-1] if "." in (file.filename or "") else "jpg").lower()
     if ext not in ("jpg", "jpeg", "png", "webp", "heic"):
         ext = "jpg"

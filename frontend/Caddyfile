@@ -27,6 +27,16 @@
 	}
 }
 
+# What the website may load (12/23/2026 security review): its own files,
+# Google fonts, the PDF viewer's helper from cdnjs (its pdf.js folder
+# only), the sign-in page's background photo and the voice service. No
+# inline scripts, nothing from anywhere else, and the site may not be shown
+# inside other sites. /api answers carry the server's own, stricter
+# policy, so this one is set only on the website's files.
+(site_csp) {
+	header Content-Security-Policy "default-src 'self'; script-src 'self' https://cdnjs.cloudflare.com/ajax/libs/pdf.js/; worker-src 'self' blob: https://cdnjs.cloudflare.com/ajax/libs/pdf.js/; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https://images.unsplash.com; media-src 'self' data: blob:; connect-src 'self' blob: wss://{host} https://cdnjs.cloudflare.com/ajax/libs/pdf.js/ https://generativelanguage.googleapis.com wss://generativelanguage.googleapis.com; frame-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; manifest-src 'self'"
+}
+
 :{$PORT:8080} {
 	# Browser safety settings on every response, including the proxied /api
 	# ones: HTTPS only, no showing the site inside other sites, no guessing
@@ -73,6 +83,7 @@
 	# can be kept for a year. A missing file here is a plain 404 (never
 	# index.html), so an old cached page cannot load HTML as a script.
 	handle /static/* {
+		import site_csp
 		root * /srv
 		encode zstd gzip
 		header Cache-Control "public, max-age=31536000, immutable"
@@ -80,6 +91,7 @@
 	}
 
 	handle {
+		import site_csp
 		root * /srv
 		encode zstd gzip
 		# Everything else (index.html for every app route, the offline

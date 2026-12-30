@@ -859,6 +859,167 @@ def render_photo_pack_zip(payload: dict, files: Optional[dict] = None) -> bytes:
     return buf.getvalue()
 
 
+# ZIP packs are written to a temporary file a few photos at a time
+# (12/23/2026 security review): a pack of up to 2000 originals used to be
+# held whole in memory, then cached, which could run the server out of
+# memory. At most _ZIP_BUILDS_AT_ONCE packs are built at the same time.
+_ZIP_PHOTOS_PER_STEP = 4
+_ZIP_BUILDS_AT_ONCE = 2
+_zip_gates = None
+
+
+def _zip_gate():
+    """One limit per event loop (the server has one; tests make many)."""
+    import asyncio
+    import weakref
+    global _zip_gates
+    if _zip_gates is None:
+        _zip_gates = weakref.WeakKeyDictionary()
+    loop = asyncio.get_running_loop()
+    gate = _zip_gates.get(loop)
+    if gate is None:
+        gate = _zip_gates[loop] = asyncio.Semaphore(_ZIP_BUILDS_AT_ONCE)
+    return gate
+
+
+def _pack_max_bytes() -> int:
+    """Largest photo pack written to disk (MAX_PHOTO_PACK_MB, default 2000).
+    Photos past it are listed in manifest.json without a file."""
+    import os
+    try:
+        mb = float(os.environ.get("MAX_PHOTO_PACK_MB") or 2000)
+    except ValueError:
+        mb = 2000
+    return max(1, int(mb * 1024 * 1024))
+
+
+_PACK_MIN_FREE_BYTES = 500 * 1024 * 1024  # always leave this much disk free
+
+
+async def build_photo_pack_zip_file(payload: dict, tenant_id: Optional[str]) -> str:
+    """Write the photo pack ZIP to a temporary file and return its path
+    (the caller deletes it). Same contents as render_photo_pack_zip, but
+    only a few photos are in memory at any time, and the pack stops taking
+    photos at MAX_PHOTO_PACK_MB or when the disk is nearly full (those
+    photos are listed in manifest.json with "file": null and a reason).
+    Every write and the final close run one at a time in worker threads; a
+    cancelled download waits for the write in progress before closing."""
+    import asyncio
+    import os
+    import shutil
+    import tempfile
+    from services.storage import aget_object
+
+    async def read(p: dict):
+        key = _photo_key(p, tenant_id)
+        if not key:
+            return None
+        try:
+            data, ct = await aget_object(key)
+        except Exception as exc:
+            log.info("evidence_pack_read_failed id=%s error=%s", p.get("id"), type(exc).__name__)
+            return None
+        return (data, ct) if data else None
+
+    _sweep_old_zip_files()
+    rows = list(payload.get("rows") or [])
+    cap = _pack_max_bytes()
+    fd, path = tempfile.mkstemp(prefix="photo-pack-", suffix=".zip")
+    os.close(fd)
+    written = 0
+    try:
+        async with _zip_gate():
+            zf = zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED)
+            pending = None
+            try:
+                manifest = _zip_manifest(payload)
+                used: set = set()
+                for start in range(0, len(rows), _ZIP_PHOTOS_PER_STEP):
+                    step = rows[start:start + _ZIP_PHOTOS_PER_STEP]
+                    got = await asyncio.gather(*(read(p) for p in step))
+                    left_out = set()
+                    for idx, item in enumerate(got):
+                        if not item:
+                            continue
+                        size = len(item[0])
+                        free = shutil.disk_usage(os.path.dirname(path)).free
+                        if written + size > cap or free - size < _PACK_MIN_FREE_BYTES:
+                            got[idx] = None
+                            left_out.add(idx)
+                        else:
+                            written += size
+                    pending = asyncio.ensure_future(asyncio.to_thread(
+                        _write_zip_photos, zf, payload, step, got, used))
+                    entries = await asyncio.shield(pending)
+                    pending = None
+                    for idx in left_out:
+                        entries[idx]["left_out"] = "The pack reached its size limit."
+                    manifest["photos"].extend(entries)
+                    del got
+                if any(e.get("left_out") for e in manifest["photos"]):
+                    log.warning("evidence_pack_size_limit photos_left_out=%s",
+                                sum(1 for e in manifest["photos"] if e.get("left_out")))
+                pending = asyncio.ensure_future(asyncio.to_thread(_finish_zip, zf, payload, manifest))
+                await asyncio.shield(pending)
+                pending = None
+            finally:
+                if pending is not None:
+                    # Cancelled during a write: let that write end first, so
+                    # the file is never closed from two threads at once.
+                    try:
+                        await asyncio.wait({pending})
+                    except BaseException:
+                        pass
+                zf.close()
+        return path
+    except BaseException:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+        raise
+
+
+def _sweep_old_zip_files(max_age_seconds: int = 3600) -> None:
+    """Delete pack files more than an hour old (a download that was
+    dropped part-way may never have removed its file)."""
+    import glob
+    import os
+    import tempfile
+    cutoff = _time.time() - max_age_seconds
+    for f in glob.glob(os.path.join(tempfile.gettempdir(), "photo-pack-*.zip")):
+        try:
+            if os.path.getmtime(f) < cutoff:
+                os.unlink(f)
+        except OSError:
+            pass
+
+
+def _write_zip_photos(zf, payload: dict, rows: list, got: list, used: set) -> list:
+    entries = []
+    for p, item in zip(rows, got):
+        entry = _zip_entry(payload, p)
+        if item:
+            data, ct = item
+            base = f"photos/{p.get('id') or 'unknown'}"
+            name = base + photo_extension(data, ct, p.get("storage_path"))
+            n = 2
+            while name in used:
+                name = f"{base}-{n}" + photo_extension(data, ct, p.get("storage_path"))
+                n += 1
+            used.add(name)
+            zf.writestr(name, data, compress_type=zipfile.ZIP_STORED)
+            entry["file"] = name
+        entries.append(entry)
+    return entries
+
+
+def _finish_zip(zf, payload: dict, manifest: dict) -> None:
+    zf.writestr("manifest.json", json.dumps(manifest, default=str, indent=2))
+    if payload.get("is_cui_project"):
+        zf.writestr("_CUI_PROJECT_NOTICE.txt", _CUI_NOTICE)
+
+
 async def _load_originals(payload: dict, tenant_id: Optional[str]) -> dict:
     """{photo id: (bytes, content type)}, read off the event loop with a
     few reads at a time. A photo that cannot be read is listed in the
@@ -891,10 +1052,13 @@ async def render_photo_evidence_pack(
     date_range_end: Optional[str] = None,
     photo_class: Optional[str] = None,
     evidentiary_only: bool = False,
-) -> tuple[bytes, str, str]:
-    """Top-level entry. Returns (bytes, content_type, filename).
-    Photo files are read and the document built off the event loop, so a
-    big pack never stalls the server for everyone else."""
+    zip_as_file: bool = False,
+) -> tuple:
+    """Top-level entry. Returns (bytes, content_type, filename). With
+    zip_as_file and fmt "zip", the first item is instead the path of a
+    temporary file the caller sends and deletes (a ZIP is never held in
+    memory or cached). Photo files are read and the document built off
+    the event loop, so a big pack never stalls the server for everyone."""
     import asyncio
     payload = await gather_photo_evidence(
         tenant_id=tenant_id, project_id=project_id,
@@ -903,6 +1067,17 @@ async def render_photo_evidence_pack(
         photo_class=photo_class,
         evidentiary_only=evidentiary_only,
     )
+    if fmt == "zip":
+        path = await build_photo_pack_zip_file(payload, tenant_id)
+        fn = f"photo_evidence_pack_{project_id[:8]}.zip"
+        if zip_as_file:
+            return path, "application/zip", fn
+        import os
+        try:
+            with open(path, "rb") as fh:
+                return fh.read(), "application/zip", fn
+        finally:
+            os.unlink(path)
     key = f"photo|{tenant_id}|{project_id}|{payload['filter_hash']}|{fmt}"
     cached = _cache_get(key)
     if cached:
@@ -921,11 +1096,6 @@ async def render_photo_evidence_pack(
         blob = await asyncio.to_thread(render_photo_pack_docx, payload, previews)
         ct = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
         ext = "docx"
-    elif fmt == "zip":
-        files = await _load_originals(payload, tenant_id)
-        blob = await asyncio.to_thread(render_photo_pack_zip, payload, files)
-        ct = "application/zip"
-        ext = "zip"
     else:
         raise ValueError(f"unknown format: {fmt}")
     _cache_put(key, blob, ct)

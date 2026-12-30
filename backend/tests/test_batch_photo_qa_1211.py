@@ -149,9 +149,14 @@ def _png_bytes(color=(200, 30, 30), size=(64, 48)) -> bytes:
 
 
 def _heic_bytes() -> bytes:
-    # ftyp box: size, "ftyp", major brand "heic", minor version, compatible brands.
-    box = b"ftyp" + b"heic" + b"\x00\x00\x00\x00" + b"mif1" + b"heic"
-    return (len(box) + 4).to_bytes(4, "big") + box + b"\x00" * 64
+    # A real (tiny) HEIC picture: since 12/30/2026 the header alone is not
+    # enough, the file must open with the HEIC decoder.
+    import pillow_heif
+    from PIL import Image
+    pillow_heif.register_heif_opener()
+    buf = io.BytesIO()
+    Image.new("RGB", (64, 48), (9, 90, 200)).save(buf, "HEIF")
+    return buf.getvalue()
 
 
 @pytest.fixture
@@ -313,12 +318,15 @@ def test_heic_is_accepted_by_signature(env):
     assert stored[0].endswith(".heic")
 
 
-def test_heif_compatible_brand_is_accepted(env):
+def test_heif_header_alone_is_not_a_photo(env):
+    """12/30/2026 (security review): a HEIC-looking header with nothing
+    behind it used to pass; it must now open as a real picture."""
     ptr, _db, _a, _s = env
     box = b"ftyp" + b"XXXX" + b"\x00\x00\x00\x00" + b"mif1"
     body = (len(box) + 4).to_bytes(4, "big") + box + b"\x00" * 32
     assert ptr._is_heif(body) is True
-    assert ptr._opens_as_image(body) is True
+    assert ptr._opens_as_image(body) is False
+    assert ptr._opens_as_image(_heic_bytes()) is True
     assert ptr._opens_as_image(b"\x00\x00\x00\x18ftypisom" + b"\x00" * 32) is False
 
 

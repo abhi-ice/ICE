@@ -204,4 +204,10 @@ async def get_audio(annotation_id: str, ctx: dict = Depends(require_tenant)):
         data, ct = await aget_object(row["audio_url"])
     except Exception as e:
         raise HTTPException(500, f"Storage error: {e}")
-    return Response(content=data, media_type=ct)
+    # The type came from the uploader: only ever send it back as audio or
+    # video (12/30/2026 security review), never as a page or SVG.
+    ct = (ct or "").lower()
+    if not ct.startswith(("audio/", "video/")):
+        ct = "application/octet-stream"
+    return Response(content=data, media_type=ct,
+                    headers={"X-Content-Type-Options": "nosniff"})

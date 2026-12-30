@@ -448,11 +448,14 @@ def test_upload_photo_other_company_project_is_404(db, fake_storage):
     assert fake_storage["puts"] == []
 
 
-def test_upload_photo_unreadable_image_still_saved(db, fake_storage):
-    photo = _upload_photo(_Upload(b"\xff\xd8 not really a jpeg"))
-    assert photo.storage_path.startswith(f"ice-schedule-ops/photos/{TID}/")
-    assert len(db.photos.docs) == 1
-    assert db.photos.docs[0].get("phash") is None
+def test_upload_photo_that_is_not_a_picture_is_refused(db, fake_storage):
+    """12/30/2026 (security review): /photos/upload now runs the same
+    "is it really a photo?" check as the photo tray."""
+    with pytest.raises(HTTPException) as ei:
+        _upload_photo(_Upload(b"\xff\xd8 not really a jpeg"))
+    assert ei.value.status_code == 422 and "is not a photo" in ei.value.detail
+    assert fake_storage["puts"] == []
+    assert db.photos.docs == []
 
 
 def test_upload_photo_reads_phash_for_a_normal_image(db, fake_storage):
