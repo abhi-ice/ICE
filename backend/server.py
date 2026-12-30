@@ -1115,56 +1115,12 @@ async def _pdf_busy_handler(request: Request, exc: PdfBusyError):
 app.add_exception_handler(PdfBusyError, _pdf_busy_handler)
 
 
-def _field_label(loc) -> str:
-    """("body", "procurement_lead_time_days") -> "Procurement lead time days".
-    The last named part of the location, in plain words."""
-    names = [str(p) for p in (loc or ()) if p not in ("body", "query", "path") and not isinstance(p, int)]
-    if not names:
-        return "This entry"
-    words = names[-1].replace("_", " ").strip()
-    return (words[:1].upper() + words[1:]) if words else "This entry"
-
-
-def plain_validation_message(e: dict) -> str:
-    """One validation error as a sentence a site user can read
-    (2026-11-30). A message our own checks wrote (pydantic "value_error")
-    is shown as written, without the field name or "Value error,";
-    common built-in errors are reworded; anything else keeps the
-    library's text after the field's plain name."""
-    typ = str(e.get("type") or "")
-    msg = str(e.get("msg") or "invalid")
-    ctx = e.get("ctx") or {}
-    label = _field_label(e.get("loc"))
-    if typ.startswith("value_error") or typ == "assertion_error":
-        for prefix in ("Value error, ", "Assertion failed, "):
-            if msg.startswith(prefix):
-                msg = msg[len(prefix):]
-        return msg
-    if typ == "missing":
-        return f"{label} is required."
-    if typ == "extra_forbidden":
-        return f"{label} can't be saved here."
-    if typ == "greater_than_equal" and "ge" in ctx:
-        return f"{label} must be {ctx['ge']} or more."
-    if typ == "greater_than" and "gt" in ctx:
-        return f"{label} must be more than {ctx['gt']}."
-    if typ == "less_than_equal" and "le" in ctx:
-        return f"{label} must be {ctx['le']} or less."
-    if typ == "less_than" and "lt" in ctx:
-        return f"{label} must be less than {ctx['lt']}."
-    if typ == "string_too_short" and "min_length" in ctx:
-        return f"{label} is too short (at least {ctx['min_length']} characters)."
-    if typ == "string_too_long" and "max_length" in ctx:
-        return f"{label} is too long (at most {ctx['max_length']} characters)."
-    if typ in ("date_from_datetime_parsing", "date_parsing", "date_type"):
-        return f"{label} must be a valid date."
-    if typ == "finite_number":
-        return f"{label} must be a real number."
-    if typ in ("float_parsing", "int_parsing", "float_type", "int_type", "int_from_float"):
-        return f"{label} must be a number."
-    if typ == "literal_error":
-        return f"{label}: pick one of the listed choices."
-    return f"{label}: {msg}"
+# Plain wording for a 422 (2026-11-30; plain field names and limits
+# 12/30/2026). Lives in services/validation_messages.py so the generic edit
+# and the assistant word their refusals the same way.
+from services.validation_messages import (  # noqa: E402
+    plain_validation_message, field_label as _field_label,
+)
 
 
 @app.exception_handler(RequestValidationError)

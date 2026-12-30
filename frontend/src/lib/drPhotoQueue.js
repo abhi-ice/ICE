@@ -1005,6 +1005,22 @@ export function wireAutoDrain(api) {
 // ---------------------------------------------------------------------------
 const _n = (k, one, many) => `${k} ${k === 1 ? one : many}`;
 
+// 12/30/2026: the queue uploads each photo under its own internal name
+// (dr_<queue id>.<ext>, see uploadToTray) and the server's refusal quotes
+// the name it received, so the message read 'regtest.jpg ("dr_photo_17…jpg"
+// is not a photo …)'. The person's own file name is always shown in front
+// of the reason, so the reason drops whatever file name the server quoted
+// at its start ('"x.jpg" is …' or 'This file is …' becomes 'it is …') and
+// any internal upload name left inside it becomes 'this file'.
+const _INTERNAL_UPLOAD_NAME = /["\u201c]?\bdr_[A-Za-z0-9_-]+\.[A-Za-z0-9]{2,5}\b["\u201d]?/g;
+export function photoRefusalText(reason) {
+  let s = String(reason == null ? "" : reason).trim();
+  if (!s) return s;
+  s = s.replace(/^(?:["\u201c][^"\u201d]{1,300}["\u201d]|this file)\s+(?=(?:is|was|has|could|can)\b)/i, "it ");
+  s = s.replace(_INTERNAL_UPLOAD_NAME, "this file");
+  return s;
+}
+
 export function describePhotoBatchResult({
   added = 0, duplicates = 0, waiting = 0, savedOffline = 0, memoryOnly = 0, failed = [],
 } = {}) {
@@ -1030,7 +1046,7 @@ export function describePhotoBatchResult({
   if (f.length > 0) {
     const shown = f.slice(0, 3).map((x) => {
       const name = String(x?.name || "a photo");
-      const why = String(x?.reason || "").trim().replace(/[.\s]+$/, "");
+      const why = photoRefusalText(x?.reason).replace(/[.\s]+$/, "");
       return why ? `${name} (${why})` : name;
     });
     const more = f.length > 3 ? `, and ${f.length - 3} more` : "";

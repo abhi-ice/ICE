@@ -1139,6 +1139,9 @@ async def _create_photo_ai_field_suggestions(
 @router.get("/photo-tray/{tray_id}/tags")
 async def list_tags_for_tray(tray_id: str, ctx: dict = Depends(require_tenant)):
     db = get_db()
+    # Unknown or another company's photo: 404 like every record page.
+    from services.parent_lookup import require_parent
+    await require_parent(ctx, "photo_tray", tray_id, "Photo not found", db=db)
     docs = await db.photos.find(
         tenant_filter(ctx["tenant_id"], {"tray_photo_id": tray_id}),
         {"_id": 0},
@@ -1419,6 +1422,9 @@ async def photo_review(
 async def list_photo_reviews(dr_id: str, ctx: dict = Depends(require_tenant)):
     """Saved Safety / QC photo reviews for one daily report (newest first)."""
     db = get_db()
+    # Unknown or another company's report: 404 like every report page.
+    from services.parent_lookup import require_parent
+    await require_parent(ctx, "daily_reports", dr_id, "Daily report not found", db=db)
     docs = await db.photo_reviews.find(
         tenant_filter(ctx["tenant_id"], {"daily_report_id": dr_id}),
         {"_id": 0},

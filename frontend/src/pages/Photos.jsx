@@ -17,6 +17,9 @@ import { AiHelpPanel } from "./SystemPages";
 import PageHelp from "../components/PageHelp";
 import PhotoLightbox from "../components/dr/PhotoLightbox";
 import { useRolePermissions } from "../lib/rolePermissions";
+import { serverReasonAsync } from "../lib/serverReason";
+
+const FORMAT_LABEL = { pdf: "PDF", docx: "Word", zip: "ZIP folder" };
 
 export default function Photos() {
   const { activeId, projects } = useProjects();
@@ -222,9 +225,22 @@ function PhotoImage({ photoId }) {
 }
 
 // Photo evidence pack export (PDF / DOCX / ZIP). Project-scoped.
+// The server lets only an admin or a project manager export it
+// (exhibit_exports_router _ROLE_EXPORT), so nobody else sees the button.
+export const EVIDENCE_PACK_REFUSED = "Only an admin or a project manager can export the evidence pack.";
+
+/** The message for a refused evidence pack export. The server's 403 reason
+ *  for this export is terse, so a refusal gets the plain sentence above;
+ *  anything else shows the server's own reason. */
+export async function evidencePackErrorText(err) {
+  if (err?.response?.status === 403) return EVIDENCE_PACK_REFUSED;
+  return serverReasonAsync(err, "The evidence pack could not be made. Try again.");
+}
+
 function PhotoEvidenceExport({ projectId }) {
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
+  const { canExportEvidencePack } = useRolePermissions();
 
   const downloadFmt = async (fmt) => {
     if (!projectId) { toast.error("Pick a project first"); return; }
@@ -242,18 +258,20 @@ function PhotoEvidenceExport({ projectId }) {
       a.download = `photo_evidence_pack_${projectId.slice(0, 8)}.${ext}`;
       a.click();
       URL.revokeObjectURL(url);
-      toast.success(`${fmt.toUpperCase()} evidence pack ready`);
+      toast.success(`${FORMAT_LABEL[fmt] || fmt} evidence pack ready`);
     } catch (e) {
-      toast.error(e.response?.data?.detail || "Export failed");
+      toast.error(await evidencePackErrorText(e));
     } finally { setBusy(false); }
   };
+
+  if (!canExportEvidencePack) return null;
 
   return (
     <div className="relative">
       <button data-testid="photos-export-toggle"
         onClick={() => setOpen((v) => !v)}
         disabled={busy || !projectId}
-        title="Generate exhibit-ready photo evidence pack"
+        title="Make a photo evidence pack ready to attach to a claim or report"
         className="h-9 px-3 rounded border border-slate-300 bg-white text-slate-700 text-sm inline-flex items-center gap-1 hover:bg-slate-50 disabled:opacity-50">
         {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" />
               : <Download className="h-3.5 w-3.5" />}
@@ -266,7 +284,7 @@ function PhotoEvidenceExport({ projectId }) {
             <button key={fmt} onClick={() => downloadFmt(fmt)}
               data-testid={`photos-export-${fmt}`}
               className="w-full text-left px-3 py-1.5 text-sm hover:bg-slate-50">
-              {fmt.toUpperCase()}
+              {FORMAT_LABEL[fmt]}
             </button>
           ))}
         </div>

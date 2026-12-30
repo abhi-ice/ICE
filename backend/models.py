@@ -7,7 +7,7 @@ Per master prompt section 3:
 """
 from __future__ import annotations
 from datetime import datetime, date, timezone
-from typing import Optional, List, Literal, Any
+from typing import Optional, List, Literal, Any, Annotated
 from pydantic import BaseModel, ConfigDict, Field, EmailStr, field_validator
 from uuid import uuid4
 
@@ -33,6 +33,23 @@ class StrictModel(BaseModel):
 class ReadModel(BaseModel):
     """Base for response models. Ignores extras (e.g. mongo _id)."""
     model_config = ConfigDict(extra="ignore")
+
+
+# Sensible limits for numbers typed by hand (regression 12/30/2026).
+# Money: a change order of $1,000,000,000,000,000 used to be accepted. The
+# largest amount any record takes is 10 billion dollars either way (credits
+# and deductive amounts may be negative, as before). The 422 handler words
+# the refusal ("Amount can be at most $10,000,000,000.").
+MONEY_MAX_USD = 10_000_000_000
+Money = Annotated[float, Field(ge=-MONEY_MAX_USD, le=MONEY_MAX_USD)]
+# Counts typed on a report or record (complaints, violations, workers):
+# never negative.
+COUNT_MAX = 100_000
+Count = Annotated[int, Field(ge=0, le=COUNT_MAX)]
+# Lengths of time in days (rework, impacts): never negative, at most
+# about 27 years.
+DAYS_MAX = 10_000
+NonNegativeDays = Annotated[float, Field(ge=0, le=DAYS_MAX)]
 
 
 # ============================================================
@@ -224,7 +241,7 @@ class ProjectCreate(StrictModel):
     owner_name: Optional[str] = None
     project_type: Optional[str] = None
     naics_code: Optional[str] = None
-    contract_value_usd: Optional[float] = None
+    contract_value_usd: Optional[Money] = None
     address_line1: Optional[str] = None
     city: Optional[str] = None
     state: Optional[str] = None
@@ -289,7 +306,7 @@ class ProjectCreate(StrictModel):
 class ProjectUpdate(StrictModel):
     name: Optional[str] = None
     status: Optional[ProjectStatus] = None
-    contract_value_usd: Optional[float] = None
+    contract_value_usd: Optional[Money] = None
     planned_completion_date: Optional[date] = None
     actual_completion_date: Optional[date] = None
     contract_number: Optional[str] = None
@@ -1422,6 +1439,11 @@ class DailyReportActivity(ReadModel):
     # activity's current progress, so this save recorded history only.
     # Response-only; never persisted to mongo.
     task_progress_kept_from: Optional[str] = None
+    # 12/30/2026 -- set only on a row-save response that recorded history
+    # only (task_progress_kept_from set) but still moved the activity's
+    # actual start to this date (YYYY-MM-DD): an older report on or after
+    # the notice to proceed shows earlier work. Response-only; never saved.
+    task_actual_start_moved_to: Optional[str] = None
     # Progress lock (2026-11-16) -- read-time only (GET grid / context),
     # never persisted: the allowed end-of-day range from the OTHER submitted
     # or approved reports. progress_floor = highest percent on an earlier
@@ -1472,8 +1494,8 @@ class DailyReportUpdate(StrictModel):
     occupancy_active: Optional[bool] = None
     occupied_areas: Optional[str] = None
     dust_controls_in_place: Optional[bool] = None
-    noise_complaints_count: Optional[int] = None
-    dust_violations_count: Optional[int] = None
+    noise_complaints_count: Optional[Count] = None
+    dust_violations_count: Optional[Count] = None
     after_hours_work: Optional[bool] = None
     # Required (10-500 characters) when the report is already submitted or
     # approved (12/08/2026); not saved on the report itself, it goes to the
@@ -1645,8 +1667,8 @@ class CrewCreate(StrictModel):
     trade: str
     foreman_person_id: Optional[str] = None
     home_yard_address: Optional[str] = None
-    hourly_burdened_cost: Optional[float] = None
-    target_size: int = 4
+    hourly_burdened_cost: Optional[Money] = None
+    target_size: Count = 4
     notes: Optional[str] = None
     # Bucket H Phase 1 (2026-05-08) -- resource-leveling supply fields.
     # default_headcount = the baseline supply pool this crew contributes
@@ -1655,7 +1677,7 @@ class CrewCreate(StrictModel):
     # leveling UI group crews by external vendor for sub-contracted
     # work. home_project_id marks pre-commitments so the leveling
     # engine can prefer that crew to that project when feasible.
-    default_headcount: Optional[int] = None
+    default_headcount: Optional[Count] = None
     company_name: Optional[str] = None
     home_project_id: Optional[str] = None
 
@@ -1670,11 +1692,11 @@ class CrewUpdate(StrictModel):
     trade: Optional[str] = None
     foreman_person_id: Optional[str] = None
     home_yard_address: Optional[str] = None
-    hourly_burdened_cost: Optional[float] = None
-    target_size: Optional[int] = None
+    hourly_burdened_cost: Optional[Money] = None
+    target_size: Optional[Count] = None
     status: Optional[str] = None
     notes: Optional[str] = None
-    default_headcount: Optional[int] = None
+    default_headcount: Optional[Count] = None
     company_name: Optional[str] = None
     home_project_id: Optional[str] = None
 
@@ -1858,9 +1880,9 @@ class EquipmentCreate(StrictModel):
     model: Optional[str] = None
     year: Optional[int] = None
     ownership: str = "owned"
-    hourly_rate: Optional[float] = None
-    daily_rate: Optional[float] = None
-    monthly_rate: Optional[float] = None
+    hourly_rate: Optional[Money] = None
+    daily_rate: Optional[Money] = None
+    monthly_rate: Optional[Money] = None
 
 
 class Equipment(ReadModel):
@@ -1890,7 +1912,7 @@ class PersonCreate(StrictModel):
     employment_type: str = "ft"
     union_local: Optional[str] = None
     prevailing_wage_classification: Optional[str] = None
-    hourly_rate: Optional[float] = None
+    hourly_rate: Optional[Money] = None
 
 
 class Person(ReadModel):
@@ -2034,7 +2056,7 @@ class RfiUpdate(StrictModel):
     # Explicit impact start (2026-07-03) -- editable post-create; when
     # the estimated impact begins (see RfiCreate.impact_start_date).
     impact_start_date: Optional[date] = None
-    cost_impact_estimated_usd: Optional[float] = None
+    cost_impact_estimated_usd: Optional[Money] = None
     time_impact_estimated_days: Optional[int] = None
     # Bucket D Corrective -- re-pickable post-create. Re-validated
     # against tasks (master schedule) when present in the patch.
@@ -2141,7 +2163,7 @@ class ChangeOrderCreate(StrictModel):
     type: Literal["additive", "deductive", "no_change"] = "additive"
     originating_rfi_id: Optional[str] = None
     schedule_activity_id: Optional[str] = None
-    amount_usd: float = 0
+    amount_usd: Money = 0
     time_extension_days: int = 0
 
     @field_validator("amount_usd", "time_extension_days", mode="before")
@@ -2229,7 +2251,7 @@ class DelayCreate(StrictModel):
     description: str
     severity: Severity = "minor"
     photo_urls: List[str] = Field(default_factory=list)
-    delay_days: Optional[float] = Field(default=None, ge=0)  # no negative days (12/23/2026)
+    delay_days: Optional[float] = Field(default=None, ge=0, le=DAYS_MAX)  # no negative days (12/23/2026)
     reason_category: Optional[str] = None
     # New (Phase A): multi-task linkage with per-task impact entries.
     linked_task_ids: List[str] = Field(default_factory=list)
@@ -2459,7 +2481,7 @@ class QcIssueCreate(StrictModel):
     # for calibration RAG (Phase C2 pattern).
     # QC rework days (2026-05-17) -- entered in WORKING DAYS (0.5-day
     # increments), consistent with delay / RFI impact units (was hours).
-    rework_duration_days: Optional[float] = None
+    rework_duration_days: Optional[NonNegativeDays] = None
     rework_duration_basis: Optional[str] = None
 
 
@@ -2483,11 +2505,11 @@ class QcIssueUpdate(StrictModel):
     linked_task_ids: Optional[List[str]] = None
     # Phase 5 -- rework estimate fields (editable post-create until
     # outcome is recorded). QC rework days (2026-05-17) -- working days.
-    rework_duration_days: Optional[float] = None
+    rework_duration_days: Optional[NonNegativeDays] = None
     rework_duration_basis: Optional[str] = None
     # Phase 5 -- outcome fields (separate endpoint preferred, but
     # PATCH is allowed too for admin corrections). Working days.
-    rework_actual_days: Optional[float] = None
+    rework_actual_days: Optional[NonNegativeDays] = None
     rework_outcome_notes: Optional[str] = None
     # Addition 4 -- required when the parent DR is locked.
     edit_reason: Optional[str] = Field(default=None, max_length=500)
@@ -2869,7 +2891,7 @@ class WorkItemCreate(StrictModel):
     description: str
     priority: Priority = "normal"
     root_cause: Optional[str] = None
-    estimated_cost_impact: Optional[float] = None
+    estimated_cost_impact: Optional[Money] = None
     estimated_time_impact_days: Optional[float] = None
     target_resolution_date: Optional[date] = None
 
@@ -3112,7 +3134,7 @@ class MitigationOutcomeRequest(StrictModel):
     submit just notes ("looks like the freight expedite worked but
     we don't have invoices yet"). At least one field MUST be provided
     for the call to count — backend rejects all-empty payloads."""
-    actual_cost_usd: Optional[float] = None
+    actual_cost_usd: Optional[Money] = None
     actual_time_recovered_days: Optional[float] = None
     outcome_notes: Optional[str] = None
 

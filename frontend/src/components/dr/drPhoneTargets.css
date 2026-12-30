@@ -62,3 +62,35 @@
   body .dr-flow-actname, body .dr-flow-subline, body .dr-flow-rev-name,
   body .dr-flow-big-t, body .dr-flow-big-s { overflow-wrap: anywhere; word-break: break-word; min-width: 0; }
 }
+
+/* 12/30/2026 (regression 12/23): phones only, like the rules above. */
+@media (max-width: 767.98px) {
+  /* Error messages stay until closed, so their close X is the way to clear
+     them: 44 x 44 px (the message library makes it 20 x 20). It sits inside
+     the message's top-right corner, and the text keeps clear of it. */
+  body [data-sonner-toaster] [data-sonner-toast][data-styled='true'] [data-close-button] {
+    width: 44px; height: 44px; top: 0; left: auto; right: 0; transform: none;
+    border: 0; border-radius: 0 8px 0 0; background: transparent;
+  }
+  body [data-sonner-toaster] [data-sonner-toast][data-styled='true'] [data-close-button] > svg {
+    width: 16px; height: 16px;
+  }
+  body [data-sonner-toaster] [data-sonner-toast][data-styled='true']:has([data-close-button]) {
+    padding-right: 48px;
+  }
+
+  /* New daily report: the date box, Open and Cancel */
+  body [data-testid="dr-new-date"], body [data-testid="dr-new-confirm"],
+  body [data-testid="dr-new-cancel"] { min-height: 44px; }
+
+  /* Confirmation boxes opened from the daily report screens (for example
+     "Start report anyway" before the notice to proceed, or deleting a
+     report): buttons 44 px tall and a 44 x 44 px Close. */
+  body:has([data-testid="dr-new-dialog"], [data-testid^="open-dr-m-"], .dr-flow) [data-testid="confirm-action-dialog"] button[data-testid^="confirm-action-"] {
+    min-height: 44px;
+  }
+  body:has([data-testid="dr-new-dialog"], [data-testid^="open-dr-m-"], .dr-flow) [data-testid="confirm-action-dialog"] > button:last-child {
+    min-width: 44px; min-height: 44px; top: 4px; right: 4px;
+    display: grid; place-items: center;
+  }
+}

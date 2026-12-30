@@ -238,6 +238,14 @@ async def crud_patch(entity: str, id: str, payload: dict,
     # change them; change orders only an admin or project manager
     # (services/record_roles.py).
     ensure_crud_entity_writer(ctx, entity)
+    # 12/30/2026: moving a record to another daily report (or off one) is
+    # for an admin or a project manager only, and the new report must be a
+    # real report on the record's project. A superintendent used this to
+    # file someone else's RFI on a draft report and then delete it. The
+    # website never sends these fields here (services/generic_edit_rules.py).
+    if before is not None:
+        from services.generic_edit_rules import check_report_link_change
+        await check_report_link_change(ctx, before, payload, db=db)
     await _ensure_daily_report_rules(ctx, entity, before, payload)
     # 12/23/2026: setting a status like "deleted" through the edit is a
     # delete, so the delete rules apply (as the assistant already does).
@@ -252,6 +260,12 @@ async def crud_patch(entity: str, id: str, payload: dict,
         reason=edit_reason, record_id=id,
         updates={k: v for k, v in payload.items()}, before=before or {},
     )
+    # 12/30/2026: numbers follow the same rules as the create / update
+    # forms for this kind of record (no negative delay days, money at most
+    # 10 billion dollars, whole numbers where the form wants them), with
+    # the same plain wording.
+    from services.generic_edit_rules import check_number_fields
+    payload = check_number_fields(entity, payload)
     if entity == "deliveries" and "status" in payload:
         from services.delivery_status import DELIVERY_STATUSES
         if payload["status"] not in DELIVERY_STATUSES:

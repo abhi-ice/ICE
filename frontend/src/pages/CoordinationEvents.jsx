@@ -248,7 +248,7 @@ function CoordinationNewButton({ projectId, fallbackOpen }) {
   return (
     <button data-testid="coord-new" onClick={click} disabled={routing}
       className="sbtn sbtn-md sbtn-primary">
-      {routing ? "Opening today's DR…" : "New on today's DR"}
+      {routing ? "Opening today's report…" : "New on today's report"}
     </button>
   );
 }

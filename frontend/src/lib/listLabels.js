@@ -19,3 +19,23 @@ export function inSentence(name) {
   const s = String(name || "");
   return /^[A-Z][a-z]/.test(s) ? s[0].toLowerCase() + s.slice(1) : s;
 }
+
+/** A stored code shown to people: "near_miss" -> "near miss". Anything
+ *  that is not text is returned as is. */
+export function plainCode(value) {
+  return typeof value === "string" ? value.replace(/_/g, " ") : value;
+}
+
+/** The label a form's pick list gives a stored value ("near_miss" ->
+ *  "Near miss"), so list columns read the same as the form (regression
+ *  12/23/2026: the Safety events Type column showed "near_miss"). A value
+ *  the list does not know is shown with its underscores as spaces; an
+ *  empty value as "—". */
+export function optionLabel(options, value) {
+  if (value === null || value === undefined || value === "") return "—";
+  const hit = (Array.isArray(options) ? options : []).find((o) => (
+    o && typeof o === "object" ? o.value === value : o === value
+  ));
+  if (hit && typeof hit === "object" && hit.label != null) return hit.label;
+  return plainCode(value);
+}

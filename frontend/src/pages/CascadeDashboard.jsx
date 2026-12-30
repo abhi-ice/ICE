@@ -8,7 +8,7 @@ import api from "../lib/api";
 import { useProjects } from "../lib/projects";
 import { toast } from "../components/ui/sonner";
 import PageHelp from "../components/PageHelp";
-import { localISODate, formatDateDisplay } from "../lib/dateUtil";
+import { localISODate, formatDateDisplay, formatDateTimeDisplay } from "../lib/dateUtil";
 
 const SEVERITY_TONE = {
   green: "bg-emerald-50 border-l-4 border-emerald-400",
@@ -29,6 +29,32 @@ const SLA_TONE = {
   at_sla: "bg-amber-100 text-amber-700",
   over_sla: "bg-rose-100 text-rose-700",
 };
+
+// Plain names for the stored codes (regression 12/23/2026: the table showed
+// "under_sla", "field_issue" and "rfi").
+export const SLA_LABEL = {
+  under_sla: "Within time limit",
+  at_sla: "At time limit",
+  over_sla: "Past time limit",
+};
+export const GATE_TYPE_LABEL = {
+  rfi: "RFI", submittal: "Submittal", field_issue: "Field issue",
+  bulletin: "Bulletin", coordination_request: "Coordination request",
+  mop: "Method of procedure", hot_work_permit: "Hot work permit",
+};
+const SEVERITY_LABEL = { green: "Low", yellow: "Medium", orange: "High", red: "Critical" };
+
+function plainCodeLabel(map, v) {
+  if (v === null || v === undefined || v === "") return "—";
+  return map[v] || String(v).replace(/_/g, " ");
+}
+
+// The snapshots are a day old or more: say so, so an old "last updated"
+// date is not mistaken for today's picture.
+export function isStaleSnapshot(lastComputed, now = new Date()) {
+  const t = new Date(lastComputed).getTime();
+  return Number.isFinite(t) && now.getTime() - t > 24 * 60 * 60 * 1000;
+}
 
 function fmtDays(n) {
   if (n === null || n === undefined) return "—";
@@ -109,9 +135,10 @@ export default function CascadeDashboard() {
     try {
       const r = await api.post(`/projects/${activeId}/cascade-dashboard/refresh`);
       if (r.data?.mode === "background") {
-        toast.info(`Recomputing ${r.data.open_gates} gates in background — refresh again in a minute.`);
+        toast.info(`Working out ${r.data.open_gates} open items. Click Refresh again in a minute.`);
       } else {
-        toast.success(`Recomputed ${r.data?.computed || 0} gates`);
+        const n = r.data?.computed || 0;
+        toast.success(n === 1 ? "Updated 1 open item" : `Updated ${n} open items`);
       }
       await load();
     } catch (e) {
@@ -133,29 +160,30 @@ export default function CascadeDashboard() {
           <div className="flex items-center gap-2">
             <Activity className="h-5 w-5 text-slate-700" />
             <h1 className="text-xl font-semibold text-slate-800 inline-flex items-baseline">
-              Open gates by projected critical-path impact
+              Open items that hold up the schedule
               {/* pt.37: PageHelp explains the CPM N-walk projection
                   thresholds since "Slip @ N5/N10/N20" needs context. */}
-              <PageHelp title="How the cascade is computed">
-                Each open gating entity (RFI, submittal, field issue) is run forward
-                through the CPM walk for N working days from today.
+              <PageHelp title="How this is worked out">
+                Each open RFI, submittal or field issue that holds up an activity is
+                run forward through the schedule from today.
                 <br/><br/>
-                <b>Slip @ N5/N10/N20</b> projects how many working days the directly
-                + transitively gated tasks would push by, assuming the gate stays open
-                that many more days.
+                <b>Slip if open 5, 10 or 20 more days</b> is how many working days the
+                activities it holds up (directly, or further down the line) would move
+                if it stays open that much longer.
                 <br/><br/>
-                <b>CP impact @ N10</b> isolates how many of those projected days would
-                hit the critical path — i.e. push the project finish.
+                <b>Finish date moves</b> is how many of those days would push the
+                project finish date (the critical path).
                 <br/><br/>
-                <b>Severity band</b> escalates green → yellow → orange → red as
-                CP impact grows. Click any row to open the gating entity detail.
+                <b>Severity</b> goes from low to critical as the finish date impact
+                grows. Click any row to open the item.
               </PageHelp>
             </h1>
           </div>
           <div className="text-xs text-slate-500 mt-1">
             {lastComputed
-              ? <>Last computed {new Date(lastComputed).toLocaleString()}</>
-              : <>No snapshots yet — click Refresh to compute.</>}
+              ? <>Last updated {formatDateTimeDisplay(lastComputed)}
+                  {isStaleSnapshot(lastComputed) && <span data-testid="cascade-stale"> · more than a day old, click Refresh to update</span>}</>
+              : <>Not worked out yet. Click Refresh.</>}
           </div>
         </div>
         <button
@@ -165,7 +193,7 @@ export default function CascadeDashboard() {
           className="h-9 px-3 rounded bg-blue-600 text-white text-sm hover:bg-blue-700 disabled:opacity-50 inline-flex items-center gap-1"
         >
           <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`} />
-          {refreshing ? "Recomputing…" : "Refresh"}
+          {refreshing ? "Updating…" : "Refresh"}
         </button>
       </header>
 
@@ -211,7 +239,7 @@ export default function CascadeDashboard() {
                     {formatDateDisplay(cell.date)} · supply {cell.supply} / demand {cell.demand} · gap +{cell.gap}
                   </div>
                   <div className="text-xs capitalize">
-                    {cell.severity}{cell.is_critical_path ? " · CP" : ""}
+                    {cell.severity}{cell.is_critical_path ? " · on the critical path" : ""}
                   </div>
                 </Link>
               );
@@ -224,23 +252,23 @@ export default function CascadeDashboard() {
         <div className="text-sm text-slate-500">Loading…</div>
       ) : !rows.length ? (
         <div className="text-sm text-slate-500 border border-dashed border-slate-300 rounded p-8 text-center">
-          No open gating entities. Cascade snapshots appear here when an RFI / submittal / field issue is open and gates a task.
+          Nothing is holding up the schedule. Open RFIs, submittals and field issues that hold up an activity show here.
         </div>
       ) : (
         <div className="overflow-x-auto">
           <table className="w-full text-xs border-collapse" data-testid="cascade-table">
             <thead>
               <tr className="bg-slate-100 text-slate-600">
-                <th className="text-left p-2 border border-slate-200">Gate</th>
+                <th className="text-left p-2 border border-slate-200">Blocking item</th>
                 <th className="text-left p-2 border border-slate-200">Type</th>
-                <th className="text-right p-2 border border-slate-200">Direct</th>
-                <th className="text-right p-2 border border-slate-200">Transitive</th>
-                <th className="text-right p-2 border border-slate-200">Open age (wd)</th>
-                <th className="text-left p-2 border border-slate-200">SLA</th>
-                <th className="text-right p-2 border border-slate-200">Slip @ N5</th>
-                <th className="text-right p-2 border border-slate-200">Slip @ N10</th>
-                <th className="text-right p-2 border border-slate-200">Slip @ N20</th>
-                <th className="text-right p-2 border border-slate-200">CP impact @ N10</th>
+                <th className="text-right p-2 border border-slate-200" title="Activities this item holds up directly">Held up directly</th>
+                <th className="text-right p-2 border border-slate-200" title="Activities held up through the activities above">Held up further down</th>
+                <th className="text-right p-2 border border-slate-200">Working days open</th>
+                <th className="text-left p-2 border border-slate-200">Response time</th>
+                <th className="text-right p-2 border border-slate-200" title="Working days of slip if it stays open 5 more working days">Slip if open 5 more days</th>
+                <th className="text-right p-2 border border-slate-200" title="Working days of slip if it stays open 10 more working days">Slip if open 10 more days</th>
+                <th className="text-right p-2 border border-slate-200" title="Working days of slip if it stays open 20 more working days">Slip if open 20 more days</th>
+                <th className="text-right p-2 border border-slate-200" title="Working days the project finish moves if it stays open 10 more working days">Finish date moves (10 more days)</th>
                 <th className="text-left p-2 border border-slate-200">Severity</th>
                 <th className="p-2 border border-slate-200"></th>
               </tr>
@@ -253,13 +281,13 @@ export default function CascadeDashboard() {
                       {r.entity_label || r.gating_entity_id.slice(0, 8)}
                     </Link>
                   </td>
-                  <td className="p-2 border border-slate-200 text-slate-600">{r.entity_type}</td>
+                  <td className="p-2 border border-slate-200 text-slate-600">{plainCodeLabel(GATE_TYPE_LABEL, r.entity_type)}</td>
                   <td className="p-2 border border-slate-200 text-right">{(r.directly_gated_activity_ids || []).length}</td>
                   <td className="p-2 border border-slate-200 text-right">{(r.transitively_gated_activity_ids || []).length}</td>
                   <td className="p-2 border border-slate-200 text-right">{r.open_age_working_days ?? "—"}</td>
                   <td className="p-2 border border-slate-200">
                     <span className={`px-1.5 py-0.5 rounded text-xs ${SLA_TONE[r.sla_status] || "bg-slate-100"}`}>
-                      {r.sla_status || "—"}
+                      {plainCodeLabel(SLA_LABEL, r.sla_status)}
                     </span>
                   </td>
                   <td className="p-2 border border-slate-200 text-right">{fmtDays(r.projected_slip_at_n5_days)}</td>
@@ -268,7 +296,7 @@ export default function CascadeDashboard() {
                   <td className="p-2 border border-slate-200 text-right font-medium">{fmtDays(r.projected_cp_impact_at_n10_days)}</td>
                   <td className="p-2 border border-slate-200">
                     <span className={`px-1.5 py-0.5 rounded text-xs ${SEVERITY_PILL[r.severity_band] || "bg-slate-100"}`}>
-                      {r.severity_band || "?"}
+                      {plainCodeLabel(SEVERITY_LABEL, r.severity_band)}
                     </span>
                   </td>
                   <td className="p-2 border border-slate-200 text-slate-400">

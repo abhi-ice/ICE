@@ -353,6 +353,9 @@ def test_get_analysis_real_result_unchanged(no_ai, photo_env):
 
 def test_saved_stub_reviews_are_hidden(no_ai, photo_env):
     _pa, ptr, db = photo_env
+    # 12/30/2026: the reviews page answers 404 unless the report exists.
+    db.daily_reports.docs.append({"id": "dr1", "tenant_id": TENANT, "project_id": "p1",
+                                  "status": "draft"})
     db.photo_reviews.docs += [
         {"id": "a", "tenant_id": TENANT, "daily_report_id": "dr1",
          "text": "(Dev stub) Foreman would describe the work", "label": "1 safety · 1 QC"},
@@ -365,6 +368,9 @@ def test_saved_stub_reviews_are_hidden(no_ai, photo_env):
 
 def test_saved_stub_reviews_shown_in_dev_mode(dev_mode, photo_env):
     _pa, ptr, db = photo_env
+    # 12/30/2026: the reviews page answers 404 unless the report exists.
+    db.daily_reports.docs.append({"id": "dr1", "tenant_id": TENANT, "project_id": "p1",
+                                  "status": "draft"})
     db.photo_reviews.docs.append(
         {"id": "a", "tenant_id": TENANT, "daily_report_id": "dr1",
          "text": "(Dev stub) x"})

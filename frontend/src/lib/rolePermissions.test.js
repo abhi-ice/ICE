@@ -1,3 +1,4 @@
+import * as RP from "./rolePermissions";
 import {
   isManager, canWriteFieldRecords, isReadOnlyRole, isFullAdmin,
   canDeleteFieldRecord, canDeleteCompanyListEntry, canSeePage, pageAccessMessage,
@@ -120,5 +121,35 @@ describe("projects and Project Access role rules (11/30/2026 re-check)", () => {
     expect(roleName("new_role_x")).toBe("New role x");
     expect(roleName("")).toBe("");
     ALL.forEach((r) => expect(roleName(r)).not.toMatch(/_/));
+  });
+});
+
+// Regression 12/23 and 12/30/2026: page buttons follow the server's rules.
+
+describe("page actions match the server role checks (12/30/2026)", () => {
+  const ALL = ["admin", "pm", "px", "super", "pe", "foreman", "viewer", "submittal_tech", "scheduling_engineer"];
+  const who = (fn) => ALL.filter((r) => fn({ id: "x", role: r }));
+  const notViewer = ALL.filter((r) => r !== "viewer");
+
+  test("time impact analysis: everyone but the viewer (tia_router ensure_not_read_only)", () => {
+    expect(who(RP.canGenerateTimeImpactAnalysis)).toEqual(notViewer);
+  });
+  test("recovery suggestions: ask = everyone but the viewer; apply = schedule roles", () => {
+    expect(who(RP.canAskRecoverySuggestions)).toEqual(notViewer);
+    expect(who(RP.canApplyRecoverySuggestion)).toEqual(["admin", "pm", "pe", "scheduling_engineer"]);
+  });
+  test("knowledge base: new entry = everyone but the viewer; past records = managers", () => {
+    expect(who(RP.canAddKnowledgeBaseEntry)).toEqual(notViewer);
+    expect(who(RP.canImportKnowledgeBaseHistory)).toEqual(["admin", "pm", "px"]);
+  });
+  test("master doc: admin, project manager, project executive (ensure_manager)", () => {
+    expect(who(RP.canEditMasterDoc)).toEqual(["admin", "pm", "px"]);
+  });
+  test("evidence pack: admin and project manager only (_ROLE_EXPORT)", () => {
+    expect(who(RP.canExportEvidencePack)).toEqual(["admin", "pm"]);
+  });
+  test("role names are case-insensitive like the server", () => {
+    expect(RP.canEditMasterDoc({ role: "PM" })).toBe(true);
+    expect(RP.canGenerateTimeImpactAnalysis({ role: "Viewer" })).toBe(false);
   });
 });

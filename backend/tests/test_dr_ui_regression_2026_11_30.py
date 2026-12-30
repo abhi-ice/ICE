@@ -205,12 +205,12 @@ def test_plain_validation_messages():
               "msg": "Value error, You can start a report for today or tomorrow only."}) \
         == "You can start a report for today or tomorrow only."
     assert m({"type": "missing", "loc": ("body", "project_id"), "msg": "Field required"}) \
-        == "Project id is required."
+        == "Project is required."
     assert m({"type": "extra_forbidden", "loc": ("body", "category"),
               "msg": "Extra inputs are not permitted"}) == "Category can't be saved here."
     assert m({"type": "greater_than_equal", "loc": ("body", "procurement_lead_time_days"),
               "msg": "Input should be greater than or equal to 0", "ctx": {"ge": 0}}) \
-        == "Procurement lead time days must be 0 or more."
+        == "Procurement lead time days can't be negative."
 
 
 def test_date_and_code_formatters():

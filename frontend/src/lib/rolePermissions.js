@@ -88,6 +88,54 @@ export function canSeeAccessReport(user) {
   return isFullAdmin(user);
 }
 
+// Page actions the server limits by role (regression 12/23 and 12/30/2026:
+// these buttons were shown to every role and the server then refused them).
+// Each one mirrors the server check named beside it.
+
+/** Generate a time impact analysis: every role but the viewer
+ *  (backend tia_router kick_off_generation, ensure_not_read_only). */
+export function canGenerateTimeImpactAnalysis(user) {
+  return !isReadOnlyRole(user);
+}
+
+/** Ask for recovery suggestions: every role but the viewer
+ *  (backend system_router ai_recovery, ensure_not_read_only). */
+export function canAskRecoverySuggestions(user) {
+  return !isReadOnlyRole(user);
+}
+
+/** Apply a recovery suggestion to the schedule: the roles that may change
+ *  the schedule (backend iter6_router apply_recovery,
+ *  auth.role_can_write_schedule). */
+export function canApplyRecoverySuggestion(user) {
+  return ["admin", "pm", "pe", "scheduling_engineer"].includes(roleOf(user));
+}
+
+/** Add a knowledge base entry: every role but the viewer
+ *  (backend iter7_router kb_create, ensure_not_read_only). */
+export function canAddKnowledgeBaseEntry(user) {
+  return !isReadOnlyRole(user);
+}
+
+/** Bring past records into the knowledge base: admin, project manager or
+ *  project executive (backend iter7_router kb_ingest_historical,
+ *  role_required(["pm", "px"]) which always lets an admin through). */
+export function canImportKnowledgeBaseHistory(user) {
+  return isManager(user);
+}
+
+/** Change a project's master doc: admin, project manager or project
+ *  executive (backend iter7_router upsert_master_doc, ensure_manager). */
+export function canEditMasterDoc(user) {
+  return isManager(user);
+}
+
+/** Export the photo evidence pack: admin or project manager only
+ *  (backend exhibit_exports_router _ROLE_EXPORT). */
+export function canExportEvidencePack(user) {
+  return PRIVILEGED_ROLES.has(roleOf(user));
+}
+
 /** May the user add, remove or change the members of one project? Mirrors
  *  backend project_members_router._enforce_manage: an all-projects admin
  *  always; an admin limited to specific projects when assigned to this one;
@@ -166,5 +214,12 @@ export function useRolePermissions() {
     canDeleteCompanyListEntry: canDeleteCompanyListEntry(user),
     canManageProjects: canManageProjects(user),
     canDeleteProject: canDeleteProject(user),
+    canGenerateTimeImpactAnalysis: canGenerateTimeImpactAnalysis(user),
+    canAskRecoverySuggestions: canAskRecoverySuggestions(user),
+    canApplyRecoverySuggestion: canApplyRecoverySuggestion(user),
+    canAddKnowledgeBaseEntry: canAddKnowledgeBaseEntry(user),
+    canImportKnowledgeBaseHistory: canImportKnowledgeBaseHistory(user),
+    canEditMasterDoc: canEditMasterDoc(user),
+    canExportEvidencePack: canExportEvidencePack(user),
   };
 }

@@ -561,10 +561,10 @@ export function Settings() {
         <div className="bg-card border border-border rounded-lg p-4 space-y-2 text-sm">
           <div><span className="text-muted-foreground">Legal name:</span> <b>{tenant.legal_name}</b></div>
           <div><span className="text-muted-foreground">Display name:</span> {tenant.display_name}</div>
-          <div><span className="text-muted-foreground">Slug:</span> <code>{tenant.slug}</code></div>
-          <div><span className="text-muted-foreground">Tenant type:</span> {tenant.type}</div>
-          <div><span className="text-muted-foreground">CMMC level:</span> {tenant.cmmc_level}</div>
-          <div><span className="text-muted-foreground">Data region:</span> {tenant.data_region || "us_east_commercial"}</div>
+          <div><span className="text-muted-foreground">Short name:</span> <code>{tenant.slug}</code></div>
+          <div><span className="text-muted-foreground">Company type:</span> {companyTypeLabel(tenant.type)}</div>
+          <div><span className="text-muted-foreground">Cybersecurity Maturity Model Certification (CMMC) level:</span> {tenant.cmmc_level ?? "—"}</div>
+          <div><span className="text-muted-foreground">Where data is stored:</span> {dataRegionLabel(tenant.data_region)}</div>
           <div><span className="text-muted-foreground">Work item label:</span> {tenant.work_item_label}</div>
           <div><span className="text-muted-foreground">Status:</span> <span className="pill pill-green">{tenant.status}</span></div>
         </div>
@@ -1075,8 +1075,8 @@ function BudgetControls({ budget, editing, setEditing, onSaved }) {
       </div>
       <div className="text-xs text-slate-500">
         Resets {budget?.reset_at ? new Date(budget.reset_at).toLocaleDateString() : "first of next month"}.
-        Spend tracks the actual Anthropic input + output token cost; pHash
-        reuse never adds to spend.
+        Spend is what the AI service actually charged. A repeat of a photo
+        already checked reuses the earlier result and costs nothing.
       </div>
       {!editing ? (
         <button data-testid="ai-budget-edit"
@@ -1115,6 +1115,29 @@ function BudgetControls({ budget, editing, setEditing, onSaved }) {
   );
 }
 
+// Plain names for the company settings codes (regression 12/23/2026: the
+// page showed "general_contractor" and "us_east_commercial").
+const COMPANY_TYPE_LABEL = {
+  general_contractor: "General contractor",
+  subcontractor: "Subcontractor",
+  owner: "Owner",
+  architect_engineer: "Architect or engineer",
+  agency: "Government agency",
+};
+const DATA_REGION_LABEL = {
+  us_east_commercial: "United States (East), commercial cloud",
+  us_gov: "United States government cloud",
+  us_govcloud: "United States government cloud",
+};
+export function companyTypeLabel(v) {
+  if (!v) return "—";
+  return COMPANY_TYPE_LABEL[v] || String(v).replace(/_/g, " ");
+}
+export function dataRegionLabel(v) {
+  const key = v || "us_east_commercial";
+  return DATA_REGION_LABEL[key] || String(key).replace(/_/g, " ");
+}
+
 function KpiTile({ label, value, tone }) {
   const toneCls =
     tone === "rose" ? "text-rose-700"
@@ -1138,7 +1161,7 @@ function CostDashboardCard({ dashboard }) {
       <div className="text-sm font-medium">Cost dashboard ({days}d)</div>
       <div className="grid grid-cols-2 md:grid-cols-4 gap-2 text-xs">
         <KpiTile label="Analyses" value={dashboard.analyses_complete} />
-        <KpiTile label="pHash reused" value={dashboard.phash_reused_count} tone="emerald" />
+        <KpiTile label="Repeat photos (no charge)" value={dashboard.phash_reused_count} tone="emerald" />
         <KpiTile label="Tokens (in/out)" value={`${dashboard.input_tokens_total} / ${dashboard.output_tokens_total}`} />
         <KpiTile label="Est. cost" value={`$${(dashboard.estimated_cost_usd || 0).toFixed(2)}`} />
       </div>
@@ -1427,7 +1450,7 @@ export function AiHelpPanel({ onClose }) {
             <div className="font-medium text-slate-900">Cost</div>
             <p>
               Pricing tracks Anthropic actual: $3 per 1M input tokens, $15 per 1M output
-              tokens. A typical photo costs ≈ $0.005–$0.01. pHash dedup means re-uploads
+              tokens. A typical photo costs ≈ $0.005–$0.01. The repeat-photo check means re-uploads
               of the same image (common on construction sites — same pour, different
               angles) reuse a prior analysis for zero cost.
             </p>
@@ -1436,8 +1459,8 @@ export function AiHelpPanel({ onClose }) {
             <div className="font-medium text-slate-900">Budget</div>
             <p>
               Set a monthly cap; when spend hits 80% you get a warning banner; at 100%
-              new analyses pause until the 1st (or until you raise the cap). pHash
-              reuses never count against the cap. The budget resets on the 1st of
+              new analyses pause until the 1st (or until you raise the cap). Repeat
+              photos never count against the cap. The budget resets on the 1st of
               every month automatically.
             </p>
           </section>

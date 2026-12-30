@@ -1,0 +1,215 @@
+"""Rules for the "edit any field" saves (regression 12/30/2026).
+
+Used by the generic edit (PATCH /api/crud/{entity}/{id}, routers/iter8_router.py)
+and the AI assistant's update_entity tool (services/copilot_tools.py). Both
+take a free-form set of fields, so neither runs the create / update models
+that the dedicated routes use. Two gaps came from that:
+
+1. Numbers. The generic edit saved negative delay days, text in number
+   boxes and amounts past any sensible limit, all of which the create /
+   update models refuse. check_number_fields applies the same number rules
+   as those models for the kind of record being edited, with the same plain
+   wording as every other 422 (services/validation_messages.py).
+
+2. The daily report a record is filed on. Changing daily_report_id (or the
+   late-entry parent_daily_report_id) let a superintendent file someone
+   else's record on any draft report and then delete it, because the delete
+   rule lets any report writer remove a record filed on a report. Moving a
+   record to another report, or taking it off one, is now for an admin or a
+   project manager only, and the new report must exist in the caller's
+   company and be on the record's project. The website never sends these
+   fields in a generic edit (its forms only send their own boxes), so no
+   screen is affected.
+"""
+from __future__ import annotations
+
+import typing
+from functools import lru_cache
+from typing import Annotated, Optional
+
+from fastapi import HTTPException
+from pydantic import ConfigDict, TypeAdapter, ValidationError
+
+from database import get_db, tenant_filter
+
+
+# --------------------------------------------------------------- numbers
+# Which create / update models hold the number rules for each kind of
+# record. Keys are the generic edit's entity names; the assistant's entity
+# types are mapped onto them below. The first model that has a field wins.
+def _entity_models() -> dict:
+    import models as m
+    from routers.iter5_router import DeliveryCreate, DeliveryUpdate, WorkItemUpdate
+    return {
+        "crews": (m.CrewUpdate, m.CrewCreate),
+        "equipment": (m.EquipmentCreate,),
+        "people": (m.PersonCreate,),
+        "certifications": (m.CertificationCreate,),
+        "delays": (m.DelayUpdate, m.DelayCreate),
+        "safety-events": (m.SafetyEventUpdate, m.SafetyEventCreate),
+        "qc-issues": (m.QcIssueUpdate, m.QcIssueCreate),
+        "rfis": (m.RfiUpdate, m.RfiCreate),
+        "deliveries": (DeliveryUpdate, DeliveryCreate),
+        "work-items": (WorkItemUpdate, m.WorkItemCreate),
+        "change-orders": (m.ChangeOrderCreate,),
+        "floors": (m.FloorCreate,),
+        "locations": (m.LocationCreate,),
+        "photos": (m.PhotoUpdate, m.PhotoCreate),
+        # schedule activities (assistant only; the generic edit has none)
+        "tasks": (m.TaskUpdate, m.TaskCreate),
+    }
+
+
+# The assistant's entity types -> generic edit entity names.
+ASSISTANT_ENTITY_TO_CRUD = {
+    "crew": "crews", "person": "people", "equipment": "equipment",
+    "certification": "certifications", "floor": "floors", "location": "locations",
+    "delay": "delays", "safety_event": "safety-events", "qc_issue": "qc-issues",
+    "rfi": "rfis", "delivery": "deliveries", "work_item": "work-items",
+    "change_order": "change-orders", "photo": "photos", "task": "tasks",
+}
+
+_NUMBER_TYPES = (int, float)
+
+
+def _number_type(annotation) -> Optional[type]:
+    """int or float when the field holds a number (Optional / Annotated
+    wrappers allowed), else None. bool is not a number here."""
+    seen = annotation
+    for _ in range(6):
+        origin = typing.get_origin(seen)
+        if origin is Annotated:
+            seen = typing.get_args(seen)[0]
+            continue
+        if origin is typing.Union or str(origin) == "types.UnionType":
+            args = [a for a in typing.get_args(seen) if a is not type(None)]
+            if len(args) != 1:
+                return None
+            seen = args[0]
+            continue
+        break
+    if seen in _NUMBER_TYPES:
+        return seen
+    return None
+
+
+@lru_cache(maxsize=None)
+def _adapter_for(model, field_name: str) -> Optional[TypeAdapter]:
+    info = model.model_fields.get(field_name)
+    if info is None or _number_type(info.annotation) is None:
+        return None
+    ann = info.annotation
+    if info.metadata:
+        ann = Annotated[(ann, *info.metadata)]
+    return TypeAdapter(ann, config=ConfigDict(allow_inf_nan=False))
+
+
+def _rule_for(entity: str, field_name: str) -> Optional[TypeAdapter]:
+    for model in _entity_models().get(entity, ()):
+        if field_name in model.model_fields:
+            return _adapter_for(model, field_name)
+    return None
+
+
+class InvalidNumberError(HTTPException):
+    """422 with the same plain wording as the request checks."""
+
+    def __init__(self, message: str):
+        super().__init__(422, message)
+
+
+def check_number_fields(entity: str, fields: dict) -> dict:
+    """Check every number field in `fields` against the create / update
+    model rules for this kind of record. Returns the fields with numbers in
+    their stored form ("5" -> 5); an empty box ("" or null) clears the
+    value, as before. Raises InvalidNumberError (422) with a plain message
+    naming the field."""
+    from services.validation_messages import plain_validation_message
+    out = dict(fields)
+    problems: list[str] = []
+    for key, value in fields.items():
+        adapter = _rule_for(entity, key)
+        if adapter is None:
+            continue
+        if value is None or (isinstance(value, str) and not value.strip()):
+            out[key] = None
+            continue
+        if isinstance(value, bool):
+            problems.append(plain_validation_message(
+                {"type": "float_type", "loc": ("body", key)}))
+            continue
+        try:
+            out[key] = adapter.validate_python(value)
+        except ValidationError as exc:
+            for err in exc.errors():
+                err = dict(err)
+                err["loc"] = ("body", key)
+                text = plain_validation_message(err)
+                if text not in problems:
+                    problems.append(text)
+    if problems:
+        raise InvalidNumberError(" ".join(
+            p if p.endswith((".", "?", "!")) else p + "." for p in problems))
+    return out
+
+
+# --------------------------------------------------- moving between reports
+# The fields that file a record on a daily report (same list as
+# auth._DAILY_REPORT_LINK_FIELDS).
+REPORT_LINK_FIELDS = (
+    "daily_report_id", "parent_daily_report_id",
+    "linked_daily_report_id", "created_from_daily_report_id",
+)
+MOVE_REPORT_FORBIDDEN = (
+    "Only an admin or a project manager can move this to a different daily "
+    "report or take it off its report."
+)
+MOVE_REPORT_NOT_FOUND = "That daily report was not found."
+MOVE_REPORT_OTHER_PROJECT = (
+    "That daily report is on a different project. Pick a report on this "
+    "record's project."
+)
+
+
+def _norm(v):
+    return None if v in (None, "") else v
+
+
+def report_link_changes(before: Optional[dict], fields: dict) -> dict:
+    """{link field: new value} for every report link the edit would change."""
+    before = before or {}
+    return {k: _norm(fields[k]) for k in REPORT_LINK_FIELDS
+            if k in fields and _norm(fields[k]) != _norm(before.get(k))}
+
+
+async def check_report_link_change(ctx: dict, before: Optional[dict], fields: dict,
+                                   db=None) -> dict:
+    """Refuse moving a record to another daily report (or taking it off
+    one) unless the caller is an admin or a project manager, and check the
+    new report exists in the caller's company and is on the record's
+    project. The new and old reports' own rules (draft / submitted /
+    approved, with a reason) still run in the caller. Returns the changes
+    (empty when the edit does not touch the report link)."""
+    changes = report_link_changes(before, fields)
+    if not changes:
+        return changes
+    from auth import role_is_manager
+    user = (ctx or {}).get("user") or {}
+    if not role_is_manager(user.get("role") or (ctx or {}).get("role")):
+        raise HTTPException(403, MOVE_REPORT_FORBIDDEN)
+    project_id = fields.get("project_id") or (before or {}).get("project_id")
+    db = db if db is not None else get_db()
+    for value in changes.values():
+        if value is None:
+            continue
+        if not isinstance(value, str):
+            raise HTTPException(422, MOVE_REPORT_NOT_FOUND)
+        dr = await db.daily_reports.find_one(
+            tenant_filter(ctx["tenant_id"], {"id": value}),
+            {"_id": 0, "id": 1, "project_id": 1},
+        )
+        if not dr:
+            raise HTTPException(404, MOVE_REPORT_NOT_FOUND)
+        if project_id and dr.get("project_id") != project_id:
+            raise HTTPException(422, MOVE_REPORT_OTHER_PROJECT)
+    return changes

@@ -100,7 +100,8 @@ def test_plain_missing_field_still_named_in_detail():
     client = TestClient(_validation_app(), raise_server_exceptions=False)
     r = client.post("/dr", json={"report_date": date.today().isoformat()})
     assert r.status_code == 422
-    assert "Project id is required." in r.json()["detail"]
+    # 12/30/2026: the field is named the way a site user knows it.
+    assert "Project is required." in r.json()["detail"]
 
 
 # ------------------------------------------------------------------

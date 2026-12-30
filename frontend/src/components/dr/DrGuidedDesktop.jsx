@@ -19,7 +19,7 @@ import CarriedDelaysCard from "./CarriedDelaysCard";
 import { toast } from "../ui/sonner";
 import { getUser } from "../../lib/auth";
 import { localTodayISO, formatDateDisplay, whenOnReportDay } from "../../lib/dateUtil";
-import { queuePhoto, uploadQueuedPhotoNow } from "../../lib/drPhotoQueue";
+import { queuePhoto, uploadQueuedPhotoNow, photoRefusalText } from "../../lib/drPhotoQueue";
 import { compressImage } from "../../lib/imageCompress";
 import {
   MAX_BATCH_PHOTOS, classifyPhotoError, failureReason, failedText, dialogResultText,
@@ -31,6 +31,8 @@ import { useSaveState } from "../../lib/saveState";
 import { useDailyReportPermissions, changedAfterApprovalText, lockedSaveErrorText } from "../../lib/drPermissions";
 import DrVoiceNotes from "./DrVoiceNotes";
 import GuidedDialog from "./GuidedDialog";
+import { activityUpdateCount } from "./drUpdateCount";
+import { keptFromMessage } from "./drKeptFrom";
 import PhotoLightbox from "./PhotoLightbox";
 import {
   crewHoursLabel, crewRecreatePayload, crewSizeFromRow, crewSizeSummary, defaultCrewSize, validateCrewSize,
@@ -47,7 +49,7 @@ import { cleanNames, missingNames, editStartCount, namesMissingByCard } from "./
 import { loadCrewCompanies, crewFill, tradeOptions, canonicalTrade } from "../../lib/crewCompanies";
 import { downloadCrewSignIn, SIGN_IN_LABELS } from "../../lib/crewSignIn";
 import {
-  clampToProgressLimits, progressLimitNote, isProgressOutOfRange, progressOutOfRangeMessage, reportDay,
+  clampToProgressLimits, progressLimitNote, isProgressOutOfRange, progressOutOfRangeMessage,
 } from "../../lib/progressLimits";
 
 /* ================= option lists — mockup labels, real enum values ================= */
@@ -387,7 +389,9 @@ export default function DrGuidedDesktop({
   }, [presenceShown, activities]);
   const unlinkedModel = { row: { id: null, activity_description: "Not tied to an activity" } };
 
-  const updatedCount = model.filter((m) => m.updated).length;
+  // Unplanned items count too (12/30/2026): a report whose only work is
+  // on an unplanned item read "0 of 0 activities updated".
+  const updateCount = activityUpdateCount(model, unplannedModel);
   const taskOpts = useMemo(() => activities
     .filter((r) => r.schedule_activity_id)
     .map((r) => ({ name: r.activity_description, id: r.schedule_activity_id, done: (r.auto_status || r.status_at_end_of_day) === "complete" })), [activities]);
@@ -554,9 +558,10 @@ export default function DrGuidedDesktop({
         // Back-dated report: a later report already set this activity's
         // current progress, so this save only records history.
         const keptFrom = res?.data?.task_progress_kept_from;
+        // Names the same later report as the note under the slider
+        // (12/30/2026), so one activity never shows two different dates.
         if (keptFrom) {
-          toast.info(`A later report (${reportDay(keptFrom)}) already set this activity's progress; this report records history only.`,
-            { id: `kept-${m.row.id}` });
+          toast.info(keptFromMessage(m.row, n, keptFrom), { id: `kept-${m.row.id}` });
         }
         await reload(); // the [grid] effect dissolves the draft on confirm
       } catch (e) {
@@ -1362,7 +1367,9 @@ export default function DrGuidedDesktop({
             // Refused for good (the queue already let it go).
             const cls = classifyPhotoError(e, { sentReason });
             if (cls.stopBatch) { stop = { e, cls }; break; }
-            const reason = failureReason(e, cls.kind);
+            // The server quotes the internal upload name; the person's own
+            // file name is shown in front of the reason (12/30/2026).
+            const reason = photoRefusalText(failureReason(e, cls.kind));
             failed.push({ name: file.name, reason, retry: cls.retry });
             status.set(file, { ok: false, text: `could not be added: ${reason}` });
             if (!cls.retry) givenUp.add(file);
@@ -1756,7 +1763,7 @@ export default function DrGuidedDesktop({
   const openReview = () => {
     if (report.status === "submitted") { approve(); return; }
     if (report.status === "approved") { onDownloadPdf("internal"); return; }
-    const un = model.filter((mm) => !mm.updated);
+    const un = [...model, ...unplannedModel].filter((mm) => !mm.updated);
     // The same checks Submit runs (crew vs progress, progress lock), shown
     // here so nothing claims "Nothing here blocks you" and then refuses.
     let blockers = [];
@@ -1806,8 +1813,17 @@ export default function DrGuidedDesktop({
                 <span className="sv">{mm.pct}% done · {mm.crew.length} crew · {mm.issues.length} logged · {mm.rowPhotos.length} photo{mm.rowPhotos.length === 1 ? "" : "s"}</span>
               </div>
             ))}
-            <div className="sumrow"><span className="sl">Unplanned work</span>
-              <span className="sv">{unplannedRows.length} item{unplannedRows.length === 1 ? "" : "s"}</span></div>
+            {/* Unplanned items get the same summary as planned activities
+                (12/30/2026); the plain count stays when there are none. */}
+            {unplannedModel.length === 0 ? (
+              <div className="sumrow"><span className="sl">Unplanned work</span>
+                <span className="sv">0 items</span></div>
+            ) : unplannedModel.map((mm) => (
+              <div className="sumrow" key={mm.row.id} data-testid={`dr-submit-unplanned-${mm.row.id}`}>
+                <span className="sl">Unplanned: {mm.row.activity_description}</span>
+                <span className="sv">{mm.pct}% done · {mm.crew.length} crew · {mm.issues.length} logged · {mm.rowPhotos.length} photo{mm.rowPhotos.length === 1 ? "" : "s"}</span>
+              </div>
+            ))}
             <div className="sumrow"><span className="sl">Voice notes</span>
               <span className="sv">{voiceNotes.length} note{voiceNotes.length === 1 ? "" : "s"}</span></div>
           </div>
@@ -2396,7 +2412,7 @@ export default function DrGuidedDesktop({
       <div className="submitbar" ref={barRef}>
         <div className="in">
           <div className="status">
-            <b>{updatedCount} of {model.length}</b> activities updated today · report saves as you go
+            <b>{updateCount.updated} of {updateCount.total}</b> {updateCount.noun} updated today{updateCount.note} · report saves as you go
           </div>
           <span className="push" />
           <div style={{ position: "relative" }}>

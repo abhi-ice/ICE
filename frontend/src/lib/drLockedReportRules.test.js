@@ -334,7 +334,8 @@ describe("crew add / remove on phone and desktop, mixed hours", () => {
   test("phone crew sheet asks for the reason itself and keeps Save off until it is long enough", () => {
     expect(phone).toMatch(/\{locked && setReason && \(\s*<div ref=\{reasonBoxRef\}[^>]*>\s*<LockedReasonCard value=\{reason\} onChange=\{setReason\}/);
     expect(phone).toMatch(/disabled=\{busy \|\| removing \|\| !reasonOk \|\| !sizeCheck\.ok\}/);
-    expect(phone).toMatch(/toast\.error\(crewSaveErrorText\(e, "The crew", \{ existing: false \}\)\)/);
+    // 12/30/2026: shown through flowSaveError (closes once a save works).
+    expect(phone).toMatch(/flowSaveError\(crewSaveErrorText\(e, "The crew", \{ existing: false \}\)\)/);
   });
   test("phone removal happens at once with an Undo that adds the crew back", () => {
     expect(phone).not.toMatch(/deleteWithUndo\(\{\s*label: "Crew removed"/);

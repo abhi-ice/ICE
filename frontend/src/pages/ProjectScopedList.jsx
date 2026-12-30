@@ -26,6 +26,7 @@ import { useCurrentUser } from "../lib/drPermissions";
 import { canWriteRecordKind, readOnlyNote } from "../lib/recordPermissions";
 import { useRolePermissions } from "../lib/rolePermissions";
 import { SAFETY_STATUS, QC_STATUS, withCloseOutStamp, formatUsd } from "../lib/recordCloseOut";
+import { optionLabel } from "../lib/listLabels";
 
 // Columns that hold a plain date (YYYY-MM-DD) and are shown as MM/DD/YYYY.
 const DATE_COLUMN_KEYS = new Set(["date", "date_initiated", "delivery_date", "due_date", "resolved_date"]);
@@ -128,7 +129,7 @@ const KIND_CONFIG = {
         ) },
       { key: "linked_task_ids", label: "Tasks consuming", _isChips: true },
     ],
-    // New deliveries are logged on a daily report ("New on today's DR"), so
+    // New deliveries are logged on a daily report ("New on today's report"), so
     // this form is the edit form. Status lets a person mark a delivery
     // received, delayed or cancelled.
     form: [
@@ -474,6 +475,12 @@ export default function ProjectScopedList({ kind }) {
     if (!c.render && DATE_COLUMN_KEYS.has(c.key)) {
       return { ...c, render: (r) => formatDateDisplay(r[c.key]) };
     }
+    // A column whose form field is a pick list shows that list's label,
+    // not the stored code (12/23/2026: "near_miss" -> "Near miss").
+    if (!c.render) {
+      const pick = (cfg.form || []).find((f) => f.key === c.key && Array.isArray(f.options));
+      if (pick) return { ...c, render: (r) => optionLabel(pick.options, r[c.key]) };
+    }
     return c;
   });
 
@@ -551,7 +558,7 @@ export default function ProjectScopedList({ kind }) {
         customAddButton={writeOk && cfg.galleryEventKind && KIND_TO_CREATE_EVENT[kind] ? (
           <Button data-testid={`${kind}-add-via-dr`} onClick={routeToTodaysDr}
             disabled={routing} className="bg-blue-600 hover:bg-blue-700 disabled:opacity-50 gap-1">
-            {routing ? "Opening today's DR…" : "New on today's DR"}
+            {routing ? "Opening today's report…" : "New on today's report"}
           </Button>
         ) : undefined}
       />

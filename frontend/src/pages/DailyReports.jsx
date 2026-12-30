@@ -125,6 +125,7 @@ import "../components/dr/drPhoneTargets.css";
 import ActivityPickerDialog from "../components/dr/ActivityPickerDialog";
 import { previewDelayThenConfirm } from "../lib/delayPreview";
 import CarriedDelaysCard from "../components/dr/CarriedDelaysCard";
+import { flowError, flowSaveError, clearFlowErrors } from "../components/dr/flowErrors";
 import { sectionLabel } from "../lib/sectionLabel";
 import { isFieldCreatedCode } from "../lib/fieldActivityCode";
 // v7 cleanup (spec #8) — shared Export dropdown, surfaced in the guided
@@ -553,8 +554,8 @@ export default function DailyReports() {
         ? `Delete draft daily report for ${formatDateDisplay(r.report_date)}?`
         : `Delete ${r.status} daily report for ${formatDateDisplay(r.report_date)}?`,
       message: isDraft
-        ? "Any progress, crew and hours this report put on the schedule will be undone. Its photos are removed (the uploads stay in the photo tray). Linked delays, quality issues, safety events and RFIs keep their records."
-        : "This report is part of the project record. Deleting it undoes the progress, crew and hours it put on the schedule. Its photos are removed (the uploads stay in the photo tray). Linked delays, quality issues, safety events and RFIs keep their records.",
+        ? "Any progress, crew and hours this report put on the schedule will be undone. Its photos are removed (the uploads stay in the photo tray). Linked delays, quality issues, safety events, deliveries, coordination events, RFIs and voice notes keep their records; they are just no longer filed on this report."
+        : "This report is part of the project record. Deleting it undoes the progress, crew and hours it put on the schedule. Its photos are removed (the uploads stay in the photo tray). Linked delays, quality issues, safety events, deliveries, coordination events, RFIs and voice notes keep their records; they are just no longer filed on this report.",
       confirmText: "Delete report",
       icon: "trash",
       ...(isDraft ? {} : { requireReason: { min: 10, label: "Reason for deleting (saved to the audit trail)" } }),
@@ -5892,6 +5893,12 @@ function flowFillColor(row) {
 // existing dr-msheet CSS conventions; new dr-flow-* classes are added
 // to index.css. Backdrop click + the grip close it.
 function FlowSheet({ open, onClose, title, subtitle, children, testid }) {
+  // A check message from this sheet ("Pick the trade first.") closes with
+  // the sheet, so it is not left over the next screen (12/30/2026).
+  useEffect(() => {
+    if (!open) return undefined;
+    return () => clearFlowErrors({ checksOnly: true });
+  }, [open, title]);
   if (!open) return null;
   return (
     <div className="dr-flow-ov" data-testid={testid} onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
@@ -8041,6 +8048,9 @@ const FLOW_SEV_SEG = ["minor", "moderate", "major", "critical"]
 // instead of throwing. Tell the user the truth — saved locally, syncs on
 // reconnect — rather than pretending it reached the server.
 function flowSavedToast(res, onlineMsg) {
+  // The save went through: earlier error messages from the sheets no longer
+  // apply (12/30/2026).
+  clearFlowErrors();
   if (res?.data?._offline) {
     toast.success("Saved offline — will sync when you're back online.");
   } else {
@@ -8078,15 +8088,15 @@ function FlowDelayForm({ id, project, activity, reportDate, locked, lockedReason
 
   const save = async () => {
     if (busy) return;
-    if (!description.trim()) return toast.error("Describe what happened");
+    if (!description.trim()) return flowError("Describe what happened");
     // POST /delays requires >=1 linked task (validate_linked_task_ids
     // required=True). A section-2 activity can have a null
     // schedule_activity_id (the desktop grid hides its issue dropdown in
     // that case), so guard here to fail fast with a clear message rather
     // than a backend 422 after the form is filled — mirrors FlowQcForm.
-    if (!taskId) return toast.error("This activity has no linked schedule task");
+    if (!taskId) return flowError("This activity has no linked schedule task");
     if (locked && !isAddReasonValid(lockedReason)) {
-      return toast.error("Enter the edit reason at the top of the activity screen first.");
+      return flowError("Enter the edit reason at the top of the activity screen first.");
     }
     setBusy(true);
     try {
@@ -8110,7 +8120,7 @@ function FlowDelayForm({ id, project, activity, reportDate, locked, lockedReason
       flowSavedToast(res, "Delay logged");
       onSaved();
     } catch (e) {
-      if (!handleLockedAddError(e, "delay")) toast.error(formatErr(e, "Log delay"));
+      if (!handleLockedAddError(e, "delay")) flowSaveError(formatErr(e, "Log delay"));
     } finally { setBusy(false); }
   };
 
@@ -8175,14 +8185,14 @@ function FlowRfiForm({ id, project, activity, reportDate, locked, lockedReason, 
 
   const save = async () => {
     if (busy) return;
-    if (!subject.trim() || !question.trim()) return toast.error("Subject and question required");
+    if (!subject.trim() || !question.trim()) return flowError("Subject and question required");
     // POST /rfis requires >=1 linked task (validate_linked_task_ids
     // required=True). Guard the null-schedule_activity_id case the same
     // way FlowQcForm does, so a task-less activity fails fast instead of
     // 422-ing after the user has typed the subject + question.
-    if (!taskId) return toast.error("This activity has no linked schedule task");
+    if (!taskId) return flowError("This activity has no linked schedule task");
     if (locked && !isAddReasonValid(lockedReason)) {
-      return toast.error("Enter the edit reason at the top of the activity screen first.");
+      return flowError("Enter the edit reason at the top of the activity screen first.");
     }
     setBusy(true);
     try {
@@ -8203,7 +8213,7 @@ function FlowRfiForm({ id, project, activity, reportDate, locked, lockedReason, 
       flowSavedToast(res, "RFI raised");
       onSaved();
     } catch (e) {
-      if (!handleLockedAddError(e, "rfi")) toast.error(formatErr(e, "Open RFI"));
+      if (!handleLockedAddError(e, "rfi")) flowSaveError(formatErr(e, "Open RFI"));
     } finally { setBusy(false); }
   };
 
@@ -8259,9 +8269,9 @@ function FlowSafetyForm({ id, project, activity, reportDate, locked, lockedReaso
 
   const save = async () => {
     if (busy) return;
-    if (!description.trim()) return toast.error("Describe the event");
+    if (!description.trim()) return flowError("Describe the event");
     if (locked && !isAddReasonValid(lockedReason)) {
-      return toast.error("Enter the edit reason at the top of the activity screen first.");
+      return flowError("Enter the edit reason at the top of the activity screen first.");
     }
     setBusy(true);
     try {
@@ -8274,7 +8284,7 @@ function FlowSafetyForm({ id, project, activity, reportDate, locked, lockedReaso
       flowSavedToast(res, "Safety event logged");
       onSaved();
     } catch (e) {
-      if (!handleLockedAddError(e, "safety")) toast.error(formatErr(e, "Create safety event"));
+      if (!handleLockedAddError(e, "safety")) flowSaveError(formatErr(e, "Create safety event"));
     } finally { setBusy(false); }
   };
 
@@ -8320,14 +8330,14 @@ function FlowQcForm({ id, project, activity, reportDate, locked, lockedReason, o
 
   const save = async () => {
     if (busy) return;
-    if (!description.trim()) return toast.error("Describe the defect");
-    if (!taskId) return toast.error("This activity has no linked schedule task");
+    if (!description.trim()) return flowError("Describe the defect");
+    if (!taskId) return flowError("This activity has no linked schedule task");
     if (isRework) {
-      if (!(Number(reworkDays) > 0)) return toast.error("Rework days required for rework");
-      if (!basis.trim()) return toast.error("Basis (spec ref) required for rework");
+      if (!(Number(reworkDays) > 0)) return flowError("Rework days required for rework");
+      if (!basis.trim()) return flowError("Basis (spec ref) required for rework");
     }
     if (locked && !isAddReasonValid(lockedReason)) {
-      return toast.error("Enter the edit reason at the top of the activity screen first.");
+      return flowError("Enter the edit reason at the top of the activity screen first.");
     }
     setBusy(true);
     try {
@@ -8345,7 +8355,7 @@ function FlowQcForm({ id, project, activity, reportDate, locked, lockedReason, o
       flowSavedToast(res, isRework ? "QC rework filed" : "QC issue logged");
       onSaved();
     } catch (e) {
-      if (!handleLockedAddError(e, "qc")) toast.error(formatErr(e, "Create QC issue"));
+      if (!handleLockedAddError(e, "qc")) flowSaveError(formatErr(e, "Create QC issue"));
     } finally { setBusy(false); }
   };
 
@@ -8399,10 +8409,10 @@ function FlowDeliveryForm({ id, project, activity, reportDate, locked, lockedRea
 
   const save = async () => {
     if (busy) return;
-    if (!vendor.trim() || !description.trim()) return toast.error("Vendor and description required");
-    if (!taskIds.length) return toast.error("Pick at least one task consuming this delivery");
+    if (!vendor.trim() || !description.trim()) return flowError("Vendor and description required");
+    if (!taskIds.length) return flowError("Pick at least one task consuming this delivery");
     if (locked && !isAddReasonValid(lockedReason)) {
-      return toast.error("Enter the edit reason at the top of the activity screen first.");
+      return flowError("Enter the edit reason at the top of the activity screen first.");
     }
     setBusy(true);
     try {
@@ -8417,7 +8427,7 @@ function FlowDeliveryForm({ id, project, activity, reportDate, locked, lockedRea
       flowSavedToast(res, "Delivery logged");
       onSaved();
     } catch (e) {
-      if (!handleLockedAddError(e, "delivery")) toast.error(formatErr(e, "Log delivery"));
+      if (!handleLockedAddError(e, "delivery")) flowSaveError(formatErr(e, "Log delivery"));
     } finally { setBusy(false); }
   };
 
@@ -8573,15 +8583,15 @@ function FlowCrewForm({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [subs]);
   const save = async () => {
-    if (!trade.trim()) return toast.error("Pick the trade first.");
-    if (!sizeCheck.ok) return toast.error(sizeCheck.error);
+    if (!trade.trim()) return flowError("Pick the trade first.");
+    if (!sizeCheck.ok) return flowError(sizeCheck.error);
     const countProblem = crewSizeProblem(sizeCheck.headcount);
-    if (countProblem) return toast.error(countProblem);
+    if (countProblem) return flowError(countProblem);
     if (!editing) {
       const blankNames = missingNames(names, sizeCheck.headcount);
-      if (blankNames > 0) return toast.error(blankNames === 1 ? "Type the name of every worker (1 name is blank)" : `Type the name of every worker (${blankNames} names are blank)`);
+      if (blankNames > 0) return flowError(blankNames === 1 ? "Type the name of every worker (1 name is blank)" : `Type the name of every worker (${blankNames} names are blank)`);
     }
-    if (!reasonOk) { goToReason(); return toast.error(crewReasonMissingText(reportStatus)); }
+    if (!reasonOk) { goToReason(); return flowError(crewReasonMissingText(reportStatus)); }
     const reasonText = locked ? (reason || "").trim() : null;
     setBusy(true);
     if (editing) {
@@ -8598,9 +8608,10 @@ function FlowCrewForm({
         flowSavedToast(res, "Crew updated");
         onSaved();
       } catch (e) {
-        toast.error(crewSaveErrorText(e, "The crew change"));
-        // Already removed: close the sheet and show the latest crews.
-        if (isCrewAlreadyGone(e)) onSaved();
+        // Already removed: close the sheet and show the latest crews (the
+        // message is shown after, so closing the sheet keeps it).
+        if (isCrewAlreadyGone(e)) { onSaved(); toast.error(crewSaveErrorText(e, "The crew change")); }
+        else flowSaveError(crewSaveErrorText(e, "The crew change"));
       } finally { setBusy(false); }
       return;
     }
@@ -8620,11 +8631,11 @@ function FlowCrewForm({
       flowSavedToast(res, "Crew added");
       onSaved();
     } catch (e) {
-      toast.error(crewSaveErrorText(e, "The crew", { existing: false }));
+      flowSaveError(crewSaveErrorText(e, "The crew", { existing: false }));
     } finally { setBusy(false); }
   };
   const remove = async () => {
-    if (!reasonOk) { goToReason(); toast.error(crewReasonMissingText(reportStatus)); return; }
+    if (!reasonOk) { goToReason(); flowError(crewReasonMissingText(reportStatus)); return; }
     setRemoving(true);
     try { await onRemove(); } finally { setRemoving(false); }
   };
@@ -8759,9 +8770,9 @@ function FlowUnplannedForm({ id, locked, lockedReason, onSaved, onCancel }) {
   const [addReason, setAddReason] = useState("");
   const effectiveReason = carried ? lockedReason : addReason;
   const save = async () => {
-    if (!description.trim()) return toast.error("Describe the unplanned activity first");
+    if (!description.trim()) return flowError("Describe the unplanned activity first");
     if (locked && !isAddReasonValid(effectiveReason)) {
-      return toast.error(carried
+      return flowError(carried
         ? "Enter the edit reason at the top of the activity screen first."
         : LOCKED_REASON_SHORT_TEXT);
     }
@@ -8776,7 +8787,7 @@ function FlowUnplannedForm({ id, locked, lockedReason, onSaved, onCancel }) {
       flowSavedToast(res, locked ? "Unplanned activity created (post-submit)." : "Unplanned activity created — flagged for PM review.");
       onSaved();
     } catch (e) {
-      if (!handleLockedAddError(e, "activity")) toast.error(formatErr(e, "Create unplanned"));
+      if (!handleLockedAddError(e, "activity")) flowSaveError(formatErr(e, "Create unplanned"));
     } finally { setBusy(false); }
   };
   return (
@@ -8852,9 +8863,9 @@ function FlowWeatherSheet({ open, id, report, onClose, reload, locked, lockedRea
   const reasonOk = !locked || isFlowReasonValid(lockedReason);
   const reasonBody = locked ? { edit_reason: (lockedReason || "").trim() } : {};
   const save = async () => {
-    if (!reasonOk) { toast.error("Type the reason for the change first (at least 10 characters)."); return; }
+    if (!reasonOk) { flowError("Type the reason for the change first (at least 10 characters)."); return; }
     const problem = weatherProblem(wx);
-    if (problem) { toast.error(problem); return; }
+    if (problem) { flowError(problem); return; }
     setBusy("save");
     const fields = {
       weather_conditions: (wx.cond || "").trim() || null,
@@ -8883,11 +8894,11 @@ function FlowWeatherSheet({ open, id, report, onClose, reload, locked, lockedRea
       await reload();
       onClose();
     } catch (e) {
-      toast.error(formatErr(e, "Save weather"));
+      flowSaveError(formatErr(e, "Save weather"));
     } finally { setBusy(null); }
   };
   const autoFill = async () => {
-    if (!reasonOk) { toast.error("Type the reason for the change first (at least 10 characters)."); return; }
+    if (!reasonOk) { flowError("Type the reason for the change first (at least 10 characters)."); return; }
     setBusy("auto");
     try {
       // Never park this in the offline queue: a queued auto-fill would replay
@@ -8897,7 +8908,7 @@ function FlowWeatherSheet({ open, id, report, onClose, reload, locked, lockedRea
       const res = await api.post(`/daily-reports/${id}/weather-autofill`, locked ? reasonBody : null,
         { headers: { "X-Drain-Replay": "1" } });
       if (res?.data?._offline) {
-        toast.error("No signal right now. Type the weather in below and tap Save.");
+        flowError("No signal right now. Type the weather in below and tap Save.");
         return;
       }
       await reload();
@@ -8911,7 +8922,7 @@ function FlowWeatherSheet({ open, id, report, onClose, reload, locked, lockedRea
       // string, so a proxy's HTML error page never lands in the toast.
       const serverMsg = typeof detail === "string" && detail.trim() && detail.length < 200
         && !/<[a-z!/]/i.test(detail) ? detail.trim() : null;
-      toast.error(!e?.response
+      flowError(!e?.response
         ? "No signal right now. Type the weather in below and tap Save."
         : serverMsg || "The weather service isn't answering right now. Type the weather in below and tap Save.");
     } finally { setBusy(null); }
@@ -8983,7 +8994,7 @@ function FlowNotesSheet({ open, id, report, onClose, reload, locked, lockedReaso
   if (!open) return null;
   const reasonOk = !locked || isFlowReasonValid(lockedReason);
   const save = async () => {
-    if (!reasonOk) { toast.error(lockedReasonMissingText(report?.status)); return; }
+    if (!reasonOk) { flowError(lockedReasonMissingText(report?.status)); return; }
     setBusy(true);
     try {
       const res = await api.patch(`/daily-reports/${id}`, {
@@ -9002,7 +9013,7 @@ function FlowNotesSheet({ open, id, report, onClose, reload, locked, lockedReaso
       await reload();
       onClose();
     } catch (e) {
-      toast.error(lockedSaveErrorText(e, "The daily notes"));
+      flowSaveError(lockedSaveErrorText(e, "The daily notes"));
     } finally { setBusy(false); }
   };
   return (
@@ -9112,11 +9123,11 @@ function FlowCoordForm({ id, project, activity, reportDate, locked, lockedReason
 
   const save = async () => {
     if (busy) return;
-    if (!summary.trim()) return toast.error("Summary is required");
-    if (!party.trim()) return toast.error("Other party name is required");
-    if (topic === "other" && !topicOther.trim()) return toast.error("Describe the topic");
+    if (!summary.trim()) return flowError("Summary is required");
+    if (!party.trim()) return flowError("Other party name is required");
+    if (topic === "other" && !topicOther.trim()) return flowError("Describe the topic");
     if (locked && !isAddReasonValid(lockedReason)) {
-      return toast.error("Enter the edit reason at the top of the activity screen first.");
+      return flowError("Enter the edit reason at the top of the activity screen first.");
     }
     setBusy(true);
     try {
@@ -9140,7 +9151,7 @@ function FlowCoordForm({ id, project, activity, reportDate, locked, lockedReason
       flowSavedToast(res, "Coordination event logged");
       onSaved();
     } catch (e) {
-      if (!handleLockedAddError(e, "coordination")) toast.error(formatErr(e, "Log coordination event"));
+      if (!handleLockedAddError(e, "coordination")) flowSaveError(formatErr(e, "Log coordination event"));
     } finally { setBusy(false); }
   };
 

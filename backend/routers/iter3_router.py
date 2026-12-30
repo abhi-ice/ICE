@@ -99,6 +99,9 @@ async def create_markup(payload: DrawingMarkupCreate, ctx: dict = Depends(requir
 @router.get("/drawing-revisions/{rev_id}/markups", response_model=list[DrawingMarkup])
 async def list_markups(rev_id: str, page_number: Optional[int] = None, ctx: dict = Depends(require_tenant)):
     db = get_db()
+    # Unknown or another company's drawing revision: 404.
+    from services.parent_lookup import require_parent
+    await require_parent(ctx, "drawing_revisions", rev_id, "Drawing revision not found", db=db)
     f = tenant_filter(ctx["tenant_id"], {"drawing_revision_id": rev_id})
     if page_number is not None:
         f["page_number"] = page_number

@@ -182,12 +182,19 @@ html[data-theme="dark"] .drgx, html.dark .drgx{
 .drgx .chiprow{display:flex;flex-wrap:wrap;gap:10px;padding-top:2px}
 .drgx .crewchip{display:inline-flex;align-items:center;gap:10px;border:1px solid var(--border);
   background:var(--surface-2);border-radius:var(--radius-pill);padding:8px 8px 8px 16px;
-  font-size:15px;font-weight:600;min-height:44px}
+  font-size:15px;font-weight:600;min-height:44px;
+  /* 12/30/2026: a chip with worker names stays inside the card (it ran
+     under the row's Add button and made the page scroll sideways). */
+  max-width:100%;min-width:0;box-sizing:border-box}
+.drgx .arow > .rc{min-width:0}
 .drgx .crewchip .cx{border:0;background:var(--cx-bg);border-radius:50%;width:30px;height:30px;line-height:1;
   font-size:15px;color:var(--muted);display:grid;place-items:center}
 .drgx .crewchip .cx:hover{color:var(--blocker-fg);background:var(--cx-bg-h)}
 .drgx .crewchip .crewedit{border:0;background:transparent;padding:0;font:inherit;color:inherit;
-  text-align:left;cursor:pointer;min-width:0;min-height:28px;overflow-wrap:anywhere}
+  text-align:left;cursor:pointer;min-width:0;min-height:28px;overflow-wrap:anywhere;
+  /* wraps inside the chip: the app-wide rule keeps button text on one line */
+  white-space:normal;flex:1 1 auto}
+.drgx .crewchip .cx{flex:none}
 .drgx .crewchip .crewedit:hover{text-decoration:underline}
 .drgx .crewchip .crewmissing{color:var(--blocker-fg);font-weight:600}
 /* 12/10/2026: crews changed on this device while offline, until they sync */

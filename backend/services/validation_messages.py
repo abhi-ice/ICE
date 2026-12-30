@@ -1,5 +1,197 @@
-"""The one-line `detail` of a 422 from request validation (server.py)."""
+"""The one-line `detail` of a 422 from request validation (server.py).
+
+Regression 12/30/2026: messages name fields the way a site user knows them
+("Amount", "High temperature"), not by their stored names ("Amount usd",
+"Weather temp high f"), and limits read plainly ("Delay days can't be
+negative.", "Amount can be at most $10,000,000,000."). The generic edit and
+the assistant's edit tool use the same wording (services/generic_edit_rules.py).
+"""
 from __future__ import annotations
+
+# Plain names for stored field names that don't read well on their own.
+# Anything not listed is worded from the stored name (see field_label).
+FIELD_LABELS = {
+    "amount_usd": "Amount",
+    "time_extension_days": "Time extension",
+    "delay_days": "Delay days",
+    "weather_temp_high_f": "High temperature",
+    "weather_temp_low_f": "Low temperature",
+    "weather_precipitation_in": "Rain",
+    "weather_wind_mph": "Wind",
+    "weather_conditions": "Weather",
+    "noise_complaints_count": "Noise complaints",
+    "dust_violations_count": "Dust violations",
+    "contract_value_usd": "Contract value",
+    "contract_days": "Contract days",
+    "hourly_burdened_cost": "Hourly cost",
+    "hourly_rate": "Hourly rate",
+    "daily_rate": "Daily rate",
+    "monthly_rate": "Monthly rate",
+    "base_rate_usd": "Base rate",
+    "prevailing_wage_rate_usd": "Prevailing wage rate",
+    "bid_amount_usd": "Bid amount",
+    "actual_cost_usd": "Actual cost",
+    "cost_impact_estimated_usd": "Estimated cost impact",
+    "time_impact_estimated_days": "Estimated time impact",
+    "estimated_cost_impact": "Estimated cost impact",
+    "actual_cost_impact": "Actual cost impact",
+    "estimated_time_impact_days": "Estimated time impact",
+    "actual_time_impact_days": "Actual time impact",
+    "rework_duration_days": "Rework days",
+    "rework_actual_days": "Actual rework days",
+    "target_size": "Crew size",
+    "default_headcount": "Usual number of workers",
+    "headcount": "Workers",
+    "hours_per_person": "Hours",
+    "crew_count": "Workers",
+    "hours_worked": "Hours worked",
+    "delay_minutes": "Delay minutes",
+    "weather_impact_minutes": "Weather minutes",
+    "production_impact_hours": "Lost production hours",
+    "pct_complete": "Percent complete",
+    "pct_complete_start_of_day": "Start-of-day percent complete",
+    "pct_complete_end_of_day": "End-of-day percent complete",
+    "submittal_review_sla_days": "Submittal review days",
+    "crit_tf_threshold": "Critical float limit",
+    "floor_height_ft": "Floor height (feet)",
+    "elevation_z_ft": "Elevation (feet)",
+    "gross_area_sqft": "Area (square feet)",
+    "area_sqft": "Area (square feet)",
+    "project_id": "Project",
+    "daily_report_id": "Daily report",
+    "parent_daily_report_id": "Daily report",
+    "schedule_activity_id": "Activity",
+    "location_id": "Location",
+    "report_date": "Report date",
+    "po_number": "Purchase order number",
+}
+
+# Fields that hold dollars: their limits are shown with a "$".
+MONEY_FIELDS = frozenset({
+    "amount_usd", "contract_value_usd", "hourly_burdened_cost", "hourly_rate",
+    "daily_rate", "monthly_rate", "base_rate_usd", "prevailing_wage_rate_usd",
+    "bid_amount_usd", "actual_cost_usd", "cost_impact_estimated_usd",
+    "estimated_cost_impact", "actual_cost_impact",
+})
+
+# Stored-name endings that are only units; dropped from the plain name.
+_UNIT_SUFFIXES = ("_usd", "_id", "_f", "_in", "_mph", "_count", "_sqft", "_ft")
+# Short forms that should be spelled out.
+_WORDS = {"qc": "quality", "rfi": "request for information", "pct": "percent",
+          "sla": "review", "po": "purchase order", "tf": "float",
+          "dr": "daily report", "wi": "field issue", "co": "change order",
+          "qty": "quantity", "num": "number"}
+
+
+def _field_name(loc) -> str:
+    names = [str(p) for p in (loc or ()) if p not in ("body", "query", "path")
+             and not isinstance(p, int)]
+    return names[-1] if names else ""
+
+
+def field_label(name_or_loc) -> str:
+    """Plain name for a field: "amount_usd" (or ("body", "amount_usd")) ->
+    "Amount"; an unlisted name is worded from the stored name without its
+    unit ending ("procurement_lead_time_days" -> "Procurement lead time days")."""
+    name = name_or_loc if isinstance(name_or_loc, str) else _field_name(name_or_loc)
+    if not name:
+        return "This entry"
+    if name in FIELD_LABELS:
+        return FIELD_LABELS[name]
+    base = name
+    for suffix in _UNIT_SUFFIXES:
+        if base.endswith(suffix) and len(base) > len(suffix):
+            base = base[: -len(suffix)]
+            break
+    words = " ".join(_WORDS.get(w.lower(), w) for w in base.replace("_", " ").split())
+    return (words[:1].upper() + words[1:]) if words else "This entry"
+
+
+def format_limit(value, *, money: bool = False) -> str:
+    """10000000000 -> "10,000,000,000" ("$10,000,000,000" for money);
+    0.0 -> "0"; 2.5 -> "2.5"; negative money -> "-$5"."""
+    try:
+        num = float(value)
+    except (TypeError, ValueError):
+        return str(value)
+    neg = num < 0
+    num = abs(num)
+    text = f"{int(num):,}" if num == int(num) else f"{num:,.2f}".rstrip("0").rstrip(".")
+    if money:
+        text = "$" + text
+    return ("-" + text) if neg else text
+
+
+def plain_validation_message(e: dict) -> str:
+    """One validation error as a sentence a site user can read
+    (2026-11-30; field names and limits made plain 12/30/2026). A message
+    our own checks wrote (pydantic "value_error" or "plain_message") is
+    shown as written; common built-in errors are reworded; anything else is
+    "<plain field name>: this value isn't accepted"."""
+    typ = str(e.get("type") or "")
+    msg = str(e.get("msg") or "invalid")
+    ctx = e.get("ctx") or {}
+    name = _field_name(e.get("loc"))
+    label = field_label(name)
+    money = name in MONEY_FIELDS
+    if typ == "plain_message":
+        return msg
+    if typ.startswith("value_error") or typ == "assertion_error":
+        for prefix in ("Value error, ", "Assertion failed, "):
+            if msg.startswith(prefix):
+                msg = msg[len(prefix):]
+        return msg
+    if typ == "missing":
+        return f"{label} is required."
+    if typ == "extra_forbidden":
+        return f"{label} can't be saved here."
+    if typ == "greater_than_equal" and "ge" in ctx:
+        try:
+            if float(ctx["ge"]) == 0:
+                return f"{label} can't be negative."
+        except (TypeError, ValueError):
+            pass
+        return f"{label} can't be less than {format_limit(ctx['ge'], money=money)}."
+    if typ == "greater_than" and "gt" in ctx:
+        return f"{label} must be more than {format_limit(ctx['gt'], money=money)}."
+    if typ == "less_than_equal" and "le" in ctx:
+        return f"{label} can be at most {format_limit(ctx['le'], money=money)}."
+    if typ == "less_than" and "lt" in ctx:
+        return f"{label} must be less than {format_limit(ctx['lt'], money=money)}."
+    if typ == "string_too_short" and "min_length" in ctx:
+        return f"{label} is too short (at least {ctx['min_length']} characters)."
+    if typ == "string_too_long" and "max_length" in ctx:
+        return f"{label} is too long (at most {ctx['max_length']} characters)."
+    if typ == "too_short" and "min_length" in ctx:
+        return f"{label}: pick at least {ctx['min_length']}."
+    if typ == "too_long" and "max_length" in ctx:
+        return f"{label}: pick at most {ctx['max_length']}."
+    if typ in ("date_from_datetime_parsing", "date_parsing", "date_type",
+               "date_from_datetime_inexact"):
+        return f"{label} must be a valid date (MM/DD/YYYY)."
+    if typ in ("datetime_parsing", "datetime_from_date_parsing", "datetime_type",
+               "time_parsing", "time_type"):
+        return f"{label} must be a valid date and time."
+    if typ in ("url_parsing", "url_type", "url_scheme"):
+        return f"{label} must be a web address."
+    if typ in ("uuid_parsing", "uuid_type"):
+        return f"{label} isn't a valid id. Reload the page and try again."
+    if typ == "int_from_float":
+        if name.endswith("_days"):
+            return f"{label} must be a whole number of days."
+        return f"{label} must be a whole number."
+    if typ in ("finite_number", "float_parsing", "int_parsing", "float_type",
+               "int_type", "int_parsing_size"):
+        return f"{label} must be a number."
+    if typ in ("bool_parsing", "bool_type"):
+        return f"{label} must be yes or no."
+    if typ == "string_type":
+        return f"{label} must be text."
+    if typ in ("literal_error", "enum"):
+        return f"{label}: pick one of the listed choices."
+    if typ in ("list_type", "dict_type", "model_type", "model_attributes_type"):
+        return f"{label} isn't in the expected form. Reload the page and try again."
+    return f"{label}: this value isn't accepted."
 
 
 def validation_detail(errors) -> str:
@@ -7,29 +199,25 @@ def validation_detail(errors) -> str:
     their message for the user (type "plain_message", e.g. crew workers and
     hours, 12/09/2026) are shown as is; a field the server does not accept
     (usually an older copy of the app still open after a release) asks for a
-    reload; anything else is "field: message"."""
+    reload; anything else is worded by plain_validation_message."""
     msgs: list[str] = []
     for e in errors or ():
         loc = e.get("loc") or ()
-        # Strip the conventional 'body' prefix on body-validation errors.
-        path_parts = [str(p) for p in loc if p not in ("body", "query", "path")]
-        path = ".".join(path_parts) if path_parts else "(root)"
-        msg = e.get("msg") or "invalid"
         etype = e.get("type")
         if etype == "plain_message":
-            text = msg
+            text = e.get("msg") or "invalid"
         elif etype == "extra_forbidden":
             text = ("This screen sent information the server does not "
-                    f"accept ({path}). Reload the page to get the latest "
-                    "version of the app, then try again.")
+                    f"accept ({field_label(loc).lower()}). Reload the page to get "
+                    "the latest version of the app, then try again.")
         elif etype == "string_too_long":
             # 12/10/2026: plain wording for text past its limit.
             limit = (e.get("ctx") or {}).get("max_length")
-            name = (path_parts[-1] if path_parts else "text").replace("_", " ")
+            name = field_label(loc).lower() if _field_name(loc) else "text"
             text = (f"The {name} is too long" +
                     (f" (at most {limit} characters)." if limit else "."))
         else:
-            text = f"{path}: {msg}"
+            text = plain_validation_message(e)
         if text not in msgs:
             msgs.append(text)
     return "; ".join(msgs) if msgs else "Validation failed"

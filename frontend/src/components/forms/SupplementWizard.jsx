@@ -19,6 +19,7 @@ import api from "../../lib/api";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "../ui/dialog";
 import { toast } from "../ui/sonner";
 import FieldLabel from "./FieldLabel";
+import { formatDateDisplay } from "../../lib/dateUtil";
 
 const FACT_TYPES = [
   { value: "delay",          label: "Delay",          endpoint: "/delays",          requireDescr: true },
@@ -64,7 +65,7 @@ export default function SupplementWizard({
       toast.error("Supplement reason required (5+ chars)"); return;
     }
     if (!pickedIds.length) {
-      toast.error("Pick at least one affected activity from the parent DR"); return;
+      toast.error("Pick at least one affected activity from the original daily report"); return;
     }
     if (cfg.requireDescr && !description.trim()) {
       toast.error("Describe what happened"); return;
@@ -85,7 +86,7 @@ export default function SupplementWizard({
         .map((id) => parentActivities.find((a) => a.id === id)?.schedule_activity_id)
         .filter(Boolean);
       if (!linkedTaskIds.length) {
-        toast.error("None of the picked DR rows resolve to a master schedule task.");
+        toast.error("None of the picked rows are linked to an activity in the schedule.");
         setBusy(false);
         return;
       }
@@ -126,16 +127,16 @@ export default function SupplementWizard({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-w-lg">
         <DialogHeader>
-          <DialogTitle>File supplement to DR {parentDailyReport?.report_date}</DialogTitle>
+          <DialogTitle>File a supplement to the daily report of {parentDailyReport?.report_date ? formatDateDisplay(parentDailyReport.report_date) : ""}</DialogTitle>
         </DialogHeader>
         <div className="space-y-3 text-sm">
           <div className="bg-amber-50 border-l-4 border-amber-400 p-3 text-xs text-amber-900 flex gap-2">
             <AlertTriangle className="h-4 w-4 flex-shrink-0 mt-0.5" />
             <div>
-              <strong>Filing as supplement.</strong> This DR was submitted on
-              {" "}{parentDailyReport?.report_date}. New facts can't modify the
-              original record. Your entry will be filed against today's DR but
-              appear on the parent DR's appendix and in the chronological TIA.
+              <strong>Filing as supplement.</strong> This daily report was submitted on
+              {" "}{formatDateDisplay(parentDailyReport?.report_date)}. New facts can't modify the
+              original record. Your entry will be filed on today's daily report but
+              appear on the original report's appendix and in the time impact analysis.
             </div>
           </div>
 
@@ -151,7 +152,7 @@ export default function SupplementWizard({
               <div>
                 <FieldLabel required className="text-xs text-slate-500">Reason this is filed late</FieldLabel>
                 <textarea data-testid="supplement-reason" rows={3} value={reason} onChange={(e) => setReason(e.target.value)}
-                  placeholder="e.g. sub provided rework photos this morning; original DR was already submitted"
+                  placeholder="e.g. sub provided rework photos this morning; original report was already submitted"
                   className="block w-full px-2 py-1 rounded border border-slate-300 text-sm" />
               </div>
               <div className="flex justify-end">
@@ -166,11 +167,11 @@ export default function SupplementWizard({
           {step === 2 && (
             <>
               <div className="text-xs text-slate-500">
-                Pick affected activities from the parent DR ({parentDailyReport?.report_date}):
+                Pick affected activities from the original daily report ({formatDateDisplay(parentDailyReport?.report_date)}):
               </div>
               {!parentActivities.length ? (
                 <div className="text-amber-700 bg-amber-50 border border-amber-200 rounded p-2 text-xs">
-                  Parent DR has no activity rows. Cannot file a supplement against it.
+                  The original daily report has no activity rows, so a supplement can't be filed against it.
                 </div>
               ) : (
                 <div className="max-h-64 overflow-auto border border-slate-200 rounded">

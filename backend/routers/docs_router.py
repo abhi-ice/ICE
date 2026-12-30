@@ -714,6 +714,9 @@ async def create_work_item_link(payload: WorkItemLinkCreate, ctx: dict = Depends
 @router.get("/work-items/{work_item_id}/links", response_model=list[WorkItemLink])
 async def list_work_item_links(work_item_id: str, ctx: dict = Depends(require_tenant)):
     db = get_db()
+    # Unknown or another company's field issue: 404 like every record page.
+    from services.parent_lookup import require_parent
+    await require_parent(ctx, "work_items", work_item_id, "Field issue not found", db=db)
     docs = await db.work_item_links.find(
         tenant_filter(ctx["tenant_id"], {"work_item_id": work_item_id}), {"_id": 0},
     ).to_list(500)
@@ -791,6 +794,9 @@ async def list_specs(project_id: str, ctx: dict = Depends(require_tenant)):
 @router.get("/specs/{spec_id}/sections", response_model=list[SpecSection])
 async def list_spec_sections(spec_id: str, ctx: dict = Depends(require_tenant)):
     db = get_db()
+    # Unknown or another company's specification: 404.
+    from services.parent_lookup import require_parent
+    await require_parent(ctx, "project_specs", spec_id, "Specification not found", db=db)
     docs = await db.spec_sections.find(
         tenant_filter(ctx["tenant_id"], {"project_spec_id": spec_id}), {"_id": 0},
     ).sort("section_code", 1).to_list(2000)

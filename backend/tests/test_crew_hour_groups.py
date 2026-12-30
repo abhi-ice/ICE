@@ -144,7 +144,8 @@ def test_unknown_field_asks_for_a_reload(client):
     r = _add(client, {"headcount": 2, "total_hours": 16})
     assert r.status_code == 422
     d = r.json()["detail"]
-    assert "Reload the page" in d and "total_hours" in d
+    # 12/30/2026: the field is named in plain words, not by its stored name.
+    assert "Reload the page" in d and "(total hours)" in d and "total_hours" not in d
 
 
 def test_edit_switches_between_simple_and_mixed(client, db):

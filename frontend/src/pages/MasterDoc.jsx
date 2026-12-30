@@ -6,27 +6,53 @@ import api from "../lib/api";
 import { useProjects } from "../lib/projects";
 import { Button } from "../components/ui/button";
 import { toast } from "../components/ui/sonner";
+import { useRolePermissions } from "../lib/rolePermissions";
+import { serverReason } from "../lib/serverReason";
 
 const CONSTRUCTION_TYPES = [
-  { id: "new_construction", label: "New construction", desc: "Greenfield/groundbreak. AI sequences foundation→shell→MEP→finishes." },
-  { id: "renovation", label: "Renovation", desc: "Occupied building. AI emphasizes phasing, dust barriers, after-hours noisy work." },
-  { id: "tenant_improvement", label: "Tenant improvement", desc: "Base building operational. Coordinate with landlord; lobby/elevator restrictions." },
-  { id: "infrastructure", label: "Infrastructure", desc: "Civil/heavy work. Permits dominate; weather impact severe; ROW/utility-locate hard constraints." },
+  { id: "new_construction", label: "New construction", desc: "Building from the ground up. Work runs foundation, then shell, then mechanical, electrical and plumbing, then finishes." },
+  { id: "renovation", label: "Renovation", desc: "Occupied building. Phasing, dust barriers and after-hours noisy work matter most." },
+  { id: "tenant_improvement", label: "Tenant improvement", desc: "The base building stays open. Coordinate with the landlord; lobby and elevator limits apply." },
+  { id: "infrastructure", label: "Infrastructure", desc: "Civil and heavy work. Permits drive the schedule, weather hits hard, and right-of-way and utility locates are firm limits." },
 ];
 
-const DELIVERY = ["design_bid_build", "design_build", "cmar", "ipd", "task_order"];
-const SECURITY = ["public", "fouo", "secret", "ts"];
-const SKETCH_REVIEW = ["over_the_shoulder", "formal_submittal", "rfi_based"];
+// Stored values stay as they are; people see the plain names.
+const DELIVERY = [
+  { value: "design_bid_build", label: "Design-bid-build" },
+  { value: "design_build", label: "Design-build" },
+  { value: "cmar", label: "Construction manager at risk" },
+  { value: "ipd", label: "Integrated project delivery" },
+  { value: "task_order", label: "Task order" },
+];
+const SECURITY = [
+  { value: "public", label: "Public" },
+  { value: "fouo", label: "For official use only" },
+  { value: "secret", label: "Secret" },
+  { value: "ts", label: "Top secret" },
+];
+const SKETCH_REVIEW = [
+  { value: "over_the_shoulder", label: "Over the shoulder" },
+  { value: "formal_submittal", label: "Formal submittal" },
+  { value: "rfi_based", label: "Through RFIs" },
+];
 
 export default function MasterDoc() {
   const { activeId, projects } = useProjects();
   const [doc, setDoc] = useState(null);
   const [busy, setBusy] = useState(false);
+  const [loadError, setLoadError] = useState("");
   const project = projects.find((p) => p.id === activeId);
+  // Only an admin, project manager or project executive may change the
+  // master doc (server: iter7_router upsert_master_doc, ensure_manager).
+  // Everyone else reads it.
+  const { canEditMasterDoc: canEdit } = useRolePermissions();
 
   useEffect(() => {
     if (!activeId) return;
-    api.get(`/projects/${activeId}/master-doc`).then(({ data }) => setDoc({ ...data, project_id: activeId }));
+    setLoadError("");
+    api.get(`/projects/${activeId}/master-doc`)
+      .then(({ data }) => setDoc({ ...data, project_id: activeId }))
+      .catch((e) => setLoadError(serverReason(e, "The master doc could not be loaded. Reload the page to try again.")));
   }, [activeId]);
 
   const save = async () => {
@@ -36,13 +62,17 @@ export default function MasterDoc() {
       // company and last-saved stamps on a saved one); never send them back.
       const { _default, id, tenant_id, updated_at, updated_by, ...body } = doc || {};
       await api.put(`/projects/${activeId}/master-doc`, body);
-      toast.success("Master doc saved — AI agents will use this on next call");
+      toast.success("Master doc saved. The assistant will use it from now on.");
     } catch (e) {
-      toast.error(e.response?.data?.detail?.[0]?.msg || "Save failed");
+      toast.error(serverReason(e, "The master doc was not saved. Try again."));
     } finally { setBusy(false); }
   };
 
-  if (!doc) return <div className="text-sm text-slate-500">Loading…</div>;
+  if (!doc) {
+    return loadError
+      ? <div data-testid="md-load-error" className="text-sm text-rose-700">{loadError}</div>
+      : <div className="text-sm text-slate-500">Loading…</div>;
+  }
 
   const update = (k, v) => setDoc({ ...doc, [k]: v });
   const toggleConstraint = (s) => {
@@ -65,14 +95,22 @@ export default function MasterDoc() {
             <Building2 className="h-5 w-5 text-blue-600" />
             <h1 className="text-2xl font-semibold tracking-tight">Project master doc</h1>
           </div>
-          <p className="text-sm text-slate-500 page-desc">{project?.name} — drives project-type gating for every AI agent.</p>
+          <p className="text-sm text-slate-500 page-desc">{project?.name}. The kind of project and its site conditions, used by the assistant when it makes suggestions.</p>
         </div>
         {/* pt.40: page-header primary -> sbtn-md (32px). */}
-        <button data-testid="md-save" onClick={save} disabled={busy} className="sbtn sbtn-md sbtn-primary">
-          <Save /> {busy ? "Saving…" : "Save"}
-        </button>
+        {canEdit ? (
+          <button data-testid="md-save" onClick={save} disabled={busy} className="sbtn sbtn-md sbtn-primary">
+            <Save /> {busy ? "Saving…" : "Save"}
+          </button>
+        ) : (
+          <span data-testid="md-read-only" className="text-xs text-slate-500">
+            Only an admin, project manager or project executive can change the master doc.
+          </span>
+        )}
       </div>
 
+      {/* Read-only roles see the same page with every control switched off. */}
+      <fieldset disabled={!canEdit} data-testid="md-fields" className="space-y-4 min-w-0">
       <div className="surface p-4 space-y-3">
         <div className="text-xs font-semibold text-slate-500 tracking-wider">Construction type</div>
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
@@ -100,19 +138,19 @@ export default function MasterDoc() {
           <div>
             <label className="field-label">Delivery method</label>
             <select data-testid="md-delivery" value={doc.delivery_method} onChange={(e) => update("delivery_method", e.target.value)} className="w-full h-9 px-2 rounded border border-slate-200 text-sm">
-              {DELIVERY.map((d) => <option key={d} value={d}>{d.replace(/_/g, " ")}</option>)}
+              {DELIVERY.map((d) => <option key={d.value} value={d.value}>{d.label}</option>)}
             </select>
           </div>
           <div>
             <label className="field-label">Sketch review</label>
             <select data-testid="md-sketch" value={doc.sketch_review_method} onChange={(e) => update("sketch_review_method", e.target.value)} className="w-full h-9 px-2 rounded border border-slate-200 text-sm">
-              {SKETCH_REVIEW.map((d) => <option key={d} value={d}>{d.replace(/_/g, " ")}</option>)}
+              {SKETCH_REVIEW.map((d) => <option key={d.value} value={d.value}>{d.label}</option>)}
             </select>
           </div>
           <div>
-            <label className="field-label">Govt security level</label>
+            <label className="field-label">Government security level</label>
             <select data-testid="md-security" value={doc.govt_security_level} onChange={(e) => update("govt_security_level", e.target.value)} className="w-full h-9 px-2 rounded border border-slate-200 text-sm">
-              {SECURITY.map((d) => <option key={d} value={d}>{d.toUpperCase()}</option>)}
+              {SECURITY.map((d) => <option key={d.value} value={d.value}>{d.label}</option>)}
             </select>
           </div>
         </div>
@@ -138,7 +176,7 @@ export default function MasterDoc() {
       </div>
 
       <div className="surface p-4 space-y-3">
-        <div className="text-xs font-semibold text-slate-500 tracking-wider">Site constraints (chips)</div>
+        <div className="text-xs font-semibold text-slate-500 tracking-wider">Site constraints</div>
         <div className="flex flex-wrap gap-2">
           {COMMON_CONSTRAINTS.map((c) => {
             const on = (doc.site_constraints || []).includes(c);
@@ -158,10 +196,12 @@ export default function MasterDoc() {
         <textarea data-testid="md-notes" value={doc.notes || ""} onChange={(e) => update("notes", e.target.value)} className="w-full h-20 p-2 rounded border border-slate-200 text-sm" placeholder="e.g. coordinate roof crane with adjacent fire-station ladder access…" />
       </div>
 
+      </fieldset>
+
       <div className="bg-amber-50 border border-amber-200 rounded p-3 text-xs flex items-start gap-2">
         <Wand2 className="h-4 w-4 text-amber-600 mt-0.5" />
         <div>
-          <b>How AI agents use this:</b> on every recovery / RFI-drafter / copilot call, this doc is prepended as context. Renovation projects get phasing-aware suggestions; new-construction projects get foundation-out sequencing; occupied buildings get noise/dust constraints folded into recommendations.
+          <b>How the assistant uses this:</b> every time it suggests a recovery plan, drafts an RFI or answers a question, it reads this page first. Renovation projects get suggestions that respect phasing; new construction gets foundation-up sequencing; occupied buildings get noise and dust limits built into its advice.
         </div>
       </div>
     </div>

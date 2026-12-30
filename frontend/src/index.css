@@ -5567,3 +5567,25 @@ html[data-theme="dark"] .copilot-artifact-preview {
   [data-testid="save-state-phone"] .save-state-long { display: none; }
   [data-testid="save-state-phone"] .save-state-tiny { display: inline; }
 }
+
+/* Top bar on a small desktop window (regression 12/23/2026: at 1024x768
+   the bar was 17 px wider than the window, the account menu was cut off
+   and every page scrolled sideways). The search narrows down to 150 px
+   instead of keeping a fixed 280 px, and the save status stays on one line,
+   cut short with "..." below 1280 px. Phones (below 768 px) hide the
+   search slot, so they are unchanged. */
+.topbar-search-slot {
+    flex: 0 1 280px;
+    min-width: 150px;
+}
+.topbar-search-slot > .v4-topbar-search {
+    width: 100%;
+    flex: 1 1 auto;
+    min-width: 0;
+}
+.v4-save-state .save-state-text {
+    min-width: 0;
+}
+@media (max-width: 1279.98px) {
+    .v4-save-state .save-state-text { max-width: 11rem; }
+}

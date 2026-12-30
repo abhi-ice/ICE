@@ -13,6 +13,8 @@ import { localTodayISO, localISODate } from "../lib/dateUtil";
 import { useProjects } from "../lib/projects";
 import { toast } from "../components/ui/sonner";
 import FieldLabel from "../components/forms/FieldLabel";
+import { useRolePermissions } from "../lib/rolePermissions";
+import { serverReason, serverReasonAsync } from "../lib/serverReason";
 
 function isoToday() { return localTodayISO(); }
 
@@ -46,6 +48,9 @@ export default function TIAGenerator() {
   // complete or failed. The pollRef cleanup runs on unmount or when
   // a new generation kicks off.
   const pollRef = useRef(null);
+  // The server refuses a new analysis from the viewer (tia_router
+  // kick_off_generation); the viewer still reads past ones.
+  const { canGenerateTimeImpactAnalysis: canGenerate } = useRolePermissions();
 
   // Refresh start when project changes (NTP-driven default).
   useEffect(() => { if (proj) setStart(isoFromNTPOrYearAgo(proj)); }, [proj?.id]);
@@ -62,15 +67,15 @@ export default function TIAGenerator() {
           clearInterval(pollRef.current); pollRef.current = null;
           setGenerating(false);
           if (row.status === "complete") {
-            toast.success(`TIA generated (${row.total_evidence_items || 0} evidence items)`);
+            toast.success(`Time impact analysis ready (${row.total_evidence_items || 0} evidence items)`);
           } else {
-            toast.error(`TIA generation failed: ${row.failure_reason || row.error || "unknown"}`);
+            toast.error(`The time impact analysis could not be made: ${row.failure_reason || row.error || "no reason was given"}`);
           }
         }
       } catch (e) {
         clearInterval(pollRef.current); pollRef.current = null;
         setGenerating(false);
-        toast.error("TIA polling failed: " + (e.response?.data?.detail || e.message));
+        toast.error(serverReason(e, "Lost track of the time impact analysis. Open Generation history to see whether it finished."));
       }
     }, 5000);
   };
@@ -93,16 +98,18 @@ export default function TIAGenerator() {
       setLatest(row);
       // 202 path -- backend handed off to BackgroundTask. Poll until done.
       if (row?.status === "pending" || row?.status === "running") {
-        toast.info(`Generating TIA in background (~${row.estimated_evidence_count || "?"} items)…`);
+        toast.info(row.estimated_evidence_count
+          ? `Making the time impact analysis (about ${row.estimated_evidence_count} items). This can take a minute.`
+          : "Making the time impact analysis. This can take a minute.");
         startPolling(row.id);
         return;
       }
       // Sync path -- complete inline.
       setGenerating(false);
-      toast.success(`TIA generated (${row?.total_evidence_items || 0} evidence items)`);
+      toast.success(`Time impact analysis ready (${row?.total_evidence_items || 0} evidence items)`);
     } catch (e) {
       setGenerating(false);
-      toast.error(e.response?.data?.detail || "TIA generation failed");
+      toast.error(serverReason(e, "The time impact analysis could not be made. Try again."));
     }
   };
 
@@ -118,11 +125,11 @@ export default function TIAGenerator() {
       a.click();
       URL.revokeObjectURL(url);
     } catch (e) {
-      toast.error(e.response?.data?.detail || "Download failed");
+      toast.error(await serverReasonAsync(e, "The download did not work. Try again."));
     }
   };
 
-  if (!activeId) return <div className="text-sm text-slate-500">Pick a project to generate a TIA.</div>;
+  if (!activeId) return <div className="text-sm text-slate-500">Pick a project to see its time impact analyses.</div>;
 
   return (
     /* pt.35: dropped outer p-6 -- AppLayout main already pads p-6. */
@@ -159,30 +166,36 @@ export default function TIAGenerator() {
               className="block w-full h-9 px-2 rounded border border-slate-300 text-sm" />
           </div>
           <div>
-            <FieldLabel optional className="text-xs text-slate-500">Cause class</FieldLabel>
+            <FieldLabel optional className="text-xs text-slate-500">Cause</FieldLabel>
             <select data-testid="tia-cause" value={causeClass} onChange={(e) => setCauseClass(e.target.value)}
               className="block w-full h-9 px-2 rounded border border-slate-300 text-sm bg-white">
               <option value="">(any)</option>
-              {CAUSE_CLASSES.map((c) => <option key={c} value={c}>{c}</option>)}
+              {CAUSE_CLASSES.map((c) => <option key={c} value={c}>{c.charAt(0).toUpperCase() + c.slice(1).replace(/_/g, " ")}</option>)}
             </select>
           </div>
           <div>
-            <FieldLabel optional className="text-xs text-slate-500">Zone ID</FieldLabel>
+            <FieldLabel optional className="text-xs text-slate-500">Zone</FieldLabel>
             <input data-testid="tia-zone" type="text" value={zoneId} onChange={(e) => setZoneId(e.target.value)}
               placeholder="e.g. floor-3-east" className="block w-full h-9 px-2 rounded border border-slate-300 text-sm" />
           </div>
           <div>
-            <FieldLabel optional className="text-xs text-slate-500">Gating entity ID</FieldLabel>
+            <FieldLabel optional className="text-xs text-slate-500">Only one blocking item (RFI, submittal and so on)</FieldLabel>
             <input data-testid="tia-gate" type="text" value={gatingEntityId} onChange={(e) => setGatingEntityId(e.target.value)}
-              placeholder="paste a UUID to scope" className="block w-full h-9 px-2 rounded border border-slate-300 text-sm" />
+              placeholder="Paste the item's ID" className="block w-full h-9 px-2 rounded border border-slate-300 text-sm" />
           </div>
         </div>
         <div>
+          {canGenerate ? (
           <button data-testid="tia-generate" onClick={generate} disabled={generating}
             className="h-10 px-4 rounded bg-emerald-600 text-white text-sm font-medium hover:bg-emerald-500 transition disabled:opacity-50 inline-flex items-center gap-2">
             <Sparkles className="h-4 w-4" />
-            {generating ? "Generating (this can take a minute)…" : "Generate TIA"}
+            {generating ? "Working (this can take a minute)…" : "Generate time impact analysis"}
           </button>
+          ) : (
+            <div data-testid="tia-read-only" className="text-xs text-slate-500">
+              Viewers can open past analyses from Generation history but can't make new ones.
+            </div>
+          )}
         </div>
       </div>
 

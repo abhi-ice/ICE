@@ -129,7 +129,7 @@ export default function DelayList() {
         {perms.canWriteFieldRecords && (
           <button data-testid="delays-add" onClick={startCreate} disabled={routing}
             className="sbtn sbtn-md sbtn-primary">
-            {routing ? "Opening today's DR…" : "New on today's DR"}
+            {routing ? "Opening today's report…" : "New on today's report"}
           </button>
         )}
       </div>

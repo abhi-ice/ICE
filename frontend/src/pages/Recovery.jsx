@@ -4,6 +4,9 @@ import { useProjects } from "../lib/projects";
 import { toast } from "../components/ui/sonner";
 import { Sparkles, Check, BarChart3 } from "lucide-react";
 import FieldLabel from "../components/forms/FieldLabel";
+import { useRolePermissions } from "../lib/rolePermissions";
+import { serverReason } from "../lib/serverReason";
+import { formatDateTimeDisplay } from "../lib/dateUtil";
 
 export default function Recovery() {
   const { activeId, projects } = useProjects();
@@ -14,6 +17,10 @@ export default function Recovery() {
   const [evalData, setEvalData] = useState(null);
 
   const project = projects.find((p) => p.id === activeId);
+  // Server rules: asking for suggestions is refused for the viewer
+  // (system_router ai_recovery); applying one changes the schedule, so only
+  // the schedule roles may (iter6_router apply_recovery).
+  const { canAskRecoverySuggestions: canAsk, canApplyRecoverySuggestion: canApply } = useRolePermissions();
 
   const loadHistory = () => activeId && api.get(`/ai/recovery?project_id=${activeId}`).then(({ data }) => setHistory(data));
   const loadEval = () => activeId && api.get(`/ai/recovery/eval-harness?project_id=${activeId}`).then(({ data }) => setEvalData(data));
@@ -30,10 +37,11 @@ export default function Recovery() {
     setBusy(true);
     try {
       const { data } = await api.post("/ai/recovery", { project_id: activeId, target_activity_id: target, trigger: "manual" });
-      toast.success(`Generated ${data.suggestions?.length || 0} suggestions`);
+      const n = data.suggestions?.length || 0;
+      toast.success(n === 1 ? "1 suggestion ready" : `${n} suggestions ready`);
       loadHistory();
     } catch (e) {
-      toast.error(e.response?.data?.detail || "Failed");
+      toast.error(serverReason(e, "Suggestions could not be made. Try again."));
     } finally {
       setBusy(false);
     }
@@ -42,10 +50,11 @@ export default function Recovery() {
   const apply = async (recoveryId, idx) => {
     try {
       const { data } = await api.post(`/ai/recovery/${recoveryId}/apply`, { suggestion_index: idx });
-      toast.success(`Applied: ${(data.notes || []).join(" · ")}`);
+      const notes = (data.notes || []).join(" · ");
+      toast.success(notes ? `Applied: ${notes}` : "Suggestion applied");
       loadHistory(); loadEval();
     } catch (e) {
-      toast.error(e.response?.data?.detail || "Apply failed");
+      toast.error(serverReason(e, "The suggestion was not applied. Try again."));
     }
   };
 
@@ -53,12 +62,13 @@ export default function Recovery() {
     <div data-testid="recovery-page" className="space-y-4">
       <div className="flex items-center gap-2">
         <Sparkles className="h-5 w-5 text-primary" />
-        <h1 className="text-2xl font-semibold">AI Recovery</h1>
+        <h1 className="text-2xl font-semibold">Recovery suggestions</h1>
       </div>
       <p className="text-sm text-muted-foreground page-desc">
-        {project?.name} · pick a slipping activity and let Claude (Sonnet 4.5) propose 3-5 concrete recovery actions.
+        {project?.name} · pick an activity that is slipping and the assistant suggests 3 to 5 concrete ways to recover the time.
       </p>
 
+      {canAsk ? (
       <div className="bg-card border border-border rounded-lg p-4 flex flex-wrap items-end gap-3">
         <div className="flex-1 min-w-[200px] sm:min-w-[280px]">
           <FieldLabel required className="field-label">Target activity</FieldLabel>
@@ -70,21 +80,26 @@ export default function Recovery() {
           </select>
         </div>
         <button data-testid="recovery-generate" onClick={generate} disabled={!target || busy} className="h-9 max-md:min-h-[44px] px-4 rounded bg-primary text-primary-foreground text-sm disabled:opacity-50">
-          {busy ? "Generating…" : "Generate suggestions"}
+          {busy ? "Working…" : "Get suggestions"}
         </button>
       </div>
+      ) : (
+        <div data-testid="recovery-read-only" className="text-sm text-muted-foreground">
+          Viewers can read past suggestions but can't ask for new ones.
+        </div>
+      )}
 
       {evalData && evalData.total_applied > 0 && (
         <div data-testid="recovery-eval" className="bg-card border border-border rounded-lg p-4">
           <div className="flex items-center gap-2 mb-2">
             <BarChart3 className="h-4 w-4 text-blue-600" />
-            <div className="font-medium text-sm">Eval harness — past performance</div>
+            <div className="font-medium text-sm">How past suggestions worked out</div>
           </div>
           <div className="grid grid-cols-2 md:grid-cols-4 gap-3 text-sm">
             <Stat label="Applied" value={evalData.total_applied} />
-            <Stat label="Predicted (d)" value={evalData.total_predicted_days} />
-            <Stat label="Realized (d)" value={evalData.total_realized_days} />
-            <Stat label="Score" value={evalData.accuracy_score ?? "—"} />
+            <Stat label="Days expected to recover" value={evalData.total_predicted_days} />
+            <Stat label="Days actually recovered" value={evalData.total_realized_days} />
+            <Stat label="Accuracy score" value={evalData.accuracy_score ?? "—"} />
           </div>
         </div>
       )}
@@ -93,8 +108,8 @@ export default function Recovery() {
         {history.map((h) => (
           <div key={h.id} data-testid={`recovery-card-${h.id}`} className="bg-card border border-border rounded-lg p-4">
             <div className="text-xs text-muted-foreground mb-2 flex items-center gap-2">
-              Generated {new Date(h.generated_at).toLocaleString()} • trigger: {h.trigger}
-              {h.status === "applied" && <span className="pill pill-green text-xs">applied (idx {h.chosen_suggestion_index})</span>}
+              Made {formatDateTimeDisplay(h.generated_at)} • {TRIGGER_LABEL[h.trigger] || String(h.trigger || "").replace(/_/g, " ")}
+              {h.status === "applied" && <span className="pill pill-green text-xs">Suggestion {(Number(h.chosen_suggestion_index) || 0) + 1} applied</span>}
             </div>
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
               {(h.suggestions || []).map((s, i) => {
@@ -103,15 +118,15 @@ export default function Recovery() {
                   <div key={i} data-testid={`rec-sugg-${h.id}-${i}`} className={`border rounded p-3 ${isApplied ? "bg-emerald-50 border-emerald-300" : "border-border bg-muted/30"}`}>
                     <div className="flex items-center justify-between text-xs mb-1">
                       <span className="pill pill-blue capitalize">{s.category}</span>
-                      <span className="font-mono">conf {(s.confidence ?? 0).toFixed(2)}</span>
+                      <span>Confidence {Math.round((Number(s.confidence) || 0) * 100)}%</span>
                     </div>
                     <div className="font-medium text-sm">{s.title}</div>
                     <div className="text-xs text-muted-foreground mt-1">{s.rationale}</div>
                     <div className="mt-2 grid grid-cols-1 sm:grid-cols-2 gap-1 text-xs">
-                      <div>Recover: <span className="font-mono">{s.predicted_time_recovery_days}d</span></div>
+                      <div>Recovers: <span className="font-mono">{s.predicted_time_recovery_days} days</span></div>
                       <div>Cost: <span className="font-mono">${s.predicted_cost_usd?.toLocaleString()}</span></div>
                     </div>
-                    {h.status !== "applied" && (
+                    {h.status !== "applied" && canApply && (
                       <button
                         data-testid={`rec-apply-${h.id}-${i}`}
                         onClick={() => apply(h.id, i)}
@@ -131,6 +146,12 @@ export default function Recovery() {
     </div>
   );
 }
+
+const TRIGGER_LABEL = {
+  manual: "Asked for by a person",
+  auto: "Made automatically",
+  automatic: "Made automatically",
+};
 
 const Stat = ({ label, value }) => (
   <div className="border border-slate-200 rounded p-3">

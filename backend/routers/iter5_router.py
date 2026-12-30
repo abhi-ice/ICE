@@ -25,7 +25,7 @@ from typing import Optional, Literal, List
 from pydantic import Field
 from services.anthropic_compat import LlmChat, UserMessage
 from database import get_db, tenant_filter
-from models import gen_id, utc_now, StrictModel, ReadModel
+from models import gen_id, utc_now, StrictModel, ReadModel, Money
 from auth import require_tenant, require_daily_report_writer, can_manage_project_members
 from services.project_scope import require_project, require_project_if_given
 from services.edit_permissions import ensure_can_change_draft, ensure_can_change_linked_report
@@ -167,8 +167,8 @@ class CostRateCategoryCreate(StrictModel):
     code: str
     name: str
     unit: str = "hour"  # hour|sqft|cy|lf|each
-    base_rate_usd: float
-    prevailing_wage_rate_usd: Optional[float] = None
+    base_rate_usd: Money
+    prevailing_wage_rate_usd: Optional[Money] = None
     trade_code: Optional[str] = None
     notes: Optional[str] = None
     effective_start: Optional[str] = None
@@ -214,8 +214,8 @@ async def list_rates(ctx: dict = Depends(require_tenant)):
 
 
 class CostRateUpdate(StrictModel):
-    base_rate_usd: Optional[float] = None
-    prevailing_wage_rate_usd: Optional[float] = None
+    base_rate_usd: Optional[Money] = None
+    prevailing_wage_rate_usd: Optional[Money] = None
     name: Optional[str] = None
     notes: Optional[str] = None
 
@@ -604,6 +604,9 @@ async def add_attendance(payload: AttendanceEntry, ctx: dict = Depends(require_t
 @router.get("/daily-reports/{daily_report_id}/attendance")
 async def list_attendance(daily_report_id: str, ctx: dict = Depends(require_tenant)):
     db = get_db()
+    # Unknown or another company's report: 404 like every report page.
+    from services.parent_lookup import require_parent
+    await require_parent(ctx, "daily_reports", daily_report_id, "Daily report not found", db=db)
     docs = await db.daily_report_attendance.find(
         tenant_filter(ctx["tenant_id"], {"daily_report_id": daily_report_id}), {"_id": 0},
     ).to_list(500)
@@ -690,6 +693,9 @@ async def compare_yesterday(daily_report_id: str, ctx: dict = Depends(require_te
 @router.get("/work-items/{wi_id}/history")
 async def get_wi_history(wi_id: str, ctx: dict = Depends(require_tenant)):
     db = get_db()
+    # Unknown or another company's field issue: 404 like every record page.
+    from services.parent_lookup import require_parent
+    await require_parent(ctx, "work_items", wi_id, "Field issue not found", db=db)
     docs = await db.work_item_history.find(
         tenant_filter(ctx["tenant_id"], {"work_item_id": wi_id}), {"_id": 0},
     ).sort("created_at", 1).to_list(500)
@@ -699,7 +705,7 @@ async def get_wi_history(wi_id: str, ctx: dict = Depends(require_tenant)):
 class WorkItemUpdate(StrictModel):
     status: Optional[str] = None
     closure_summary: Optional[str] = None
-    actual_cost_impact: Optional[float] = None
+    actual_cost_impact: Optional[Money] = None
     actual_time_impact_days: Optional[float] = None
     owned_by: Optional[str] = None
     target_resolution_date: Optional[str] = None
@@ -1417,7 +1423,7 @@ def marketplace_public_view(doc: dict, viewer_tenant_id: str) -> dict:
 class MarketplaceResponseCreate(StrictModel):
     posting_id: str
     message: str
-    bid_amount_usd: Optional[float] = None
+    bid_amount_usd: Optional[Money] = None
     proposed_start_date: Optional[str] = None
 
 

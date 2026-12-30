@@ -257,6 +257,9 @@ async def cascade_history(ge_id: str, limit: int = 50, ctx: dict = Depends(requi
     Useful on the GatingEntityDetail page to show how projected impact
     has evolved as the gate has stayed open."""
     db = get_db()
+    # Unknown or another company's item: 404 like every record page.
+    from services.parent_lookup import require_parent
+    await require_parent(ctx, "gating_entities", ge_id, "Not found", db=db)
     docs = await db.cascade_snapshots.find(
         tenant_filter(ctx["tenant_id"], {"gating_entity_id": ge_id}),
         {"_id": 0},

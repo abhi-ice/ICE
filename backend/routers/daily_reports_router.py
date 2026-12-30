@@ -481,6 +481,37 @@ async def _reverse_dr_schedule_effects(db, ctx: dict, dr: dict) -> dict:
     return {"reverted": reverted, "removed": removed}
 
 
+# Records that live in their own collection but can be filed on a daily
+# report. When the report is deleted they stay, with the link cleared.
+REPORT_LINKED_COLLECTIONS = ("delays", "qc_issues", "safety_events", "rfis",
+                             "deliveries", "coordination_events", "voice_annotations")
+# Fields that point at a daily report on those records.
+REPORT_LINK_FIELDS = ("daily_report_id", "parent_daily_report_id", "linked_daily_report_id")
+
+
+async def unlink_records_from_deleted_report(db, tenant_id: str, daily_report_id: str) -> dict:
+    """Clear every link to `daily_report_id` on the independent records
+    above. Returns {collection: records changed}."""
+    changed: dict = {}
+    for coll in REPORT_LINKED_COLLECTIONS:
+        n = 0
+        for field in REPORT_LINK_FIELDS:
+            res = await db[coll].update_many(
+                tenant_filter(tenant_id, {field: daily_report_id}),
+                {"$set": {field: None}},
+            )
+            n += getattr(res, "modified_count", 0) or 0
+        changed[coll] = n
+    # Late-entry activity rows filed on another report keep their row;
+    # only the pointer to the deleted report is cleared. (These rows do
+    # not carry tenant_id; the report id is unique.)
+    await db.daily_report_activities.update_many(
+        {"parent_daily_report_id": daily_report_id},
+        {"$set": {"parent_daily_report_id": None}},
+    )
+    return changed
+
+
 @router.delete("/daily-reports/{daily_report_id}", dependencies=[Depends(require_daily_report_writer)])
 async def delete_daily_report(daily_report_id: str, reason: Optional[str] = None,
                               ctx: dict = Depends(require_tenant)):
@@ -492,7 +523,8 @@ async def delete_daily_report(daily_report_id: str, reason: Optional[str] = None
       - hard delete daily_report_activities + daily_presence for this DR
       - hard delete this DR's photos (the uploads stay in the photo tray)
       - null out daily_report_id on linked field-event records (delays,
-        qc_issues, safety_events, rfis, voice_annotations) so those
+        qc_issues, safety_events, rfis, deliveries, coordination_events,
+        voice_annotations; also late entries filed against it) so those
         independent records survive but stop pointing at a ghost.
     """
     db = get_db()
@@ -532,6 +564,23 @@ async def delete_daily_report(daily_report_id: str, reason: Optional[str] = None
             record_id=p["id"], before=p, after=None,
             actor_id=ctx["user"]["id"], request_id=ctx["request_id"],
         )
+    # Attendance entries (who was on site) are part of the report like its
+    # crews (12/30/2026: they used to stay behind, pointing at nothing).
+    attendance_to_delete = await db.daily_report_attendance.find(
+        tenant_filter(ctx["tenant_id"], {"daily_report_id": daily_report_id}),
+        {"_id": 0},
+    ).to_list(None)
+    if attendance_to_delete:
+        await db.daily_report_attendance.delete_many(
+            tenant_filter(ctx["tenant_id"], {"daily_report_id": daily_report_id}),
+        )
+        for a in attendance_to_delete:
+            await write_audit(
+                tenant_id=ctx["tenant_id"], table_name="daily_report_attendance",
+                op="CASCADE_DELETE_FROM_DR",
+                record_id=a.get("id"), before=a, after=None,
+                actor_id=ctx["user"]["id"], request_id=ctx["request_id"],
+            )
 
     # Photos on this report go with it (12/24/2026): a photo row is the
     # picture's place on this report, so with no report it is useless.
@@ -560,24 +609,14 @@ async def delete_daily_report(daily_report_id: str, reason: Optional[str] = None
                     {"$set": {"status": "untagged"}},
                 )
 
-    # Null out daily_report_id on independent linked records — they live
+    # Null out the report link on independent linked records — they live
     # in their own collections and shouldn't disappear with the DR.
-    cascade_collections = ["delays", "qc_issues", "safety_events", "rfis",
-                            "voice_annotations"]
-    for coll in cascade_collections:
-        await db[coll].update_many(
-            tenant_filter(ctx["tenant_id"], {"daily_report_id": daily_report_id}),
-            {"$set": {"daily_report_id": None}},
-        )
-
-    # Bucket C3b Phase 5 — coordination_events live alongside the DR via
-    # linked_daily_report_id (set by the quick-log on the DR header). The
-    # event itself outlives the DR (it's a phone call / RFI exchange) so
-    # null the link rather than delete the row.
-    await db.coordination_events.update_many(
-        tenant_filter(ctx["tenant_id"], {"linked_daily_report_id": daily_report_id}),
-        {"$set": {"linked_daily_report_id": None}},
-    )
+    # 12/30/2026: every collection that can carry a link to a report is
+    # listed (deliveries and coordination events were missed, so they
+    # kept pointing at a report that no longer exists), and late entries
+    # filed against this report (parent_daily_report_id) are unlinked too.
+    await unlink_records_from_deleted_report(db, ctx["tenant_id"], daily_report_id)
+    cascade_collections = list(REPORT_LINKED_COLLECTIONS)
 
     affected_task_ids = reversal["reverted"]
 
@@ -613,8 +652,9 @@ async def delete_daily_report(daily_report_id: str, reason: Optional[str] = None
         actor_id=ctx["user"]["id"], request_id=ctx["request_id"],
     )
     return {"ok": True,
-            "cascade_unlinked": cascade_collections + ["coordination_events"],
+            "cascade_unlinked": cascade_collections,
             "cascade_deleted": {"daily_presence": len(presence_to_delete),
+                                "daily_report_attendance": len(attendance_to_delete),
                                 "photos": len(photos_to_delete)},
             "schedule_reverted": {"tasks_reverted": len(affected_task_ids),
                                   "unplanned_tasks_removed": len(reversal["removed"])}}
@@ -1381,6 +1421,10 @@ async def update_grid_row(row_id: str, payload: DailyReportActivityUpdate, ctx: 
         }
 
     update_doc: dict = {"$set": task_set}
+    # Set when a history-only save (a later report already holds the
+    # progress) still moved the activity's actual start, so the screen can
+    # say so instead of "records history only" (12/30/2026).
+    actual_start_moved_to: Optional[str] = None
     if history_push is not None:
         update_doc["$push"] = {"crew_assignment_history": history_push}
 
@@ -1445,6 +1489,9 @@ async def update_grid_row(row_id: str, payload: DailyReportActivityUpdate, ctx: 
         _act_before = (task_before.get("actual_start"), task_before.get("actual_finish"))
         _act = await recompute_task_actuals(db, ctx["tenant_id"], task_id)
         _actuals_moved = bool(_act) and (_act.get("actual_start"), _act.get("actual_finish")) != _act_before
+        if (progress_kept_from and _act.get("actual_start")
+                and _act.get("actual_start") != _act_before[0]):
+            actual_start_moved_to = _act.get("actual_start")
         # 0% with no actual start is "not started", never "in progress"
         # (the simple mapping above writes in_progress for any pct < 100).
         if not progress_kept_from:
@@ -1616,10 +1663,12 @@ async def update_grid_row(row_id: str, payload: DailyReportActivityUpdate, ctx: 
                     stamp = cand
             if stamp:
                 return DailyReportActivity(**{**after, "task_updated_at": stamp,
-                                              "task_progress_kept_from": progress_kept_from})
+                                              "task_progress_kept_from": progress_kept_from,
+                                              "task_actual_start_moved_to": actual_start_moved_to})
         except Exception:
             logger.warning("grid PATCH: could not read back task stamp for task %s", task_id, exc_info=True)
-    return DailyReportActivity(**{**after, "task_progress_kept_from": progress_kept_from})
+    return DailyReportActivity(**{**after, "task_progress_kept_from": progress_kept_from,
+                                  "task_actual_start_moved_to": actual_start_moved_to})
 
 
 def _parse_stamp(v):

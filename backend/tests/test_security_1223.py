@@ -107,4 +107,5 @@ def test_negative_delay_days_refused():
 def test_finite_number_wording():
     from server import plain_validation_message
     m = plain_validation_message({"type": "finite_number", "msg": "Input should be a finite number", "loc": ("body", "delay_days")})
-    assert "real number" in m and "finite" not in m
+    # 12/30/2026: plain field name and wording ("Delay days must be a number.").
+    assert m == "Delay days must be a number." and "finite" not in m

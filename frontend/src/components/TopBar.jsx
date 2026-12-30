@@ -17,6 +17,7 @@ import NotificationsBell from "./NotificationsBell";
 import GlobalSearch from "./GlobalSearch";
 import MobileSearch from "./MobileSearch";
 import { useSaveState } from "../lib/saveState";
+import { roleName } from "../lib/rolePermissions";
 
 // TopBar (2026-05-24 rev 3) — 56px height, larger search field + avatar.
 // Profile dropdown given a proper structured header card with the
@@ -71,14 +72,16 @@ export default function TopBar({ navOpen = false, onToggleNav }) {
           (one user = one tenant; switching was never wired). Replaced with
           a static org label — new orgs are not created here (sign-up is invite-only). */}
       <div data-testid="tenant-label" title={tenant?.display_name || ""}
-        className="v4-topbar-tenant max-md:hidden flex items-center gap-1.5 h-8 px-2 text-xs font-medium"
+        // 12/30/2026: hidden below 1280 px so the bar fits a 1024 px window
+        // (the company name is in the account menu as well).
+        className="v4-topbar-tenant max-xl:hidden flex items-center gap-1.5 h-8 px-2 text-xs font-medium min-w-0"
         style={{ color: "rgba(255,255,255,0.82)" }}>
         <Building2 className="h-3.5 w-3.5" style={{ opacity: 0.65 }} />
         <span className="truncate max-w-[150px]">{tenant?.display_name || "—"}</span>
       </div>
 
       <Select value={activeId || ""} onValueChange={(v) => setActiveId(v)}>
-        <SelectTrigger className="v4-topbar-select h-8 w-[230px] max-md:w-auto max-md:flex-1 max-md:min-w-0 text-xs" data-testid="project-switcher">
+        <SelectTrigger className="v4-topbar-select h-8 w-[230px] max-xl:w-[190px] md:shrink md:min-w-[120px] max-md:w-auto max-md:flex-1 max-md:min-w-0 text-xs" data-testid="project-switcher">
           <SelectValue placeholder="Project" />
         </SelectTrigger>
         <SelectContent>
@@ -105,17 +108,23 @@ export default function TopBar({ navOpen = false, onToggleNav }) {
           to HEAD for every viewport >=768px (tablet + desktop). The phone search
           entry point is the md:hidden <MobileSearch/> magnifier below. */}
       <div className="flex-1 max-md:hidden" aria-hidden="true" />
-      <div className="max-md:hidden shrink-0 flex items-center"><GlobalSearch /></div>
+      {/* 12/30/2026: the search may narrow (to 150 px) on a small desktop
+          window instead of pushing the account menu off screen. */}
+      <div className="topbar-search-slot max-md:hidden flex items-center">
+        <GlobalSearch />
+      </div>
       <div className="flex-1 max-md:hidden" aria-hidden="true" />
 
-      <div className="flex items-center gap-2.5">
+      <div className="flex items-center gap-2.5 shrink-0">
         {/* v4: save-state indicator (12/10/2026: real state — saving,
             waiting to sync, offline, or a change that was not saved;
             lib/saveState). */}
-        <div className={`v4-save-state is-${saveState.tone} hidden lg:inline-flex max-lg:!hidden`}
-          title={saveState.title} data-testid="save-state" role="status" aria-live="polite">
-          <span className="dot"></span>
-          <span>{saveState.text}</span>
+        <div className={`v4-save-state is-${saveState.tone} hidden lg:inline-flex max-lg:!hidden whitespace-nowrap`}
+          title={saveState.title ? `${saveState.text}. ${saveState.title}` : saveState.text} data-testid="save-state" role="status" aria-live="polite">
+          <span className="dot shrink-0"></span>
+          {/* One line, cut short with "…" on a small desktop window (the
+              full text is still read out to screen readers). */}
+          <span className="save-state-text truncate">{saveState.text}</span>
         </div>
         {/* 12/11/2026 (QA m11): below 1024 px the label above is hidden, so
             phones never saw that changes were waiting to sync. A compact
@@ -140,11 +149,12 @@ export default function TopBar({ navOpen = false, onToggleNav }) {
           onClick={toggleTheme}
           className="v4-theme-toggle"
           title={theme === "dark" ? "Switch to light theme" : "Switch to dark theme"}
+          aria-label={theme === "dark" ? "Switch to light theme" : "Switch to dark theme"}
         >
           {theme === "dark"
             ? <Sun className="h-3.5 w-3.5" strokeWidth={2} />
             : <Moon className="h-3.5 w-3.5" strokeWidth={2} />}
-          <span className="hidden md:inline">{theme === "dark" ? "Light" : "Dark"}</span>
+          <span className="hidden xl:inline">{theme === "dark" ? "Light" : "Dark"}</span>
         </button>
 
         <MobileSearch />
@@ -172,9 +182,12 @@ export default function TopBar({ navOpen = false, onToggleNav }) {
               <div className="min-w-0 flex-1">
                 <div className="text-sm font-semibold text-foreground truncate">{user?.full_name}</div>
                 <div className="text-xs text-muted-foreground truncate mt-0.5">{user?.email}</div>
+                {tenant?.display_name && (
+                  <div data-testid="topbar-menu-company" className="text-xs text-muted-foreground truncate mt-0.5">{tenant.display_name}</div>
+                )}
                 {user?.role && (
                   <span className="inline-flex items-center mt-2 px-2 py-0.5 rounded-full text-[10px] font-medium bg-[#10b981]/15 text-[#34D399] border border-[#10b981]/30">
-                    {user.role}
+                    {roleName(user.role)}
                   </span>
                 )}
               </div>

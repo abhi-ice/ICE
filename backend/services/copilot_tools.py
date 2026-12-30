@@ -2460,6 +2460,21 @@ async def _tool_update_entity(ctx: dict, args: dict) -> dict:
         denied = await _delete_own_refusal(ctx, et, coll_name, target_id)
         if denied:
             return denied
+    # 12/30/2026: same rules as the generic edit (services/generic_edit_rules.py):
+    # moving a record to another daily report is for an admin or a project
+    # manager only, and numbers follow the create / update form rules.
+    from fastapi import HTTPException
+    from services.generic_edit_rules import (
+        ASSISTANT_ENTITY_TO_CRUD, check_number_fields, check_report_link_change,
+    )
+    before_row = await coll.find_one(
+        tenant_filter(ctx["tenant_id"], {"id": target_id}), {"_id": 0})
+    try:
+        if before_row is not None:
+            await check_report_link_change(ctx, before_row, fields, db=db)
+        fields = check_number_fields(ASSISTANT_ENTITY_TO_CRUD.get(et, et), fields)
+    except HTTPException as e:
+        return {"error": f"Not done: {e.detail}"}
     fields["updated_at"] = utc_now().isoformat()
     fields["updated_by"] = ctx["user"]["id"]
     res = await coll.update_one(

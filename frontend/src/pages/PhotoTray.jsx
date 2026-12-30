@@ -19,6 +19,8 @@ import { formatDateDisplay, localISODate } from "../lib/dateUtil";
 import { confirmAction } from "../lib/confirmAction";
 import { deleteWithUndo } from "../lib/deleteWithUndo";
 import PageHelp from "../components/PageHelp";
+import { useRolePermissions } from "../lib/rolePermissions";
+import { serverReason } from "../lib/serverReason";
 import {
   MAX_BATCH_PHOTOS, classifyPhotoError, failureReason, failedText, trayResultText,
   trayUploadOutcome, guardLeavePage,
@@ -54,6 +56,10 @@ export default function PhotoTray() {
   const [openDetail, setOpenDetail] = useState(null);
   const [openWizard, setOpenWizard] = useState(false);
   const [uploading, setUploading] = useState(false);
+  // Adding, tagging, archiving and deleting tray photos are daily report
+  // writer actions on the server (photo_tray_router,
+  // require_daily_report_writer); read-only roles only look.
+  const { canWriteFieldRecords: canChange } = useRolePermissions();
 
   const load = useCallback(async () => {
     if (!activeId) { setRows([]); return; }
@@ -144,7 +150,7 @@ export default function PhotoTray() {
         try {
           await api.post(`/photo-tray/${id}/archive`);
           load();
-        } catch (e) { toast.error(e.response?.data?.detail || "Archive failed"); }
+        } catch (e) { toast.error(serverReason(e, "The photo was not archived. Try again.")); }
       },
     });
   };
@@ -163,7 +169,7 @@ export default function PhotoTray() {
     // confirm step.
     const ok = await confirmAction({
       title: "Delete this photo?",
-      message: "This cannot be undone. If it's already tagged to a daily report, delete it from the DR instead so the audit chain stays intact.",
+      message: "This cannot be undone. If it's already tagged to a daily report, delete it from the daily report instead so the audit chain stays intact.",
       confirmText: "Delete photo",
       icon: "trash",
     });
@@ -172,7 +178,7 @@ export default function PhotoTray() {
       await api.delete(`/photo-tray/${id}`);
       load();
     } catch (e) {
-      toast.error(e.response?.data?.detail || "Delete failed");
+      toast.error(serverReason(e, "The photo was not deleted. Try again."));
     }
   };
 
@@ -193,10 +199,10 @@ export default function PhotoTray() {
             <PageHelp title="Photo tray rules">
               Tray entries are <b>untagged or partially-tagged photos</b> — staging before
               they belong to a daily report. Tag a photo to an event from here to commit
-              it to that DR.
+              it to that daily report.
               <br/><br/>
               <b>Once tagged</b>, the photo leaves the tray automatically (planned in the
-              photo-lifecycle rewrite). To delete a tagged photo, go to the DR or Photos
+              photo-lifecycle rewrite). To delete a tagged photo, go to the daily report or the Photos
               page — the audit chain captures the reason.
               <br/><br/>
               <b>Archive</b> hides a tray entry from the default view without deleting
@@ -204,9 +210,10 @@ export default function PhotoTray() {
             </PageHelp>
           </h1>
           <span className="text-xs text-slate-400 ml-2 max-md:hidden">
-            Untagged + partially-tagged staging. Tag to events from here.
+            Photos not yet filed on a daily report. Tag them to an event from here.
           </span>
         </div>
+        {canChange && (
         <div className="flex items-center gap-2">
           <label data-testid="photo-tray-upload" className="block" aria-disabled={uploading || undefined}>
             <span className={`sbtn sbtn-md sbtn-primary ${uploading ? "cursor-wait opacity-70" : "cursor-pointer"}`}>
@@ -216,6 +223,7 @@ export default function PhotoTray() {
               disabled={uploading} data-testid="tray-upload-input" />
           </label>
         </div>
+        )}
       </header>
 
       <div className="bg-white border border-slate-200 rounded p-3 mb-4 flex items-end gap-3 flex-wrap">
@@ -262,7 +270,9 @@ export default function PhotoTray() {
         <div className="text-sm text-slate-500">Loading…</div>
       ) : !rows.length ? (
         <div className="text-sm text-slate-500 border border-dashed border-slate-300 rounded p-8 text-center">
-          No photos in tray. Upload one with the button above, or take photos from the daily report page.
+          {canChange
+            ? "No photos in the tray. Upload one with the button above, or take photos from the daily report page."
+            : "No photos in the tray."}
         </div>
       ) : (
         <div className="grid grid-cols-3 sm:grid-cols-5 md:grid-cols-6 lg:grid-cols-8 gap-2">
@@ -277,6 +287,7 @@ export default function PhotoTray() {
         <DialogContent className="max-w-2xl">
           <DialogHeader><DialogTitle>Tray photo</DialogTitle></DialogHeader>
           {openDetail && <DetailContent row={openDetail}
+            canChange={canChange}
             onTagClick={() => setOpenWizard(true)}
             onArchive={() => { archive(openDetail.id); setOpenDetail(null); }}
             onDelete={() => { remove(openDetail.id); setOpenDetail(null); }} />}
@@ -284,7 +295,7 @@ export default function PhotoTray() {
       </Dialog>
 
       {/* Tag wizard */}
-      {openDetail && (
+      {openDetail && canChange && (
         <TagWizard open={openWizard} onOpenChange={setOpenWizard}
           tray={openDetail} projectId={activeId}
           onTagged={() => { load(); setOpenDetail(null); }} />
@@ -326,7 +337,7 @@ function TrayCard({ row, onClick }) {
   );
 }
 
-function DetailContent({ row, onTagClick, onArchive, onDelete }) {
+function DetailContent({ row, canChange = true, onTagClick, onArchive, onDelete }) {
   const [src, setSrc] = useState(null);
   const [tags, setTags] = useState([]);
   useEffect(() => {
@@ -349,10 +360,10 @@ function DetailContent({ row, onTagClick, onArchive, onDelete }) {
         <div><span className="text-slate-500 uppercase text-xs max-md:normal-case">Source:</span> {SOURCE_LABELS[row.capture_source] || row.capture_source}</div>
         <div><span className="text-slate-500 uppercase text-xs max-md:normal-case">Status:</span> {STATUS_LABELS[row.status]?.label}</div>
         <div><span className="text-slate-500 uppercase text-xs max-md:normal-case">Uploaded:</span> {new Date(row.uploaded_at).toLocaleString()}</div>
-        {row.exif_taken_at && <div><span className="text-slate-500 uppercase text-xs max-md:normal-case">EXIF taken:</span> {new Date(row.exif_taken_at).toLocaleString()}</div>}
+        {row.exif_taken_at && <div><span className="text-slate-500 uppercase text-xs max-md:normal-case">Taken:</span> {new Date(row.exif_taken_at).toLocaleString()}</div>}
         <div><span className="text-slate-500 uppercase text-xs max-md:normal-case">Size:</span> {row.width}×{row.height} · {Math.round((row.file_size_bytes || 0) / 1024)} KB</div>
-        {row.phash && <div><span className="text-slate-500 uppercase text-xs max-md:normal-case">pHash:</span> <span className="font-mono max-md:break-all">{row.phash}</span></div>}
-        {row.sha256 && <div className="col-span-2"><span className="text-slate-500 uppercase text-xs max-md:normal-case">SHA-256:</span> <span className="font-mono text-xs max-md:break-all">{row.sha256}</span></div>}
+        {row.phash && <div><span className="text-slate-500 uppercase text-xs max-md:normal-case">Look-alike check code:</span> <span className="font-mono max-md:break-all">{row.phash}</span></div>}
+        {row.sha256 && <div className="col-span-2"><span className="text-slate-500 uppercase text-xs max-md:normal-case">File fingerprint:</span> <span className="font-mono text-xs max-md:break-all">{row.sha256}</span></div>}
       </div>
 
       {tags.length > 0 && (
@@ -362,13 +373,14 @@ function DetailContent({ row, onTagClick, onArchive, onDelete }) {
             {tags.map((t) => (
               <li key={t.id} className="flex items-center gap-2">
                 <Check className="h-3 w-3 text-emerald-600" />
-                <span className="font-mono text-xs">DR {(t.daily_report_id || "").slice(0, 8)}</span>
+                <span className="text-xs">{t.report_date ? `Daily report ${formatDateDisplay(t.report_date)}` : "Filed on a daily report"}</span>
               </li>
             ))}
           </ul>
         </div>
       )}
 
+      {canChange && (
       <div className="flex justify-between gap-2 pt-3 border-t border-slate-100">
         <div className="flex gap-2">
           {/* Delete = hard remove (mistake uploads). Only allowed while
@@ -391,6 +403,7 @@ function DetailContent({ row, onTagClick, onArchive, onDelete }) {
           <Check className="h-3.5 w-3.5" /> Tag to event
         </button>
       </div>
+      )}
     </div>
   );
 }
