@@ -12,6 +12,47 @@ import { getUser } from "../lib/auth";
 import { formatDateDisplay } from "../lib/dateUtil";
 import { confirmAction } from "../lib/confirmAction";
 import BackButton from "../components/BackButton";
+import { roleOf } from "../lib/rolePermissions";
+
+// Mirrors the server download rule (backend tia_router _can_download):
+// privileged work product (the default when the flag is missing) may be
+// downloaded only by an admin or the person who generated it; once an
+// admin unflags it, everyone on the project may download.
+export function canDownloadTimeImpactAnalysis(doc, user) {
+  if (!doc) return false;
+  // Same test as the server: only a missing flag counts as privileged.
+  if (doc.counsel_privileged_work_product !== undefined && !doc.counsel_privileged_work_product) return true;
+  if (roleOf(user) === "admin") return true;
+  return !!user?.id && doc.generated_by_user_id === user.id;
+}
+
+function humanize(code) {
+  const t = String(code || "").replace(/_/g, " ").trim();
+  return t ? t.charAt(0).toUpperCase() + t.slice(1) : "";
+}
+
+// Plain-language summary of the filters a generation used
+// (was raw JSON, regression 12/30/2026).
+export function describeTiaFilters(filters) {
+  const f = filters || {};
+  const parts = [];
+  if (f.cause_class) parts.push(`Cause: ${humanize(f.cause_class)}`);
+  if (f.zone_id) parts.push(`Zone: ${f.zone_id}`);
+  if (f.gating_entity_id) parts.push("Limited to one gating item");
+  Object.keys(f).forEach((k) => {
+    if (["cause_class", "zone_id", "gating_entity_id"].includes(k)) return;
+    const v = f[k];
+    if (v === null || v === undefined || v === "") return;
+    parts.push(`${humanize(k)}: ${typeof v === "object" ? "set" : v}`);
+  });
+  return parts.join(", ");
+}
+
+/** A person's name from the record's user_names map, else a plain fallback. */
+export function personName(doc, userId) {
+  const n = userId && doc?.user_names?.[userId];
+  return n || "A team member";
+}
 
 export default function TIAGenerationDetail() {
   const { id } = useParams();
@@ -56,7 +97,7 @@ export default function TIAGenerationDetail() {
     // destructive in the sense that it tightens access — danger=false
     // gets the neutral icon and primary button instead of red.
     const ok = await confirmAction({
-      title: "Reflag this TIA as privileged?",
+      title: "Mark this time impact analysis as privileged again?",
       message: "Downloads will be restricted to the generator and admins again.",
       confirmText: "Reflag as privileged",
       danger: false,
@@ -91,6 +132,8 @@ export default function TIAGenerationDetail() {
 
   if (loading) return <div className="text-sm text-slate-500">Loading…</div>;
   if (!doc) return <div className="text-sm text-slate-500">Generation not found.</div>;
+  // The server treats a missing flag as privileged (older records).
+  const privileged = doc.counsel_privileged_work_product === undefined || !!doc.counsel_privileged_work_product;
 
   return (
     /* pt.36: dropped p-6 -- AppLayout main already pads p-6. */
@@ -98,18 +141,18 @@ export default function TIAGenerationDetail() {
       {/* pt.37: Option E back-button pill. */}
       <div className="mb-3"><BackButton to="/tia/history" label="History" /></div>
       <header className="mb-4 flex items-center justify-between">
-        <h1 className="text-xl font-semibold text-slate-800">TIA generation detail</h1>
+        <h1 className="text-xl font-semibold text-slate-800">Time impact analysis detail</h1>
         <div className="flex items-center gap-2">
-          {doc.counsel_privileged_work_product
+          {privileged
             ? <span className="inline-flex items-center gap-1 text-xs text-amber-700 bg-amber-100 px-2 py-1 rounded"><ShieldAlert className="h-3 w-3" /> Privileged work product</span>
             : <span className="inline-flex items-center gap-1 text-xs text-slate-500 bg-slate-100 px-2 py-1 rounded"><ShieldOff className="h-3 w-3" /> Open</span>}
-          {isAdmin && doc.counsel_privileged_work_product && (
+          {isAdmin && privileged && (
             <button data-testid="tia-unflag-privilege" onClick={() => setUnflagOpen(true)}
               className="h-7 px-2 rounded bg-rose-600 text-white text-xs hover:bg-rose-700 inline-flex items-center gap-1">
               <ShieldOff className="h-3 w-3" /> Unflag privilege
             </button>
           )}
-          {isAdmin && !doc.counsel_privileged_work_product && (
+          {isAdmin && !privileged && (
             <button data-testid="tia-reflag-privilege" onClick={reflag}
               className="h-7 px-2 rounded bg-amber-600 text-white text-xs hover:bg-amber-700 inline-flex items-center gap-1">
               <ShieldAlert className="h-3 w-3" /> Reflag privilege
@@ -118,10 +161,10 @@ export default function TIAGenerationDetail() {
         </div>
       </header>
 
-      {!doc.counsel_privileged_work_product && doc.privilege_unflagged_at && (
+      {!privileged && doc.privilege_unflagged_at && (
         <div className="bg-slate-50 border-l-4 border-slate-400 p-3 rounded mb-4 text-xs text-slate-600">
           Privilege unflagged on <strong>{new Date(doc.privilege_unflagged_at).toLocaleString()}</strong>
-          {doc.privilege_unflagged_by && <> by user <span className="font-mono">{(doc.privilege_unflagged_by || "").slice(0, 8)}</span></>}
+          {doc.privilege_unflagged_by && <> by <strong>{personName(doc, doc.privilege_unflagged_by)}</strong></>}
           {doc.privilege_unflag_reason && <>. Reason: <em>"{doc.privilege_unflag_reason}"</em></>}
         </div>
       )}
@@ -131,7 +174,7 @@ export default function TIAGenerationDetail() {
           <DialogHeader><DialogTitle>Unflag counsel privilege</DialogTitle></DialogHeader>
           <div className="space-y-3 text-sm">
             <p className="text-slate-700">
-              Unflagging removes the access restriction on this TIA. <strong>All project members will be able to download
+              Unflagging removes the access restriction on this time impact analysis. <strong>All project members will be able to download
               the JSON, Word doc, and evidence index PDF.</strong>
             </p>
             <p className="text-amber-700 bg-amber-50 border border-amber-200 rounded p-2 text-xs">
@@ -161,7 +204,7 @@ export default function TIAGenerationDetail() {
         <div><span className="text-slate-500 text-xs">Status:</span> {doc.status}</div>
         {doc.error && <div className="text-rose-600 text-xs">{doc.error}</div>}
         {Object.keys(doc.filters_applied || {}).length > 0 && (
-          <div><span className="text-slate-500 text-xs">Filters:</span> <span className="font-mono text-xs">{JSON.stringify(doc.filters_applied)}</span></div>
+          <div><span className="text-slate-500 text-xs">Filters:</span> <span className="text-xs" data-testid="tia-detail-filters">{describeTiaFilters(doc.filters_applied)}</span></div>
         )}
       </div>
 
@@ -174,7 +217,17 @@ export default function TIAGenerationDetail() {
         <Stat n={doc.total_evidence_items} label="Total evidence items" />
       </div>
 
-      {doc.status === "complete" && (
+      {doc.status === "complete" && !canDownloadTimeImpactAnalysis(doc, me) && (
+        <div className="bg-white border border-slate-200 rounded p-4 mb-4" data-testid="tia-detail-download-refused">
+          <h2 className="text-sm font-medium text-slate-700 mb-1">Downloads</h2>
+          <p className="text-xs text-slate-600">
+            This analysis is marked as privileged work product. Only the person who generated it
+            or an admin can download it. Ask an admin to remove the privilege flag if you need a copy.
+          </p>
+        </div>
+      )}
+
+      {doc.status === "complete" && canDownloadTimeImpactAnalysis(doc, me) && (
         <div className="bg-white border border-slate-200 rounded p-4 mb-4">
           <h2 className="text-sm font-medium text-slate-700 mb-3">Downloads</h2>
           <div className="flex items-center gap-2 flex-wrap">
@@ -215,7 +268,7 @@ export default function TIAGenerationDetail() {
                 <tr key={i} data-testid={`download-log-${i}`}>
                   <td className="p-1">{new Date(d.downloaded_at).toLocaleString()}</td>
                   <td className="p-1 uppercase">{d.format}</td>
-                  <td className="p-1 font-mono text-xs">{(d.downloaded_by_user_id || "").slice(0, 8)}</td>
+                  <td className="p-1 text-xs">{personName(doc, d.downloaded_by_user_id)}</td>
                   <td className="p-1">{d.privilege_state_at_download ? "privileged" : "open"}</td>
                 </tr>
               ))}

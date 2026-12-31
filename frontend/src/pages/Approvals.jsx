@@ -149,7 +149,7 @@ function ApprovalsList() {
 // =====================================================================
 const ENTITY_LABELS = {
   daily_report: "Daily report",
-  daily_report_activity: "DR activity",
+  daily_report_activity: "Daily report activity",
   delay: "Delay",
   rfi: "RFI",
   qc_issue: "QC issue",

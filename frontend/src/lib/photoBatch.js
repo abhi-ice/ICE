@@ -151,6 +151,32 @@ function joinParts(parts) {
   return `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}`;
 }
 
+function escapeRegExp(t) {
+  return String(t).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/**
+ * The reason for one refused file, without the file's name when the reason
+ * already quotes it (regression 12/30/2026: '"a.txt" is not a photo' was
+ * shown inside 'a.txt could not be added (...)', naming the file twice).
+ * A reason that opens with a quoted name or "This file" + verb becomes
+ * "it ..."; the file's own name elsewhere in the reason becomes "this file".
+ * Same idea as photoRefusalText in lib/drPhotoQueue (which also hides the
+ * internal upload name); kept here so this module stays dependency-free.
+ */
+export function reasonWithoutName(name, reason) {
+  let s = String(reason == null ? "" : reason).trim();
+  if (!s) return s;
+  s = s.replace(/^(?:["\u201c][^"\u201d]{1,300}["\u201d]|this file)\s+(?=(?:is|was|has|could|can)\b)/i, "it ");
+  const n = String(name || "").trim();
+  if (n.length >= 3) {
+    const q = escapeRegExp(n);
+    s = s.replace(new RegExp(`["\u201c]${q}["\u201d]`, "g"), "this file");
+    s = s.replace(new RegExp(`(^|[^A-Za-z0-9_.-])${q}(?![A-Za-z0-9_-])`, "g"), "$1this file");
+  }
+  return s;
+}
+
 /**
  * The error line for files that failed. failed: [{ name, reason, retry }].
  * Names every file (the first few, then "and N more"), and only invites a
@@ -158,10 +184,11 @@ function joinParts(parts) {
  */
 export function failedText(failed, { verb = "added", retryHint = "Press Save to try" } = {}) {
   if (!failed || !failed.length) return null;
-  const shown = failed.slice(0, 3).map((f) => `${f.name || "photo"} (${f.reason})`);
+  const why = (f) => reasonWithoutName(f.name, f.reason).replace(/\.\s*$/, "");
+  const shown = failed.slice(0, 3).map((f) => `${f.name || "photo"} (${why(f)})`);
   const more = failed.length > 3 ? ` and ${failed.length - 3} more` : "";
   const lead = failed.length === 1
-    ? `${failed[0].name || "A photo"} could not be ${verb} (${failed[0].reason}).`
+    ? `${failed[0].name || "A photo"} could not be ${verb} (${why(failed[0])}).`
     : `${failed.length} photos could not be ${verb}: ${shown.join(", ")}${more}.`;
   const retryable = failed.filter((f) => f.retry).length;
   if (!retryHint || !retryable) return lead;

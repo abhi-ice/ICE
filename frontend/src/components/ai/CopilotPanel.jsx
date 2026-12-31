@@ -380,7 +380,7 @@ p{margin:0 0 8px;line-height:1.45;}</style></head>
         </div>
         {activeDrId && (
           <span data-testid="copilot-dr-scope" className="copilot-scope-pill" title="Active Daily Report in scope">
-            <FileSpreadsheet className="h-3 w-3" /> DR scope
+            <FileSpreadsheet className="h-3 w-3" /> Daily report scope
           </span>
         )}
         {thread.length > 1 && (
@@ -584,7 +584,7 @@ p{margin:0 0 8px;line-height:1.45;}</style></head>
           {activeDrId && (
             <>
               <span className="copilot-input-hint-sep">·</span>
-              <span className="copilot-input-hint-scope">DR context attached</span>
+              <span className="copilot-input-hint-scope">Daily report context attached</span>
             </>
           )}
         </div>

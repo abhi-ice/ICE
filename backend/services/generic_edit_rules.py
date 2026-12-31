@@ -20,6 +20,13 @@ that the dedicated routes use. Two gaps came from that:
    company and be on the record's project. The website never sends these
    fields in a generic edit (its forms only send their own boxes), so no
    screen is affected.
+
+3. Text length (regression 12/31/2026). A daily report note of about 4 MB
+   ran the search indexer out of memory. check_number_fields also refuses
+   text longer than the form allows for that field (the create / update
+   model's limit, e.g. 20,000 characters for notes and descriptions,
+   models.LONG_TEXT_MAX), and any text longer than LONG_TEXT_MAX in a field
+   the forms don't know, so the limit can't be skipped through these saves.
 """
 from __future__ import annotations
 
@@ -104,6 +111,29 @@ def _adapter_for(model, field_name: str) -> Optional[TypeAdapter]:
     return TypeAdapter(ann, config=ConfigDict(allow_inf_nan=False))
 
 
+def _max_text_length(model, field_name: str) -> Optional[int]:
+    """The form's character limit for a text field, if it has one."""
+    info = model.model_fields.get(field_name)
+    if info is None:
+        return None
+    for meta in info.metadata:
+        limit = getattr(meta, "max_length", None)
+        if isinstance(limit, int):
+            return limit
+    return None
+
+
+def _text_limit_for(entity: str, field_name: str) -> int:
+    """Character limit for a text field in the generic edit: the create /
+    update model's own limit when it has one, else models.LONG_TEXT_MAX."""
+    from models import LONG_TEXT_MAX
+    for model in _entity_models().get(entity, ()):
+        if field_name in model.model_fields:
+            limit = _max_text_length(model, field_name)
+            return limit if limit is not None else LONG_TEXT_MAX
+    return LONG_TEXT_MAX
+
+
 def _rule_for(entity: str, field_name: str) -> Optional[TypeAdapter]:
     for model in _entity_models().get(entity, ()):
         if field_name in model.model_fields:
@@ -118,16 +148,29 @@ class InvalidNumberError(HTTPException):
         super().__init__(422, message)
 
 
-def check_number_fields(entity: str, fields: dict) -> dict:
+def check_number_fields(entity: str, fields: dict, before: Optional[dict] = None) -> dict:
     """Check every number field in `fields` against the create / update
-    model rules for this kind of record. Returns the fields with numbers in
+    model rules for this kind of record, and every text field against its
+    character limit (see 3. above). Returns the fields with numbers in
     their stored form ("5" -> 5); an empty box ("" or null) clears the
     value, as before. Raises InvalidNumberError (422) with a plain message
-    naming the field."""
+    naming the field. `before` is the stored record: text that is sent
+    back unchanged is never refused, so a record saved before the limit
+    existed can still be edited."""
     from services.validation_messages import plain_validation_message
     out = dict(fields)
     problems: list[str] = []
     for key, value in fields.items():
+        if isinstance(value, str):
+            limit = _text_limit_for(entity, key)
+            if len(value) > limit and not (
+                    isinstance(before, dict) and before.get(key) == value):
+                text = plain_validation_message({
+                    "type": "string_too_long", "loc": ("body", key),
+                    "ctx": {"max_length": limit}})
+                if text not in problems:
+                    problems.append(text)
+                continue
         adapter = _rule_for(entity, key)
         if adapter is None:
             continue

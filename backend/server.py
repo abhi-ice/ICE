@@ -1250,11 +1250,6 @@ app.add_middleware(WriteFreezeMiddleware)
 from services.body_limit import BodySizeLimitMiddleware  # noqa: E402
 app.add_middleware(BodySizeLimitMiddleware)
 
-# Content-Security-Policy on every data answer (services/security_headers.py,
-# 12/23/2026 security review).
-from services.security_headers import SecurityHeadersMiddleware  # noqa: E402
-app.add_middleware(SecurityHeadersMiddleware)
-
 app.add_middleware(
     CORSMiddleware,
     allow_credentials=True,
@@ -1263,3 +1258,11 @@ app.add_middleware(
     allow_headers=["*"],
     expose_headers=["set-cookie"],
 )
+
+# Content-Security-Policy on every data answer (services/security_headers.py,
+# 12/23/2026 security review). Added AFTER the CORS middleware so it runs
+# outside it (the last one added runs first): CORS answers browser pre-check
+# (OPTIONS) requests by itself, and those answers carried no policy until
+# 12/31/2026. It only adds a header, so CORS behaves exactly as before.
+from services.security_headers import SecurityHeadersMiddleware  # noqa: E402
+app.add_middleware(SecurityHeadersMiddleware)

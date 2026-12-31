@@ -1,7 +1,7 @@
 import {
   listNames, serverText, classifyPhotoError, failureReason, stoppedBatchText, LOCKED_NOW_TEXT,
   tagOutcome, dialogResultText, failedText, trayUploadOutcome, trayResultText, guardLeavePage,
-  MAX_BATCH_PHOTOS,
+  MAX_BATCH_PHOTOS, reasonWithoutName,
 } from "./photoBatch";
 
 const resp = (status, detail) => ({ response: { status, data: { detail } } });
@@ -112,6 +112,32 @@ describe("failedText", () => {
     ]);
     expect(t).toMatch(/Press Save to try the one that failed because of the connection or the server again\.$/);
     expect(t).not.toMatch(/\.\./);
+  });
+});
+
+describe("refused files are named once (regression 12/30/2026)", () => {
+  test("a reason that quotes the file name is not repeated", () => {
+    expect(failedText([{ name: "a.txt", reason: "\"a.txt\" is not a photo. Pick a JPEG, PNG or HEIC picture.", retry: false }],
+      { verb: "uploaded", retryHint: "Upload" }))
+      .toBe("a.txt could not be uploaded (it is not a photo. Pick a JPEG, PNG or HEIC picture).");
+  });
+  test("a list of refused files names each file once", () => {
+    const t = failedText([
+      { name: "a.txt", reason: "\"a.txt\" is not a photo", retry: false },
+      { name: "b.pdf", reason: "\u201cb.pdf\u201d is not a photo", retry: false },
+    ]);
+    expect(t).toBe("2 photos could not be added: a.txt (it is not a photo), b.pdf (it is not a photo).");
+    expect(t.match(/a\.txt/g)).toHaveLength(1);
+  });
+  test("reasonWithoutName", () => {
+    expect(reasonWithoutName("a.txt", "This file is not a photo.")).toBe("it is not a photo.");
+    expect(reasonWithoutName("roof.jpg", "Could not read roof.jpg right now")).toBe("Could not read this file right now");
+    expect(reasonWithoutName("roof.jpg", "the server quoted \"roof.jpg\" twice")).toBe("the server quoted this file twice");
+    expect(reasonWithoutName("roof.jpg", "the connection dropped")).toBe("the connection dropped");
+    expect(reasonWithoutName("a(1).jpg", "\"a(1).jpg\" is too large")).toBe("it is too large");
+    expect(reasonWithoutName("x.jpg", null)).toBe("");
+    // A different file's name inside a longer word is left alone.
+    expect(reasonWithoutName("of.jpg", "a copy of roof.jpg exists")).toBe("a copy of roof.jpg exists");
   });
 });
 

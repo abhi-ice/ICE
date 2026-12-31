@@ -30,6 +30,16 @@ from services.search.types import (
 
 # Notes longer than this (about 1,500 tokens) are split into several chunks.
 MAX_BODY_CHARS = 6000
+# Regression 12/31/2026: a daily report note of about 4 MB was accepted, and
+# the indexer (which runs inside the website's server) cut it into ~700
+# pieces, copying the rest of the text at every cut, until the server ran
+# out of memory and restarted. One field adds at most MAX_FIELD_CHARS to the
+# index and one record's split body at most MAX_RECORD_CHARS (10 pieces).
+# The forms now refuse text over 20,000 characters (models.LongText), so
+# these limits only matter for records saved before that; text under them
+# is indexed exactly as before.
+MAX_FIELD_CHARS = 60_000
+MAX_RECORD_CHARS = 60_000
 
 # The note the server writes on presence rows it creates by itself from the
 # activity grid's crew dropdown (routers/daily_reports_router.py:1436). It is
@@ -81,10 +91,17 @@ def _meaningful(v: Any) -> bool:
 
 
 def _text(v: Any) -> str:
-    """Scrubbed, whitespace-collapsed text, or '' when it says nothing."""
+    """Scrubbed, whitespace-collapsed text, or '' when it says nothing.
+    At most MAX_FIELD_CHARS characters (longer text is cut before the
+    scrubbing so a huge note costs no more than a long one)."""
+    if isinstance(v, str) and len(v) > 2 * MAX_FIELD_CHARS:
+        v = v[: 2 * MAX_FIELD_CHARS]  # room for whitespace clean() removes
     if not _meaningful(v):
         return ""
-    return _scrub(clean(v))
+    t = clean(v)
+    if len(t) > MAX_FIELD_CHARS:
+        t = t[:MAX_FIELD_CHARS]
+    return _scrub(t)
 
 
 def _labelled(label: str, v: Any) -> str:
@@ -135,8 +152,12 @@ def _report_url(report_id: Optional[str], event_id: Any = None, event_type: Opti
 
 
 def _split(body: str, limit: int = MAX_BODY_CHARS) -> list[str]:
-    """Split long text on '[Voice intake' markers, then paragraphs, then hard."""
+    """Split long text on '[Voice intake' markers, then paragraphs, then hard.
+    Only the first MAX_RECORD_CHARS characters are used, and a huge
+    paragraph is cut by position (no copy of the rest at every cut)."""
     body = body.strip()
+    if len(body) > MAX_RECORD_CHARS:
+        body = body[:MAX_RECORD_CHARS].rstrip()
     if len(body) <= limit:
         return [body] if body else []
     parts = re.split(r"(?=\[Voice intake)", body)
@@ -148,12 +169,15 @@ def _split(body: str, limit: int = MAX_BODY_CHARS) -> list[str]:
         p = p.strip()
         if not p:
             continue
-        while len(p) > limit:  # a single huge paragraph: cut it
+        if len(p) > limit:  # a single huge paragraph: cut it
             if cur:
                 pieces.append(cur)
                 cur = ""
-            pieces.append(p[:limit])
-            p = p[limit:]
+            start = 0
+            while len(p) - start > limit:
+                pieces.append(p[start:start + limit])
+                start += limit
+            p = p[start:]
         if cur and len(cur) + 2 + len(p) > limit:
             pieces.append(cur)
             cur = p

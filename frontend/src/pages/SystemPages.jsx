@@ -44,13 +44,13 @@ const AUDIT_OP_GROUPS = [
            "PHOTO_TRAY_ARCHIVE"],
   },
   {
-    label: "QC + cascade",
+    label: "Quality control + cascade",
     ops: ["QC_REWORK_DELAY_CREATED", "QC_REWORK_OUTCOME_RECORDED",
            "QC_REWORK_CASCADE_FAILED", "CASCADE_RECOMPUTE_BATCH",
            "GATING_ENTITY_DELETE"],
   },
   {
-    label: "RBAC (project membership)",
+    label: "Project membership",
     ops: ["PROJECT_MEMBER_ADDED", "PROJECT_MEMBER_REMOVED",
            "PROJECT_MEMBER_ROLE_CHANGED", "PROJECT_MEMBER_BACKFILL"],
   },
@@ -62,7 +62,7 @@ const AUDIT_OP_GROUPS = [
            "CAPACITY_ACTUALIZED_FROM_PRESENCE"],
   },
   {
-    label: "Auth + admin",
+    label: "Sign-in + admin",
     ops: ["ADMIN_PASSWORD_RESET", "GOOGLE_AUTH_REMOVED",
            "LINKAGE_FIELD_MIGRATED", "OPERATOR_PASSWORD_RESET",
            "RESET_BOUNDARY"],
@@ -104,7 +104,7 @@ const AUDIT_OP_GROUPS = [
   // compliance + admins audit SLA breach + chain-of-custody events
   // without grepping the audit feed.
   {
-    label: "Submittal SLA",
+    label: "Submittal response deadlines",
     ops: [
       "SUBMITTAL_SLA_INITIALIZED",
       "SUBMITTAL_SLA_BREACHED",
@@ -186,7 +186,7 @@ const AUDIT_OP_GROUPS = [
     ],
   },
   {
-    label: "TIA",
+    label: "Time impact analysis",
     ops: [
       "TIA_DOWNLOAD",
       "TIA_GENERATED",
@@ -230,6 +230,62 @@ const AUDIT_OP_GROUPS = [
   },
 ];
 
+// Regression 12/30/2026: the audit log showed raw codes (INSERT,
+// crew_capacity...). These turn a code into plain words; the raw code
+// stays the filter value sent to the server. Unknown codes fall back to
+// the code in plain words, with short forms spelled out.
+const AUDIT_OP_LABELS = {
+  INSERT: "Created",
+  UPDATE: "Updated",
+  DELETE: "Deleted",
+  SYNC: "Synced",
+  CASCADE_DELETE_FROM_DR: "Cascade delete from daily report",
+  DR_ORPHAN_CLEANUP: "Daily report leftovers cleaned up",
+  DR_AS_PARENT_ORPHAN_DROP: "Record removed with its daily report",
+  CPM_RECOMPUTE: "Schedule recalculated",
+  TIA_DOWNLOAD: "Time impact analysis downloaded",
+  TIA_GENERATED: "Time impact analysis generated",
+  TIA_GENERATION_FAILED: "Time impact analysis failed",
+  TIA_PRIVILEGE_FLAGGED: "Time impact analysis marked privileged",
+  TIA_PRIVILEGE_UNFLAGGED: "Time impact analysis privilege removed",
+  ROLE_ENUM_EXTENDED: "Role list extended",
+};
+const AUDIT_WORDS = {
+  dr: "daily report", drs: "daily reports", tia: "time impact analysis",
+  qc: "quality control", cpm: "schedule", sla: "response deadline",
+  cui: "controlled unclassified information", rbac: "project membership",
+  ai: "AI", rfi: "RFI", rfis: "RFIs", pm: "project manager", id: "ID",
+  msp: "Microsoft Project", enum: "list", ops: "operations",
+};
+
+/** A code (UPPER_SNAKE or lower_snake) in plain words, first letter capital. */
+export function humanizeAuditCode(code) {
+  const words = String(code || "").trim().split(/[_\s]+/).filter(Boolean)
+    .map((w) => {
+      const k = w.toLowerCase();
+      return Object.prototype.hasOwnProperty.call(AUDIT_WORDS, k) ? AUDIT_WORDS[k] : k;
+    });
+  const t = words.join(" ");
+  return t ? t.charAt(0).toUpperCase() + t.slice(1) : "";
+}
+
+/** The audit operation in plain words ("INSERT" -> "Created"). */
+export function auditOpLabel(op) {
+  const k = String(op || "").trim().toUpperCase();
+  return AUDIT_OP_LABELS[k] || humanizeAuditCode(op);
+}
+
+/** The table name in plain words ("crew_capacity" -> "Crew capacity"). */
+export function auditTableLabel(table) {
+  return humanizeAuditCode(table);
+}
+
+/** What the person typed in the table filter, as the stored table code
+ *  ("Crew capacity" -> "crew_capacity"); a typed code passes unchanged. */
+export function auditTableFilterValue(typed) {
+  return String(typed || "").trim().toLowerCase().replace(/\s+/g, "_");
+}
+
 // Bucket K Phase 3 (2026-05-11) -- audit extract export dropdown.
 // Lives on the AuditLog page; project-scoped via useProjects.
 function AuditExtractExport({ opFilter, tableFilter }) {
@@ -247,7 +303,7 @@ function AuditExtractExport({ opFilter, tableFilter }) {
     try {
       const params = { format: fmt };
       if (opFilter) params.op_filter = opFilter;
-      if (tableFilter) params.entity_type = tableFilter;
+      if (tableFilter) params.entity_type = auditTableFilterValue(tableFilter);
       const res = await api.get(
         `/projects/${activeId}/audit-extract/export`,
         { params, responseType: "blob" },
@@ -309,7 +365,7 @@ export function AuditLog() {
     try {
       const params = { limit: 200 };
       if (opFilter) params.op = opFilter;
-      if (tableFilter) params.table_name = tableFilter;
+      if (tableFilter) params.table_name = auditTableFilterValue(tableFilter);
       const { data } = await api.get("/audit-log", { params });
       setRows(Array.isArray(data) ? data : []);
       setLoadError(null);
@@ -393,14 +449,14 @@ export function AuditLog() {
         {/* Phone width: long op names would make the select wider than
             the screen, so it fills the row instead. sm and up unchanged. */}
         <div className="min-w-0 w-full sm:w-auto">
-          <label className="text-xs text-slate-500 block">Op</label>
+          <label className="text-xs text-slate-500 block">Action</label>
           <select data-testid="audit-filter-op" value={opFilter}
             onChange={(e) => setOpFilter(e.target.value)}
             className="h-8 px-2 rounded border border-slate-300 bg-white text-xs w-full max-w-full sm:w-auto">
-            <option value="">All ops</option>
+            <option value="">All actions</option>
             {AUDIT_OP_GROUPS.map((g) => (
               <optgroup key={g.label} label={g.label}>
-                {g.ops.map((op) => <option key={op} value={op}>{op}</option>)}
+                {g.ops.map((op) => <option key={op} value={op}>{auditOpLabel(op)}</option>)}
               </optgroup>
             ))}
           </select>
@@ -409,7 +465,8 @@ export function AuditLog() {
           <label className="text-xs text-slate-500 block">Table name</label>
           <input data-testid="audit-filter-table" value={tableFilter}
             onChange={(e) => setTableFilter(e.target.value)}
-            placeholder="e.g. crew_capacity"
+            title="Type a table name, for example crew capacity or daily reports"
+            placeholder="e.g. crew capacity"
             className="h-8 px-2 rounded border border-slate-300 text-xs w-48" />
         </div>
         {(opFilter || tableFilter) && (
@@ -425,13 +482,13 @@ export function AuditLog() {
       </div>
       <div className="bg-card border border-border rounded-lg overflow-hidden">
         <table className="w-full dense-table">
-          <thead><tr><th>When</th><th>Op</th><th>Table</th><th>Record</th><th>Actor</th><th>Hash</th></tr></thead>
+          <thead><tr><th>When</th><th>Action</th><th>Table</th><th>Record</th><th>Actor</th><th>Hash</th></tr></thead>
           <tbody>
             {rows.map((r) => (
               <tr key={r.id}>
                 <td className="text-xs whitespace-nowrap tabular-nums" title={r.created_at}>{formatAuditWhen(r.created_at)}</td>
-                <td><span className={`pill ${r.op === "INSERT" ? "pill-green" : r.op === "UPDATE" ? "pill-blue" : "pill-red"}`}>{r.op}</span></td>
-                <td className="font-mono text-xs">{r.table_name}</td>
+                <td><span className={`pill ${r.op === "INSERT" ? "pill-green" : r.op === "UPDATE" ? "pill-blue" : "pill-red"}`} title={r.op}>{auditOpLabel(r.op)}</span></td>
+                <td className="text-xs" title={r.table_name}>{auditTableLabel(r.table_name)}</td>
                 <td className="font-mono text-xs truncate max-w-[180px]">{r.record_id}</td>
                 <td className="text-xs truncate max-w-[160px]" title={r.actor_name ? r.actor_id : undefined}>{actorLabel(r)}</td>
                 <td className="font-mono text-xs text-muted-foreground truncate max-w-[160px]">{r.hash?.slice(0, 24)}…</td>

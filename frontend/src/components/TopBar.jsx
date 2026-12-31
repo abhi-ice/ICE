@@ -51,7 +51,7 @@ export default function TopBar({ navOpen = false, onToggleNav }) {
       data-testid="app-topbar"
       // pt.29 — match v4 mockup exactly: 52px tall (was 56), 14px
       // horizontal padding, 10px gap, sticky.
-      className="v4-topbar h-[52px] flex items-center gap-2.5 px-3.5 max-md:!px-2 sticky top-0 z-10"
+      className="v4-topbar h-[52px] flex items-center gap-2.5 max-md:gap-1.5 px-3.5 max-md:!px-2 sticky top-0 z-10"
     >
       {/* P1 (2026-06-29): mobile hamburger -- opens the off-canvas sidebar
           drawer. `md:hidden` so it never renders on tablet/desktop (the
@@ -81,7 +81,7 @@ export default function TopBar({ navOpen = false, onToggleNav }) {
       </div>
 
       <Select value={activeId || ""} onValueChange={(v) => setActiveId(v)}>
-        <SelectTrigger className="v4-topbar-select h-8 w-[230px] max-xl:w-[190px] md:shrink md:min-w-[120px] max-md:w-auto max-md:flex-1 max-md:min-w-0 text-xs" data-testid="project-switcher">
+        <SelectTrigger className="v4-topbar-select h-8 w-[230px] max-xl:w-[190px] md:shrink md:min-w-[120px] max-md:w-auto max-md:flex-1 max-md:min-w-[96px] text-xs" data-testid="project-switcher">
           <SelectValue placeholder="Project" />
         </SelectTrigger>
         <SelectContent>
@@ -115,7 +115,12 @@ export default function TopBar({ navOpen = false, onToggleNav }) {
       </div>
       <div className="flex-1 max-md:hidden" aria-hidden="true" />
 
-      <div className="flex items-center gap-2.5 shrink-0">
+      {/* Phones (regression 12/30/2026): the project name was squeezed to
+          two letters while the sync count showed. Below 768 px this group
+          may shrink (the sync badge gives way first, down to its dot), its
+          gaps are tighter and the account menu arrow is hidden, so the
+          project name keeps at least 96 px. 768 px and up unchanged. */}
+      <div className="flex items-center gap-2.5 shrink-0 max-md:gap-0.5 max-md:shrink max-md:min-w-0">
         {/* v4: save-state indicator (12/10/2026: real state — saving,
             waiting to sync, offline, or a change that was not saved;
             lib/saveState). */}
@@ -164,13 +169,13 @@ export default function TopBar({ navOpen = false, onToggleNav }) {
           <DropdownMenuTrigger asChild>
             <button
               data-testid="topbar-user-menu"
-              className="v4-topbar-avatar-btn flex items-center gap-1.5 h-9 pl-1 pr-2 rounded-md transition-colors"
+              className="v4-topbar-avatar-btn flex items-center gap-1.5 h-9 pl-1 pr-2 max-md:pr-1 rounded-md transition-colors shrink-0"
               title={user?.full_name}
             >
               <div className="h-[30px] w-[30px] rounded-full bg-[#10b981]/15 text-[#34D399] border border-[#10b981]/30 grid place-items-center text-[10.5px] font-semibold tracking-wide">
                 {initials}
               </div>
-              <ChevronDown className="h-3 w-3" strokeWidth={2} style={{ color: "rgba(255,255,255,0.55)" }} />
+              <ChevronDown className="h-3 w-3 max-md:hidden" strokeWidth={2} style={{ color: "rgba(255,255,255,0.55)" }} />
             </button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end" className="w-72 p-0">

@@ -1309,6 +1309,9 @@ async def _tool_query(ctx: dict, args: dict) -> dict:
     q["tenant_id"] = str(tenant_id)
     if project_id and collection not in NOT_PROJECT_SCOPED:
         q["project_id"] = project_id
+    # Deleted drawings and specifications (12/31/2026) are never returned.
+    if collection in ("drawings", "project_specs"):
+        q["deleted_at"] = None
     # Per-project access (switch on): rows of other projects are never
     # returned, whatever filter the model wrote. Applied last so it is
     # AND-ed with everything above.
@@ -2472,7 +2475,7 @@ async def _tool_update_entity(ctx: dict, args: dict) -> dict:
     try:
         if before_row is not None:
             await check_report_link_change(ctx, before_row, fields, db=db)
-        fields = check_number_fields(ASSISTANT_ENTITY_TO_CRUD.get(et, et), fields)
+        fields = check_number_fields(ASSISTANT_ENTITY_TO_CRUD.get(et, et), fields, before_row)
     except HTTPException as e:
         return {"error": f"Not done: {e.detail}"}
     fields["updated_at"] = utc_now().isoformat()

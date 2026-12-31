@@ -26,7 +26,7 @@ from pydantic import Field
 from services.anthropic_compat import LlmChat, UserMessage
 from database import get_db, tenant_filter
 from models import gen_id, utc_now, StrictModel, ReadModel, Money
-from auth import require_tenant, require_daily_report_writer, can_manage_project_members
+from auth import require_tenant, require_daily_report_writer, can_manage_project_members, ensure_not_read_only
 from services.project_scope import require_project, require_project_if_given
 from services.edit_permissions import ensure_can_change_draft, ensure_can_change_linked_report
 from services.project_access import (
@@ -1363,8 +1363,15 @@ class MarketplacePostingCreate(StrictModel):
     budget_high: Optional[float] = None
 
 
+# Regression 12/30/2026: the read-only viewer could post and respond.
+MARKETPLACE_READ_ONLY_MESSAGE = (
+    "Your role can view the marketplace but cannot post or respond."
+)
+
+
 @router.post("/marketplace/postings")
 async def post_marketplace(payload: MarketplacePostingCreate, ctx: dict = Depends(require_tenant)):
+    ensure_not_read_only(ctx, MARKETPLACE_READ_ONLY_MESSAGE)
     db = get_db()
     # project_id is optional on a posting; when given it must be one of
     # the caller's own projects.
@@ -1429,6 +1436,7 @@ class MarketplaceResponseCreate(StrictModel):
 
 @router.post("/marketplace/responses")
 async def respond_marketplace(payload: MarketplaceResponseCreate, ctx: dict = Depends(require_tenant)):
+    ensure_not_read_only(ctx, MARKETPLACE_READ_ONLY_MESSAGE)
     db = get_db()
     posting = await db.marketplace_postings.find_one({"id": payload.posting_id}, {"_id": 0})
     if not posting:

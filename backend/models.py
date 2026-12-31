@@ -50,6 +50,19 @@ Count = Annotated[int, Field(ge=0, le=COUNT_MAX)]
 # about 27 years.
 DAYS_MAX = 10_000
 NonNegativeDays = Annotated[float, Field(ge=0, le=DAYS_MAX)]
+# A project's contract value and contract days are never negative
+# (regression 12/31/2026). Money elsewhere still allows credits and
+# deductive amounts.
+ContractMoney = Annotated[float, Field(ge=0, le=MONEY_MAX_USD)]
+ContractDays = Annotated[int, Field(ge=0, le=DAYS_MAX)]
+# Free text typed on a form (notes, descriptions, reasons, comments),
+# regression 12/31/2026: a daily report note of about 4 MB was accepted and
+# the search indexer then ran the server out of memory. The longest text on
+# a live daily report was 248 characters, so 20,000 leaves plenty of room.
+# The 422 reads "The notes is too long (at most 20,000 characters)."-style
+# wording from services/validation_messages.py.
+LONG_TEXT_MAX = 20_000
+LongText = Annotated[str, Field(max_length=LONG_TEXT_MAX)]
 
 
 # ============================================================
@@ -241,7 +254,7 @@ class ProjectCreate(StrictModel):
     owner_name: Optional[str] = None
     project_type: Optional[str] = None
     naics_code: Optional[str] = None
-    contract_value_usd: Optional[Money] = None
+    contract_value_usd: Optional[ContractMoney] = None
     address_line1: Optional[str] = None
     city: Optional[str] = None
     state: Optional[str] = None
@@ -260,7 +273,7 @@ class ProjectCreate(StrictModel):
     ntp_date: Optional[date] = None
     original_substantial_completion: Optional[date] = None
     current_substantial_completion: Optional[date] = None
-    contract_days: Optional[int] = None
+    contract_days: Optional[ContractDays] = None
     calendar_basis: CalendarBasis = "calendar_days"
     # Site timezone (2026-07-03) -- IANA name. Construction impact math
     # follows the SITE's clock, not each viewer's device (or the server's
@@ -306,7 +319,7 @@ class ProjectCreate(StrictModel):
 class ProjectUpdate(StrictModel):
     name: Optional[str] = None
     status: Optional[ProjectStatus] = None
-    contract_value_usd: Optional[Money] = None
+    contract_value_usd: Optional[ContractMoney] = None
     planned_completion_date: Optional[date] = None
     actual_completion_date: Optional[date] = None
     contract_number: Optional[str] = None
@@ -324,7 +337,7 @@ class ProjectUpdate(StrictModel):
     ntp_date: Optional[date] = None
     original_substantial_completion: Optional[date] = None
     current_substantial_completion: Optional[date] = None
-    contract_days: Optional[int] = None
+    contract_days: Optional[ContractDays] = None
     calendar_basis: Optional[CalendarBasis] = None
     # Site timezone (2026-07-03) -- editable IANA name; construction
     # impact math follows the SITE's clock, not each viewer's device.
@@ -866,7 +879,7 @@ class TaskCreate(StrictModel):
     """
     project_id: str
     activity_code: str
-    description: str
+    description: LongText
     wbs: Optional[str] = None
     trade_code: Optional[str] = None
     location_id: Optional[str] = None
@@ -945,7 +958,7 @@ class TaskCreate(StrictModel):
 
 
 class TaskUpdate(StrictModel):
-    description: Optional[str] = None
+    description: Optional[LongText] = None
     status: Optional[TaskStatus] = None
     planned_start: Optional[date] = None
     planned_finish: Optional[date] = None
@@ -1198,9 +1211,9 @@ class DailyReportCreate(StrictModel):
     report_date: date
     weather_temp_high_f: Optional[float] = None
     weather_temp_low_f: Optional[float] = None
-    weather_conditions: Optional[str] = None
+    weather_conditions: Optional[LongText] = None
     weather_precipitation_in: Optional[float] = None
-    notes: Optional[str] = None
+    notes: Optional[LongText] = None
     # Starting a report dated before the project's notice to proceed
     # (2026-11-30): the website first sends False, and the server answers
     # 409 code "before_notice_to_proceed" so the person can confirm; it
@@ -1332,9 +1345,9 @@ class DailyReportActivityUpdate(StrictModel):
     linked_crew_id: Optional[str] = None
     hours_worked: Optional[float] = Field(default=None, ge=0)
     delay_minutes: Optional[int] = Field(default=None, ge=0, le=1440)
-    delay_reason: Optional[str] = None
+    delay_reason: Optional[LongText] = None
     weather_impact_minutes: Optional[int] = Field(default=None, ge=0, le=1440)
-    notes: Optional[str] = None
+    notes: Optional[LongText] = None
     status_at_end_of_day: Optional[TaskStatus] = None
     # Bucket C1 Phase 1 — optimistic-lock token. The grid load sends the
     # task's updated_at it observed; the PATCH refuses with 409 if the
@@ -1351,7 +1364,7 @@ class DailyReportActivityUpdate(StrictModel):
     constraint_type: Optional[ConstraintType] = None
     constraint_reference_entity_type: Optional[str] = None
     constraint_reference_entity_id: Optional[str] = None
-    constraint_other_description: Optional[str] = None
+    constraint_other_description: Optional[LongText] = None
     production_impact_hours: Optional[float] = Field(default=None, ge=0)
     # Addition 4 -- required when the parent DR is locked.
     edit_reason: Optional[str] = Field(default=None, max_length=500)
@@ -1487,12 +1500,12 @@ class DailyReportUpdate(StrictModel):
     """Patchable fields on DailyReport doc (weather + renovation + notes)."""
     weather_temp_high_f: Optional[float] = None
     weather_temp_low_f: Optional[float] = None
-    weather_conditions: Optional[str] = None
+    weather_conditions: Optional[LongText] = None
     weather_precipitation_in: Optional[float] = None
     weather_wind_mph: Optional[float] = None
-    notes: Optional[str] = None
+    notes: Optional[LongText] = None
     occupancy_active: Optional[bool] = None
-    occupied_areas: Optional[str] = None
+    occupied_areas: Optional[LongText] = None
     dust_controls_in_place: Optional[bool] = None
     noise_complaints_count: Optional[Count] = None
     dust_violations_count: Optional[Count] = None
@@ -1650,12 +1663,12 @@ class DailyPresence(ReadModel):
 class UnplannedActivityCreate(StrictModel):
     """Superintendent-created activity from the field. Marks
     requires_pm_review=true so the PM can promote/merge into master."""
-    description: str
+    description: LongText
     trade_code: Optional[str] = None
     location_id: Optional[str] = None
     crew_id: Optional[str] = None
     duration_days: Optional[float] = 1
-    notes: Optional[str] = None
+    notes: Optional[LongText] = None
     # Bucket D Addition 5 (2026-05-12) -- "add to locked DR" flow.
     add_reason: Optional[str] = Field(default=None, max_length=500)
 
@@ -1669,7 +1682,7 @@ class CrewCreate(StrictModel):
     home_yard_address: Optional[str] = None
     hourly_burdened_cost: Optional[Money] = None
     target_size: Count = 4
-    notes: Optional[str] = None
+    notes: Optional[LongText] = None
     # Bucket H Phase 1 (2026-05-08) -- resource-leveling supply fields.
     # default_headcount = the baseline supply pool this crew contributes
     # to the cross-project capacity model (separate from target_size,
@@ -1695,7 +1708,7 @@ class CrewUpdate(StrictModel):
     hourly_burdened_cost: Optional[Money] = None
     target_size: Optional[Count] = None
     status: Optional[str] = None
-    notes: Optional[str] = None
+    notes: Optional[LongText] = None
     default_headcount: Optional[Count] = None
     company_name: Optional[str] = None
     home_project_id: Optional[str] = None
@@ -1758,7 +1771,7 @@ class CrewCapacityCreate(StrictModel):
     committed_headcount: int = Field(default=0, ge=0)
     hours_per_person: float = Field(default=8.0, ge=0)
     is_holiday: bool = False
-    notes: Optional[str] = None
+    notes: Optional[LongText] = None
     computed_from: CrewCapacitySource = "manual_entry"
 
 
@@ -1769,7 +1782,7 @@ class CrewCapacityUpdate(StrictModel):
     committed_headcount: Optional[int] = Field(default=None, ge=0)
     hours_per_person: Optional[float] = Field(default=None, ge=0)
     is_holiday: Optional[bool] = None
-    notes: Optional[str] = None
+    notes: Optional[LongText] = None
 
 
 class CrewCapacity(ReadModel):
@@ -1981,9 +1994,9 @@ class RfiCreate(StrictModel):
 
     project_id: str
     subject: str
-    description: str = Field(alias="question")
+    description: LongText = Field(alias="question")
     trade_code: Optional[str] = None
-    response_text: Optional[str] = Field(default=None, alias="answer")
+    response_text: Optional[LongText] = Field(default=None, alias="answer")
     # Accepted-but-ignored on create (kept so frontend forms can submit
     # without a 422). The router force-sets status='draft' regardless.
     status: Optional[str] = None
@@ -2012,7 +2025,7 @@ class RfiCreate(StrictModel):
     linked_task_ids: List[str] = Field(default_factory=list)
     is_supplement: bool = False
     parent_daily_report_id: Optional[str] = None
-    supplement_reason: Optional[str] = None
+    supplement_reason: Optional[LongText] = None
     # Bucket D Addition 5 (2026-05-12) -- "add to locked DR" flow. When
     # the parent DR is locked AND the caller isn't admin/PM, this field
     # is required (min EDIT_REASON_MIN_LEN chars) and the server stamps
@@ -2049,8 +2062,8 @@ class RfiUpdate(StrictModel):
                                 populate_by_name=True, allow_inf_nan=False)
 
     subject: Optional[str] = None
-    description: Optional[str] = Field(default=None, alias="question")
-    response_text: Optional[str] = Field(default=None, alias="answer")
+    description: Optional[LongText] = Field(default=None, alias="question")
+    response_text: Optional[LongText] = Field(default=None, alias="answer")
     status: Optional[RfiStatus] = None
     date_responded: Optional[date] = None
     # Explicit impact start (2026-07-03) -- editable post-create; when
@@ -2159,7 +2172,7 @@ class Rfi(ReadModel):
 class ChangeOrderCreate(StrictModel):
     project_id: str
     title: str = Field(min_length=1)
-    description: str = Field(min_length=1)
+    description: LongText = Field(min_length=1)
     type: Literal["additive", "deductive", "no_change"] = "additive"
     originating_rfi_id: Optional[str] = None
     schedule_activity_id: Optional[str] = None
@@ -2248,7 +2261,7 @@ class DelayCreate(StrictModel):
     # closing-actual math anchor here, defaulting to the delay's own log
     # date when absent (legacy rows behave exactly as before).
     impact_start_date: Optional[date] = None
-    description: str
+    description: LongText
     severity: Severity = "minor"
     photo_urls: List[str] = Field(default_factory=list)
     delay_days: Optional[float] = Field(default=None, ge=0, le=DAYS_MAX)  # no negative days (12/23/2026)
@@ -2270,14 +2283,14 @@ class DelayCreate(StrictModel):
     # activity scope).
     is_supplement: bool = False
     parent_daily_report_id: Optional[str] = None
-    supplement_reason: Optional[str] = None
+    supplement_reason: Optional[LongText] = None
     # Bucket D Addition 5 (2026-05-12) -- "add to locked DR" flow. See
     # the RfiCreate counterpart for semantics.
     add_reason: Optional[str] = Field(default=None, max_length=500)
 
 
 class DelayUpdate(StrictModel):
-    description: Optional[str] = None
+    description: Optional[LongText] = None
     severity: Optional[Severity] = None
     # Explicit impact start (2026-07-03) -- editable post-create; when
     # the estimated impact begins (see DelayCreate.impact_start_date).
@@ -2288,7 +2301,7 @@ class DelayUpdate(StrictModel):
     per_task_impacts: Optional[List[TaskImpactInput]] = None
     status: Optional[DelayStatus] = None
     resolved_date: Optional[date] = None
-    resolved_note: Optional[str] = None
+    resolved_note: Optional[LongText] = None
     # AI report (set by /generate-ai-report endpoint, not the form)
     ai_report: Optional[str] = None
     # Followup-fix 7 (2026-05-07): editable post-create via Delay detail.
@@ -2395,7 +2408,7 @@ class SafetyEventCreate(StrictModel):
     project_id: str
     daily_report_id: Optional[str] = None
     date: date
-    description: str
+    description: LongText
     severity: Severity = "minor"
     event_type: SafetyEventType = "near_miss"
     # Bucket D Corrective (2026-05-08) -- master-schedule task linkage.
@@ -2404,7 +2417,7 @@ class SafetyEventCreate(StrictModel):
     linked_task_ids: List[str] = Field(default_factory=list)
     is_supplement: bool = False
     parent_daily_report_id: Optional[str] = None
-    supplement_reason: Optional[str] = None
+    supplement_reason: Optional[LongText] = None
     # Bucket D Addition 5 (2026-05-12) -- "add to locked DR" flow.
     add_reason: Optional[str] = Field(default=None, max_length=500)
 
@@ -2420,12 +2433,12 @@ class SafetyEventUpdate(StrictModel):
     status + closed_note + closed_date as the status-only allowed set,
     so close-only patches skip the edit_reason 422 via Bug #49 exemption.
     """
-    description: Optional[str] = None
+    description: Optional[LongText] = None
     severity: Optional[Severity] = None
     event_type: Optional[SafetyEventType] = None
     linked_task_ids: Optional[List[str]] = None
     status: Optional[str] = None
-    closed_note: Optional[str] = None
+    closed_note: Optional[LongText] = None
     closed_date: Optional[date] = None
     edit_reason: Optional[str] = Field(default=None, max_length=500)
 
@@ -2464,7 +2477,7 @@ class QcIssueCreate(StrictModel):
     project_id: str
     daily_report_id: Optional[str] = None
     date: date
-    description: str
+    description: LongText
     severity: str = "minor"  # see QcSeverity for Phase 5 vocabulary
     # Bucket D Corrective (2026-05-08) -- master-schedule task linkage.
     # Required min-1 for QC (drives the rework cascade); copilot/voice
@@ -2472,7 +2485,7 @@ class QcIssueCreate(StrictModel):
     linked_task_ids: List[str] = Field(default_factory=list)
     is_supplement: bool = False
     parent_daily_report_id: Optional[str] = None
-    supplement_reason: Optional[str] = None
+    supplement_reason: Optional[LongText] = None
     # Bucket D Addition 5 (2026-05-12) -- "add to locked DR" flow.
     add_reason: Optional[str] = Field(default=None, max_length=500)
     # Bucket D Phase 5 -- super-entered rework duration estimate when
@@ -2497,10 +2510,10 @@ class QcIssueUpdate(StrictModel):
     CONFIGS["qc"]["allowed"] already includes resolved_at; this
     completes the round-trip (frontend sets, model accepts, DB stores).
     """
-    description: Optional[str] = None
+    description: Optional[LongText] = None
     severity: Optional[str] = None
     status: Optional[str] = None
-    resolution_notes: Optional[str] = None
+    resolution_notes: Optional[LongText] = None
     resolved_at: Optional[datetime] = None
     linked_task_ids: Optional[List[str]] = None
     # Phase 5 -- rework estimate fields (editable post-create until
@@ -2510,7 +2523,7 @@ class QcIssueUpdate(StrictModel):
     # Phase 5 -- outcome fields (separate endpoint preferred, but
     # PATCH is allowed too for admin corrections). Working days.
     rework_actual_days: Optional[NonNegativeDays] = None
-    rework_outcome_notes: Optional[str] = None
+    rework_outcome_notes: Optional[LongText] = None
     # Addition 4 -- required when the parent DR is locked.
     edit_reason: Optional[str] = Field(default=None, max_length=500)
 
@@ -2523,7 +2536,7 @@ class QcReworkOutcome(StrictModel):
     QC rework days (2026-05-17) -- the actual rework is captured in
     WORKING DAYS, consistent with the days-based estimate."""
     rework_actual_days: float = Field(..., ge=0)
-    rework_outcome_notes: Optional[str] = None
+    rework_outcome_notes: Optional[LongText] = None
 
 
 class QcIssue(ReadModel):
@@ -2579,7 +2592,7 @@ class PhotoCreate(StrictModel):
     schedule_activity_id: Optional[str] = None
     daily_report_id: Optional[str] = None
     storage_path: str
-    caption: Optional[str] = None
+    caption: Optional[LongText] = None
     tags: List[str] = Field(default_factory=list)
     # Bucket C3b Phase 4 — required class tag (default progress for back-
     # compat with old upload UIs). Optional drawing pin at upload time.
@@ -2609,7 +2622,7 @@ class PhotoUpdate(StrictModel):
     """Phase 4 — caption + class editable; file is NOT replaceable
     (tamper-evidence). Class change writes its own audit entry so the
     chain shows when an evidentiary class flipped to/from progress."""
-    caption: Optional[str] = None
+    caption: Optional[LongText] = None
     photo_class: Optional[PhotoClass] = None
     tags: Optional[List[str]] = None
     # Addition 4 -- required when the parent DR is locked.
@@ -2855,7 +2868,7 @@ class PhotoTagCreate(StrictModel):
     delivery_id: Optional[str] = None
     drawing_pin_id: Optional[str] = None
     photo_class: PhotoClass = "progress"
-    tag_caption: Optional[str] = None
+    tag_caption: Optional[LongText] = None
     # Bucket F Phase 1 -- AI lineage on the tag itself. Phase 2's tag
     # endpoint stamps these from the tray row when the user accepts
     # an AI suggestion. Lets TIA Section 8 distinguish AI-suggested
@@ -2888,7 +2901,7 @@ class WorkItemCreate(StrictModel):
     project_id: str
     location_id: Optional[str] = None
     title: str
-    description: str
+    description: LongText
     priority: Priority = "normal"
     root_cause: Optional[str] = None
     estimated_cost_impact: Optional[Money] = None
@@ -2941,7 +2954,7 @@ class WorkItemLinkCreate(StrictModel):
     entity_type: Literal["task", "rfi", "delay", "safety_event", "qc_issue", "photo", "delivery", "change_order"]
     entity_id: str
     relationship: str = "related"
-    notes: Optional[str] = None
+    notes: Optional[LongText] = None
 
 
 class WorkItemLink(ReadModel):
@@ -2970,12 +2983,12 @@ class ApprovalCreate(StrictModel):
     proposed_payload: dict = Field(default_factory=dict)
     required_approvers: List[str] = Field(default_factory=list)
     quorum_required: int = 1
-    notes: Optional[str] = None
+    notes: Optional[LongText] = None
 
 
 class ApprovalDecision(StrictModel):
     decision: Literal["approved", "rejected"]
-    notes: Optional[str] = None
+    notes: Optional[LongText] = None
 
 
 class Approval(ReadModel):
@@ -3094,7 +3107,7 @@ class ScheduleProposal(ReadModel):
 
 
 class ScheduleProposalDecision(StrictModel):
-    notes: Optional[str] = None
+    notes: Optional[LongText] = None
 
 
 class CopilotResponse(ReadModel):
@@ -3136,7 +3149,7 @@ class MitigationOutcomeRequest(StrictModel):
     for the call to count — backend rejects all-empty payloads."""
     actual_cost_usd: Optional[Money] = None
     actual_time_recovered_days: Optional[float] = None
-    outcome_notes: Optional[str] = None
+    outcome_notes: Optional[LongText] = None
 
 
 class Mitigation(ReadModel):
@@ -3329,11 +3342,11 @@ class CoordinationEventCreate(StrictModel):
     other_party_email: Optional[str] = None
     other_party_phone: Optional[str] = None
     topic: CoordinationTopic
-    topic_other_description: Optional[str] = None
-    summary: str
-    detail_text: Optional[str] = None
+    topic_other_description: Optional[LongText] = None
+    summary: LongText
+    detail_text: Optional[LongText] = None
     outcome: CoordinationOutcome = "informational"
-    outcome_notes: Optional[str] = None
+    outcome_notes: Optional[LongText] = None
     evidence_attachment_ids: List[str] = Field(default_factory=list)
     linked_rfi_ids: List[str] = Field(default_factory=list)
     linked_field_issue_ids: List[str] = Field(default_factory=list)
@@ -3353,7 +3366,7 @@ class CoordinationEventCreate(StrictModel):
     linked_task_ids: List[str] = Field(default_factory=list)
     is_supplement: bool = False
     parent_daily_report_id: Optional[str] = None
-    supplement_reason: Optional[str] = None
+    supplement_reason: Optional[LongText] = None
     # Bucket D Addition 5 (2026-05-12) -- "add to locked DR" flow.
     add_reason: Optional[str] = Field(default=None, max_length=500)
     # Bug #32 fix (2026-05-13) -- OPTIONAL trade tag, matching the
@@ -3377,11 +3390,11 @@ class CoordinationEventUpdate(StrictModel):
     other_party_email: Optional[str] = None
     other_party_phone: Optional[str] = None
     topic: Optional[CoordinationTopic] = None
-    topic_other_description: Optional[str] = None
-    summary: Optional[str] = None
-    detail_text: Optional[str] = None
+    topic_other_description: Optional[LongText] = None
+    summary: Optional[LongText] = None
+    detail_text: Optional[LongText] = None
     outcome: Optional[CoordinationOutcome] = None
-    outcome_notes: Optional[str] = None
+    outcome_notes: Optional[LongText] = None
     evidence_attachment_ids: Optional[List[str]] = None
     linked_rfi_ids: Optional[List[str]] = None
     linked_field_issue_ids: Optional[List[str]] = None

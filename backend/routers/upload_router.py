@@ -137,7 +137,8 @@ async def upload_spec_pdf(
     ensure_manager(ctx, "Only an admin or a project manager can upload specifications.")
     db = get_db()
     spec = await db.project_specs.find_one(tenant_filter(ctx["tenant_id"], {"id": spec_id}), {"_id": 0})
-    if not spec:
+    # A deleted specification (12/31/2026) takes no new uploads.
+    if not spec or spec.get("deleted_at"):
         raise HTTPException(404, "Spec not found")
     if not file.filename.lower().endswith(".pdf"):
         raise HTTPException(400, "PDF required")
@@ -171,9 +172,11 @@ async def stream_spec_pdf(spec_id: str, request: Request, ctx: dict = Depends(re
     from services.storage import aget_object_cached
     db = get_db()
     spec = await db.project_specs.find_one(
-        tenant_filter(ctx["tenant_id"], {"id": spec_id}), {"_id": 0, "pdf_url": 1},
+        tenant_filter(ctx["tenant_id"], {"id": spec_id}), {"_id": 0, "pdf_url": 1, "deleted_at": 1},
     )
-    if not spec or not spec.get("pdf_url"):
+    # A deleted specification's file is kept (so it can be restored) but
+    # no longer served.
+    if not spec or not spec.get("pdf_url") or spec.get("deleted_at"):
         raise HTTPException(404, "Spec PDF not found")
     try:
         data, _ct = await aget_object_cached(spec["pdf_url"])
@@ -200,7 +203,8 @@ async def upload_drawing_revision(
     ensure_manager(ctx, "Only an admin or a project manager can upload drawings.")
     db = get_db()
     drawing = await db.drawings.find_one(tenant_filter(ctx["tenant_id"], {"id": drawing_id}), {"_id": 0})
-    if not drawing:
+    # A deleted drawing (12/31/2026) takes no new revisions.
+    if not drawing or drawing.get("deleted_at"):
         raise HTTPException(404, "Drawing not found")
     # The drawing id arrives as a form field, so check its project here.
     await check_project_access(ctx, drawing.get("project_id"), write=True,

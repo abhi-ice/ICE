@@ -199,7 +199,9 @@ describe("2. top bar fits a 1024 px window", () => {
     expect(css).toMatch(/\.topbar-search-slot \{\s*flex: 0 1 280px;\s*min-width: 150px;/);
   });
   test("the right-hand group never shrinks; the save status stays on one line", () => {
-    expect(bar).toMatch(/<div className="flex items-center gap-2\.5 shrink-0">/);
+    // 12/31/2026: phones (max-md only) may shrink this group so the project
+    // name keeps room; 768 px and up it still never shrinks.
+    expect(bar).toMatch(/<div className="flex items-center gap-2\.5 shrink-0(?: max-md:[^" ]+)*">/);
     expect(bar).toMatch(/save-state-text truncate/);
     expect(css).toMatch(/max-width: 1279\.98px\) \{\s*\.v4-save-state \.save-state-text \{ max-width: 11rem; \}/);
   });

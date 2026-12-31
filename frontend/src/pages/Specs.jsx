@@ -6,6 +6,7 @@ import { Button } from "../components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from "../components/ui/dialog";
 import { toast } from "../components/ui/sonner";
 import { useRolePermissions } from "../lib/rolePermissions";
+import { confirmAction } from "../lib/confirmAction";
 import FieldLabel from "../components/forms/FieldLabel";
 import SpecViewer from "../components/specs/SpecViewer";
 
@@ -67,6 +68,28 @@ export default function Specs() {
       toast.error(JSON.stringify(e.response?.data?.detail || e.message));
     } finally {
       setBusy(false);
+    }
+  };
+
+  // 12/31/2026 -- an admin, project manager or project executive may delete
+  // a specification. The server keeps it (and its file) so an administrator
+  // can restore it.
+  const remove = async (s) => {
+    const ok = await confirmAction({
+      title: "Delete specification",
+      message: "Delete this specification? It will be removed from the project for everyone. Your administrator can restore it if needed.",
+      confirmText: "Delete specification",
+      icon: "trash",
+    });
+    if (!ok) return;
+    try {
+      await api.delete(`/specs/${s.id}`);
+      toast.success("Specification deleted");
+      if (openSpec?.id === s.id) setOpenSpec(null);
+      if (viewSpec?.id === s.id) setViewSpec(null);
+      load();
+    } catch (e) {
+      toast.error(e.response?.data?.detail || "Could not delete the specification.");
     }
   };
 
@@ -132,6 +155,7 @@ export default function Specs() {
                   {s.total_sections > 0 && (
                     <button data-testid={`open-spec-${s.id}`} onClick={() => openSections(s)} className="text-xs text-blue-600 hover:underline inline-flex items-center gap-1"><BookOpen className="h-3 w-3" /> Open sections</button>
                   )}
+                  {perms.isManager && (<button data-testid={`delete-spec-${s.id}`} onClick={() => remove(s)} className="text-xs text-red-600 hover:underline inline-flex items-center gap-1">Delete</button>)}
                 </td>
               </tr>
             ))}

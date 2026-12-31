@@ -259,6 +259,19 @@ async def get_generation(generation_id: str, ctx: dict = Depends(require_tenant)
     )
     if not doc:
         raise HTTPException(404, "TIA generation not found")
+    # Regression 12/30: the page showed raw user ids. Add display names
+    # (read-only, never stored) for the people named on the record.
+    ids = {d.get("downloaded_by_user_id") for d in (doc.get("download_log") or [])}
+    ids |= {doc.get("generated_by_user_id"), doc.get("privilege_unflagged_by")}
+    ids = [i for i in ids if i]
+    names = {}
+    if ids:
+        for u in await db.users.find(
+            tenant_filter(ctx["tenant_id"], {"id": {"$in": ids}}),
+            {"_id": 0, "id": 1, "full_name": 1, "email": 1},
+        ).to_list(len(ids)):
+            names[u["id"]] = u.get("full_name") or u.get("email") or ""
+    doc["user_names"] = names
     return doc
 
 

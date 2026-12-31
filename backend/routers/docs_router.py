@@ -745,8 +745,10 @@ async def create_drawing(payload: DrawingCreate, ctx: dict = Depends(require_ten
 @router.get("/projects/{project_id}/drawings", response_model=list[Drawing])
 async def list_drawings(project_id: str, ctx: dict = Depends(require_tenant)):
     db = get_db()
+    # Deleted drawings (deleted_at set, 12/31/2026) are never listed.
+    # {"deleted_at": None} also matches older rows that have no such field.
     docs = await db.drawings.find(
-        tenant_filter(ctx["tenant_id"], {"project_id": project_id}), {"_id": 0},
+        tenant_filter(ctx["tenant_id"], {"project_id": project_id, "deleted_at": None}), {"_id": 0},
     ).sort("sheet_number", 1).to_list(500)
     # Count each drawing's uploaded revisions instead of trusting the stored
     # revision_count: drawings created before 2026-11-16 started at 1, so
@@ -785,8 +787,9 @@ async def create_spec(payload: SpecCreate, ctx: dict = Depends(require_tenant)):
 @router.get("/projects/{project_id}/specs", response_model=list[ProjectSpec])
 async def list_specs(project_id: str, ctx: dict = Depends(require_tenant)):
     db = get_db()
+    # Deleted specifications (12/31/2026) are never listed.
     docs = await db.project_specs.find(
-        tenant_filter(ctx["tenant_id"], {"project_id": project_id}), {"_id": 0},
+        tenant_filter(ctx["tenant_id"], {"project_id": project_id, "deleted_at": None}), {"_id": 0},
     ).sort("created_at", -1).to_list(100)
     return [ProjectSpec(**d) for d in docs]
 
@@ -797,7 +800,153 @@ async def list_spec_sections(spec_id: str, ctx: dict = Depends(require_tenant)):
     # Unknown or another company's specification: 404.
     from services.parent_lookup import require_parent
     await require_parent(ctx, "project_specs", spec_id, "Specification not found", db=db)
+    # A deleted specification is not found either (12/31/2026).
+    if await _is_deleted(db, ctx, "project_specs", spec_id):
+        raise HTTPException(404, "Specification not found")
     docs = await db.spec_sections.find(
         tenant_filter(ctx["tenant_id"], {"project_spec_id": spec_id}), {"_id": 0},
     ).sort("section_code", 1).to_list(2000)
     return [SpecSection(**d) for d in docs]
+
+
+# --- Deleting drawings and specifications (12/31/2026) ---
+#
+# Only an admin, project manager or project executive may delete. The
+# drawing or specification row is kept and stamped deleted_at / deleted_by
+# (every list and page here hides it). Its pieces -- a drawing's uploaded
+# revisions and their markups, a specification's sections -- are moved, whole
+# and unchanged, into deleted_document_parts so that nothing else in the app
+# (markup pages, specification search, the assistant, company-wide search)
+# can still find them. Stored PDF files are never removed, so an
+# administrator can restore everything by moving the rows back and clearing
+# deleted_at.
+
+DELETED_PARTS = "deleted_document_parts"
+DRAWING_DELETE_MESSAGE = "Only an admin, a project manager or a project executive can delete drawings."
+SPEC_DELETE_MESSAGE = "Only an admin, a project manager or a project executive can delete specifications."
+
+
+async def _is_deleted(db, ctx: dict, collection: str, record_id: str) -> bool:
+    doc = await db[collection].find_one(
+        tenant_filter(ctx["tenant_id"], {"id": record_id}), {"_id": 0, "deleted_at": 1},
+    )
+    return bool((doc or {}).get("deleted_at"))
+
+
+async def _move_to_deleted_parts(db, ctx: dict, collection: str, filt: dict,
+                                 parent_kind: str, parent_id: str, now_iso: str) -> list[str]:
+    """Move every row of `collection` matching `filt` (always inside the
+    caller's company) into deleted_document_parts. Returns the moved ids.
+    The archive copy is written before the live row is removed, so a failure
+    part way never loses a row."""
+    rows = await db[collection].find(tenant_filter(ctx["tenant_id"], filt), {"_id": 0}).to_list(None)
+    rows = [r for r in rows if r.get("id")]
+    if not rows:
+        return []
+    await db[DELETED_PARTS].insert_many([{
+        "id": gen_id(), "tenant_id": ctx["tenant_id"],
+        "collection": collection, "record_id": r["id"], "record": r,
+        "parent_kind": parent_kind, "parent_id": parent_id,
+        "deleted_at": now_iso, "deleted_by": ctx["user"]["id"],
+    } for r in rows])
+    ids = [r["id"] for r in rows]
+    await db[collection].delete_many(tenant_filter(ctx["tenant_id"], {"id": {"$in": ids}}))
+    return ids
+
+
+async def _drop_from_search(db, ctx: dict, collection: str, ids: list[str]) -> None:
+    """Remove the moved rows' pieces from company-wide search right away.
+    (The search listener also sees the removal and tidies its queue.)
+    Never blocks the delete."""
+    if not ids:
+        return
+    try:
+        from services.search.store import SEARCH_CHUNKS
+        await db[SEARCH_CHUNKS].delete_many({
+            "tenant_id": ctx["tenant_id"], "source_collection": collection,
+            "source_id": {"$in": ids},
+        })
+    except Exception:
+        pass
+
+
+async def _load_for_delete(db, ctx: dict, collection: str, record_id: str,
+                           not_found: str, refuse: str) -> Optional[dict]:
+    """The record (404 when it is not in the caller's company), after the
+    manager-only check (403). None when it is already deleted."""
+    before = await db[collection].find_one(tenant_filter(ctx["tenant_id"], {"id": record_id}), {"_id": 0})
+    if not before:
+        raise HTTPException(404, not_found)
+    ensure_manager(ctx, refuse)
+    await check_record_access(ctx, "drawing" if collection == "drawings" else "project_spec",
+                              record_id, write=True)
+    if before.get("deleted_at"):
+        return None
+    return before
+
+
+@router.delete("/drawings/{drawing_id}")
+async def delete_drawing(drawing_id: str, ctx: dict = Depends(require_tenant)):
+    db = get_db()
+    before = await _load_for_delete(db, ctx, "drawings", drawing_id,
+                                    "Drawing not found", DRAWING_DELETE_MESSAGE)
+    if before is None:
+        return {"ok": True, "already_deleted": True}
+    now_iso = utc_now().isoformat()
+    res = await db.drawings.update_one(
+        tenant_filter(ctx["tenant_id"], {"id": drawing_id, "deleted_at": None}),
+        {"$set": {"deleted_at": now_iso, "deleted_by": ctx["user"]["id"]}},
+    )
+    if not res.matched_count:  # someone else deleted it a moment ago
+        return {"ok": True, "already_deleted": True}
+    rev_ids = [r["id"] for r in await db.drawing_revisions.find(
+        tenant_filter(ctx["tenant_id"], {"drawing_id": drawing_id}), {"_id": 0, "id": 1},
+    ).to_list(None) if r.get("id")]
+    markups = []
+    if rev_ids:
+        markups = await _move_to_deleted_parts(
+            db, ctx, "drawing_markups", {"drawing_revision_id": {"$in": rev_ids}},
+            "drawing", drawing_id, now_iso)
+    revisions = await _move_to_deleted_parts(
+        db, ctx, "drawing_revisions", {"drawing_id": drawing_id}, "drawing", drawing_id, now_iso)
+    after = {"deleted_at": now_iso, "deleted_by": ctx["user"]["id"],
+             "revisions_removed": len(revisions), "markups_removed": len(markups)}
+    await write_audit(
+        tenant_id=ctx["tenant_id"], table_name="drawings", op="DRAWING_DELETE",
+        record_id=drawing_id, before=before, after=after,
+        actor_id=ctx["user"]["id"], request_id=ctx.get("request_id"),
+    )
+    return {"ok": True, **after}
+
+
+@router.delete("/specs/{spec_id}")
+async def delete_spec(spec_id: str, ctx: dict = Depends(require_tenant)):
+    db = get_db()
+    before = await _load_for_delete(db, ctx, "project_specs", spec_id,
+                                    "Specification not found", SPEC_DELETE_MESSAGE)
+    if before is None:
+        return {"ok": True, "already_deleted": True}
+    now_iso = utc_now().isoformat()
+    res = await db.project_specs.update_one(
+        tenant_filter(ctx["tenant_id"], {"id": spec_id, "deleted_at": None}),
+        {"$set": {"deleted_at": now_iso, "deleted_by": ctx["user"]["id"]}},
+    )
+    if not res.matched_count:
+        return {"ok": True, "already_deleted": True}
+    sections = await _move_to_deleted_parts(
+        db, ctx, "spec_sections", {"project_spec_id": spec_id}, "project_spec", spec_id, now_iso)
+    await _drop_from_search(db, ctx, "spec_sections", sections)
+    # Forget the specification's cached search vectors.
+    try:
+        from services.spec_search import _VEC_CACHE
+        _VEC_CACHE.pop(spec_id, None)
+    except Exception:
+        pass
+    after = {"deleted_at": now_iso, "deleted_by": ctx["user"]["id"],
+             "sections_removed": len(sections)}
+    await write_audit(
+        tenant_id=ctx["tenant_id"], table_name="project_specs", op="SPEC_DELETE",
+        record_id=spec_id, before=before, after=after,
+        actor_id=ctx["user"]["id"], request_id=ctx.get("request_id"),
+    )
+    return {"ok": True, **after}

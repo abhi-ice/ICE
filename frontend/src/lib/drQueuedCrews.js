@@ -6,7 +6,9 @@
 // this device, which still shows the old crews. These helpers read the
 // queue and lay this report's waiting crew changes on top of that copy, so
 // the screen shows what the person actually did:
-//   - a crew added offline shows as "waiting to sync" (never twice),
+//   - a crew added offline shows as "waiting to sync" (never twice, and
+//     not at all once the server has it, even when the save's answer was
+//     lost on the way back),
 //   - a crew removed offline disappears,
 //   - a crew changed offline shows its new company, trade, workers and hours.
 // The phone and the desktop report screens share them. Pure functions: no
@@ -35,7 +37,7 @@ export function queuedCrewChanges(queue, reportId) {
       const method = String(r.method || "").toUpperCase();
       const path = pathOf(r.url);
       if (method === "POST" && addPath && path.endsWith(addPath) && isObj(r.data)) {
-        out.added.push({ ...r.data, id: r.id, _queued: true });
+        out.added.push({ ...r.data, id: r.id, _queued: true, ...(r.createdAt ? { _queuedAt: r.createdAt } : {}) });
         continue;
       }
       const m = /\/daily-presence\/([^/?#]+)$/.exec(path);
@@ -87,8 +89,79 @@ export function applyQueuedCrews(presence, changes, goneIds = null) {
     .filter((p) => p && !removed.has(p.id) && !gone.has(p.id))
     .map((p) => (ch.edits && ch.edits[p.id] ? applyCrewEdit(p, ch.edits[p.id]) : p));
   const savedIds = new Set(saved.map((p) => p.id));
-  const added = (ch.added || []).filter((p) => p && !savedIds.has(p.id));
+  // A queued add whose save the server already stored (the answer was lost
+  // on the way back) shows once, as the saved crew. Each saved crew stands
+  // for at most one queued add, so two real identical crews still show.
+  // Display only: the queue keeps the entry, and its replay is answered
+  // from the first save (duplicate-save key), so nothing is made twice.
+  const claimed = new Set();
+  const added = (ch.added || []).filter((p) => {
+    if (!p || savedIds.has(p.id)) return false;
+    const twin = saved.find((s) => !claimed.has(s.id) && !s._queuedEdit && isSavedCopyOfQueuedAdd(s, p));
+    if (twin) { claimed.add(twin.id); return false; }
+    return true;
+  });
   return [...saved, ...added];
+}
+
+// How far apart (either way, to allow for device clock drift) the server's
+// save time and the time the add was queued may be for the two to count as
+// one save whose answer was lost.
+export const LOST_ANSWER_WINDOW_MS = 15 * 60 * 1000;
+
+const norm = (v) => String(v ?? "").trim().toLowerCase().replace(/\s+/g, " ");
+const num = (v) => {
+  const n = Number(v);
+  return Number.isFinite(n) ? Math.round(n * 100) / 100 : null;
+};
+const groupsKey = (g) => (Array.isArray(g) && g.length
+  ? g.map((x) => `${num(x?.workers)}x${num(x?.hours)}`).sort().join(",")
+  : "");
+const namesKey = (n) => (Array.isArray(n)
+  ? n.map(norm).filter(Boolean).join("|")
+  : norm(n));
+const timeOf = (v) => {
+  if (!v) return null;
+  const t = Date.parse(v);
+  return Number.isFinite(t) ? t : null;
+};
+
+/**
+ * True when a saved crew is the server's copy of a crew add still waiting
+ * in the queue: the same company, trade, task, shift, workers, hours and
+ * names, saved close to when the add was queued. Saved crew rows carry no
+ * duplicate-save key, so the crew's own details are the signal. A queued
+ * add with no queue time (older queues) is matched on details alone.
+ */
+export function isSavedCopyOfQueuedAdd(savedCrew, queuedAdd) {
+  if (!isObj(savedCrew) || !isObj(queuedAdd)) return false;
+  const q = queuedAdd;
+  const s = savedCrew;
+  if (norm(q.trade) !== norm(s.trade)) return false;
+  const qCompany = norm(q.company_name || q.sub_name);
+  const sCompany = norm(s.company_name || s.sub_name);
+  if (qCompany !== sCompany) return false;
+  if (norm(q.sub_id) !== norm(s.sub_id)) return false;
+  if (norm(q.schedule_activity_id) !== norm(s.schedule_activity_id)) return false;
+  if (q.shift && s.shift && norm(q.shift) !== norm(s.shift)) return false;
+  const qGroups = groupsKey(q.hour_groups);
+  const sGroups = groupsKey(s.hour_groups);
+  if (qGroups || sGroups) {
+    if (qGroups !== sGroups) return false;
+  } else {
+    if (num(q.headcount) !== num(s.headcount)) return false;
+    const qHours = q.hours_per_person == null ? 8 : q.hours_per_person;
+    if (num(qHours) !== num(s.hours_per_person)) return false;
+  }
+  // Names are compared only when both sides list them as names (the server
+  // tidies other shapes, so those cannot be compared reliably).
+  if (Array.isArray(q.worker_names) && Array.isArray(s.worker_names)
+      && namesKey(q.worker_names) && namesKey(s.worker_names)
+      && namesKey(q.worker_names) !== namesKey(s.worker_names)) return false;
+  const qAt = timeOf(q._queuedAt);
+  const sAt = timeOf(s.created_at);
+  if (qAt !== null && sAt !== null && Math.abs(qAt - sAt) > LOST_ANSWER_WINDOW_MS) return false;
+  return true;
 }
 
 /** True when a crew removal was answered "not found": the crew is already

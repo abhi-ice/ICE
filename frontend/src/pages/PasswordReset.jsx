@@ -23,8 +23,10 @@ import api from "../lib/api";
 
 function CardShell({ title, subtitle, children }) {
   return (
-    <div className="min-h-screen flex items-center justify-center bg-[hsl(var(--bg))] px-4">
-      <div className="w-full max-w-md surface p-7 dr-section">
+    // Same background as the sign-in page (login-bg in index.css): the
+    // steel photo under a dark overlay; content sits above the overlay.
+    <div className="min-h-screen login-bg flex items-center justify-center px-4" data-testid="password-page">
+      <div className="relative z-10 w-full max-w-md surface p-7 dr-section shadow-2xl">
         <div className="text-[11px] uppercase tracking-[0.18em] text-[#34D399] font-semibold mb-2">
           SiteOps · Construction OS
         </div>

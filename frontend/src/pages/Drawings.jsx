@@ -6,6 +6,7 @@ import { Button } from "../components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from "../components/ui/dialog";
 import { toast } from "../components/ui/sonner";
 import { useRolePermissions } from "../lib/rolePermissions";
+import { confirmAction } from "../lib/confirmAction";
 import DrawingViewer from "../components/drawings/DrawingViewer";
 
 export default function Drawings() {
@@ -35,6 +36,27 @@ export default function Drawings() {
       load();
     } catch (e) {
       toast.error(e.response?.data?.detail || "Failed");
+    }
+  };
+
+  // 12/31/2026 -- an admin, project manager or project executive may delete
+  // a drawing. The server keeps it (and its files) so an administrator can
+  // restore it.
+  const remove = async (d) => {
+    const ok = await confirmAction({
+      title: "Delete drawing",
+      message: "Delete this drawing? It will be removed from the project for everyone. Your administrator can restore it if needed.",
+      confirmText: "Delete drawing",
+      icon: "trash",
+    });
+    if (!ok) return;
+    try {
+      await api.delete(`/drawings/${d.id}`);
+      toast.success("Drawing deleted");
+      if (viewerRev && viewerRev === d.current_revision_id) setViewerRev(null);
+      load();
+    } catch (e) {
+      toast.error(e.response?.data?.detail || "Could not delete the drawing.");
     }
   };
 
@@ -115,6 +137,7 @@ export default function Drawings() {
                       <Eye className="h-3 w-3" /> View
                     </button>
                   )}
+                  {perms.isManager && (<button data-testid={`delete-drawing-${d.sheet_number}`} onClick={() => remove(d)} className="text-xs text-red-600 hover:underline max-md:min-h-[44px] max-md:inline-flex max-md:items-center">Delete</button>)}
                 </td>
               </tr>
             ))}

@@ -265,7 +265,7 @@ async def crud_patch(entity: str, id: str, payload: dict,
     # 10 billion dollars, whole numbers where the form wants them), with
     # the same plain wording.
     from services.generic_edit_rules import check_number_fields
-    payload = check_number_fields(entity, payload)
+    payload = check_number_fields(entity, payload, before)
     if entity == "deliveries" and "status" in payload:
         from services.delivery_status import DELIVERY_STATUSES
         if payload["status"] not in DELIVERY_STATUSES:

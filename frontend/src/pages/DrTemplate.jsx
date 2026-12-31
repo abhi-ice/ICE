@@ -20,9 +20,9 @@ const ADMIN_OR_PM = new Set(["admin", "pm"]);
 const KINDS = {
   dr: {
     endpoint: "dr-template", testid: "dr-template", back: "/daily-reports", backLabel: "Daily Reports",
-    title: "Client DR Template",
-    intro: "Upload your client's daily report template. ICE will fill it with DR data when you export.",
-    removeTitle: "Remove the saved client DR template?",
+    title: "Client Daily Report Template",
+    intro: "Upload your client's daily report template. ICE will fill it with daily report data when you export.",
+    removeTitle: "Remove the saved client daily report template?",
     help: "Upload your client's Excel daily report template. Supported format: .xlsx",
   },
   lookahead: {

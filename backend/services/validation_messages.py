@@ -64,6 +64,13 @@ FIELD_LABELS = {
     "location_id": "Location",
     "report_date": "Report date",
     "po_number": "Purchase order number",
+    "no_work_note": "No work day note",
+    "resolved_note": "Resolution note",
+    "closed_note": "Closing note",
+    "topic_other_description": "Other topic description",
+    "constraint_other_description": "Constraint description",
+    "detail_text": "Details",
+    "response_text": "Answer",
 }
 
 # Fields that hold dollars: their limits are shown with a "$".
@@ -122,6 +129,16 @@ def format_limit(value, *, money: bool = False) -> str:
     return ("-" + text) if neg else text
 
 
+def _too_long(label: str, limit) -> str:
+    """"The notes are too long (at most 20,000 characters)." (12/10/2026;
+    plural names and thousands separators 12/31/2026)."""
+    verb = "are" if label.lower().endswith(("notes", "details")) else "is"
+    text = f"The {label} {verb} too long"
+    if limit is None:
+        return text + "."
+    return text + f" (at most {format_limit(limit)} characters)."
+
+
 def plain_validation_message(e: dict) -> str:
     """One validation error as a sentence a site user can read
     (2026-11-30; field names and limits made plain 12/30/2026). A message
@@ -160,8 +177,8 @@ def plain_validation_message(e: dict) -> str:
         return f"{label} must be less than {format_limit(ctx['lt'], money=money)}."
     if typ == "string_too_short" and "min_length" in ctx:
         return f"{label} is too short (at least {ctx['min_length']} characters)."
-    if typ == "string_too_long" and "max_length" in ctx:
-        return f"{label} is too long (at most {ctx['max_length']} characters)."
+    if typ == "string_too_long":
+        return _too_long(label.lower() if name else "text", ctx.get("max_length"))
     if typ == "too_short" and "min_length" in ctx:
         return f"{label}: pick at least {ctx['min_length']}."
     if typ == "too_long" and "max_length" in ctx:
@@ -214,8 +231,7 @@ def validation_detail(errors) -> str:
             # 12/10/2026: plain wording for text past its limit.
             limit = (e.get("ctx") or {}).get("max_length")
             name = field_label(loc).lower() if _field_name(loc) else "text"
-            text = (f"The {name} is too long" +
-                    (f" (at most {limit} characters)." if limit else "."))
+            text = _too_long(name, limit)
         else:
             text = plain_validation_message(e)
         if text not in msgs:

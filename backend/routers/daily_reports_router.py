@@ -10,6 +10,7 @@ from typing import Optional
 from pydantic import Field
 from database import get_db, tenant_filter
 from services.site_time import project_today_iso_for
+from models import LongText
 from models import (
     DailyReport, DailyReportCreate, DailyReportUpdate,
     DailyReportActivity, DailyReportActivityUpdate,
@@ -1719,12 +1720,13 @@ def _task_for_409(t: dict) -> dict:
 
 
 class SubmitPayload(StrictModel):
-    notes: Optional[str] = None
+    # 20,000 characters at most (models.LongText, regression 12/31/2026).
+    notes: Optional[LongText] = None
     # Addition 3 -- no-work-day acknowledgment fields. Required when the
     # DR has zero activities AND zero events; otherwise ignored.
     is_no_work_day: bool = False
     no_work_reason: Optional[str] = None  # NoWorkReason literal validated below
-    no_work_note: Optional[str] = None
+    no_work_note: Optional[LongText] = None
 
 
 # Addition 3 -- what counts as "did anything happen on this day" lives in

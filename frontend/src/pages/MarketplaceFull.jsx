@@ -11,12 +11,22 @@ import { useNavigate, useSearchParams } from "react-router-dom";
 // CPM Part G (2026-05-15) -- created_at + deadline rendered MM/DD/YYYY
 // via the chokepoint helper.
 import { formatDateDisplay } from "../lib/dateUtil";
+import { useCurrentUser } from "../lib/drPermissions";
+import { isReadOnlyRole } from "../lib/rolePermissions";
+
+/** Post or respond on the marketplace: every role but the read-only viewer
+ *  (backend iter5_router post_marketplace / respond_marketplace,
+ *  ensure_not_read_only). */
+export function canUseMarketplace(user) {
+  return !isReadOnlyRole(user);
+}
 
 const TYPES = ["sub_invitation", "equipment_rental", "labor_request", "materials"];
 const VISIBILITY = ["network", "union_hall", "public", "private"];
 
 export default function MarketplaceFull() {
   const { activeId } = useProjects();
+  const canPost = canUseMarketplace(useCurrentUser());
   const [postings, setPostings] = useState([]);
   const [tasks, setTasks] = useState([]);
   const [escrow, setEscrow] = useState(null);
@@ -144,7 +154,7 @@ export default function MarketplaceFull() {
           <ShoppingBasket className="h-5 w-5 text-blue-600" />
           <h1 className="text-2xl font-semibold">Marketplace</h1>
         </div>
-        <Dialog open={open} onOpenChange={setOpen}>
+        {canPost && <Dialog open={open} onOpenChange={setOpen}>
           <DialogTrigger asChild>
             {/* pt.40: primary sbtn, no Plus icon. */}
             <button data-testid="new-posting-btn" className="sbtn sbtn-sm sbtn-primary">New posting</button>
@@ -186,7 +196,7 @@ export default function MarketplaceFull() {
               <Button data-testid="mp-create" onClick={create} disabled={!form.title || !form.description} className="max-md:w-full max-md:min-h-[44px] bg-blue-600 hover:bg-blue-700">Post</Button>
             </div>
           </DialogContent>
-        </Dialog>
+        </Dialog>}
       </div>
 
       {escrow && (escrow.transaction_count > 0 || escrow.in_escrow_usd > 0) && (
@@ -215,9 +225,11 @@ export default function MarketplaceFull() {
               <div className="text-xs font-mono mt-1">${p.budget_low?.toLocaleString() || "—"} – ${p.budget_high?.toLocaleString() || "—"}</div>
             )}
             <div className="flex gap-2 mt-3">
-              <button data-testid={`mp-respond-${p.id}`} onClick={() => setRespondOpen(p)} className="text-xs bg-blue-600 text-white h-7 max-md:min-h-[44px] px-3 rounded inline-flex items-center gap-1">
-                <Send className="h-3 w-3" /> Respond
-              </button>
+              {canPost && (
+                <button data-testid={`mp-respond-${p.id}`} onClick={() => setRespondOpen(p)} className="text-xs bg-blue-600 text-white h-7 max-md:min-h-[44px] px-3 rounded inline-flex items-center gap-1">
+                  <Send className="h-3 w-3" /> Respond
+                </button>
+              )}
               <button data-testid={`mp-view-resp-${p.id}`} onClick={() => showResponses(p)} className="text-xs border border-slate-200 h-7 max-md:min-h-[44px] px-3 rounded inline-flex items-center gap-1">
                 <Eye className="h-3 w-3" /> Responses
               </button>

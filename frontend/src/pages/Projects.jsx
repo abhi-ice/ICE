@@ -217,6 +217,18 @@ function VendorPicker({ kind, vendors, selectedIds, onToggle }) {
   );
 }
 
+
+// Contract value and contract days cannot be negative (regression
+// 12/30/2026; the server refuses negatives too). Returns a plain message
+// for the field, or "" when the value is fine or empty.
+export function negativeNumberMessage(value, label) {
+  const t = String(value ?? "").trim();
+  if (!t) return "";
+  const n = Number(t);
+  if (!Number.isFinite(n)) return `${label} must be a number.`;
+  return n < 0 ? `${label} cannot be negative.` : "";
+}
+
 export default function Projects() {
   const [projects, setProjects] = useState([]);
   const [open, setOpen] = useState(false);
@@ -320,8 +332,12 @@ export default function Projects() {
     setOpen(true);
   };
 
+  const valueProblem = negativeNumberMessage(form.contract_value_usd, "Contract value");
+  const daysProblem = negativeNumberMessage(form.contract_days, "Contract days");
+
   const submit = async () => {
     if (busy) return;
+    if (valueProblem || daysProblem) { toast.error(valueProblem || daysProblem); return; }
     setBusy(true);
     try {
       const payload = { ...form,
@@ -449,7 +465,8 @@ export default function Projects() {
               </div>
               <div>
                 <FieldLabel optional className="field-label">Contract value (USD)</FieldLabel>
-                <input data-testid="np-value" type="number" value={form.contract_value_usd} onChange={(e) => setForm({ ...form, contract_value_usd: e.target.value })} className="w-full h-9 px-3 rounded border border-input bg-background" />
+                <input data-testid="np-value" type="number" min="0" value={form.contract_value_usd} onChange={(e) => setForm({ ...form, contract_value_usd: e.target.value })} aria-invalid={!!valueProblem} className="w-full h-9 px-3 rounded border border-input bg-background" />
+                {valueProblem && <div data-testid="np-value-error" className="text-xs text-rose-600 mt-1">{valueProblem}</div>}
               </div>
               <div>
                 <FieldLabel optional className="field-label">Address</FieldLabel>
@@ -513,7 +530,9 @@ export default function Projects() {
                       <FieldLabel optional className="field-label">Contract days</FieldLabel>
                       <input data-testid="np-contract-days" type="number" min="0"
                         value={form.contract_days} onChange={(e) => setForm({ ...form, contract_days: e.target.value })}
+                        aria-invalid={!!daysProblem}
                         className="w-full h-9 px-3 rounded border border-input bg-background" />
+                      {daysProblem && <div data-testid="np-contract-days-error" className="text-xs text-rose-600 mt-1">{daysProblem}</div>}
                     </div>
                     <div>
                       <FieldLabel optional className="field-label">Calendar basis</FieldLabel>
@@ -620,7 +639,7 @@ export default function Projects() {
               </div>
 
               {/* pt.40: modal primary action -> sbtn-md (32px). */}
-              <button data-testid="np-submit" onClick={submit} disabled={!form.name || busy} className="sbtn sbtn-md sbtn-primary">{busy ? "Saving…" : (editId ? "Save" : "Create")}</button>
+              <button data-testid="np-submit" onClick={submit} disabled={!form.name || busy || !!valueProblem || !!daysProblem} className="sbtn sbtn-md sbtn-primary">{busy ? "Saving…" : (editId ? "Save" : "Create")}</button>
             </div>
           </DialogContent>
         </Dialog>

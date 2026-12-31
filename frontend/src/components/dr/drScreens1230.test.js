@@ -191,6 +191,30 @@ describe("7. 'Start report anyway' and New daily report on phones", () => {
   });
   test("date box, Open and Cancel 44 px tall", () => {
     expect(rule(phoneCss, "body [data-testid=\"dr-new-date\"]")).toMatch(/min-height: 44px/);
+    // 12/31/2026: the 44 px rule for the date box must beat the app-wide
+    // phone input rule in index.css (40 px), which is more specific than a
+    // bare [data-testid] selector.
+    const spec = (sel) => {
+      let a = 0; let b = 0; let c = 0;
+      let x = sel.replace(/:not\(([^)]*)\)/g, (_, inner) => { const [ia, ib, ic] = spec(inner); a += ia; b += ib; c += ic; return " "; });
+      x = x.replace(/\[[^\]]*\]/g, () => { b += 1; return " "; });
+      x = x.replace(/#[\w-]+/g, () => { a += 1; return " "; });
+      x = x.replace(/\.[\w-]+/g, () => { b += 1; return " "; });
+      x = x.replace(/:[\w-]+/g, () => { b += 1; return " "; });
+      (x.match(/[a-zA-Z][\w-]*/g) || []).forEach(() => { c += 1; });
+      return [a, b, c];
+    };
+    const beats = (p, q) => p[0] !== q[0] ? p[0] > q[0] : p[1] !== q[1] ? p[1] > q[1] : p[2] > q[2];
+    const indexCss = read("index.css");
+    const appSel = ".app-main input:not([type=\"checkbox\"]):not([type=\"radio\"]):not([type=\"range\"])";
+    expect(rule(indexCss, appSel)).toMatch(/min-height: 40px/);
+    const dateSel = "body .app-main input[data-testid=\"dr-new-date\"]:not([type=\"checkbox\"]):not([type=\"radio\"]):not([type=\"range\"])";
+    expect(rule(phoneCss, dateSel + " {")).toMatch(/min-height: 44px/);
+    expect(spec(appSel)).toEqual([0, 4, 1]);
+    expect(beats(spec(dateSel), spec(appSel))).toBe(true);
+    // Inside the phone-only block, and scoped to the date box alone.
+    expect(phoneCss.indexOf(dateSel)).toBeGreaterThan(phoneCss.lastIndexOf("@media (max-width: 767.98px)"));
+    expect(phoneCss.split(dateSel)).toHaveLength(2);
     expect(phone).toMatch(/data-testid="dr-new-date"/);
     expect(phone).toMatch(/data-testid="dr-new-confirm"/);
     expect(phone).toMatch(/data-testid="dr-new-cancel"/);

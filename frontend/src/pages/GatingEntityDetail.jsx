@@ -147,7 +147,7 @@ export default function GatingEntityDetail() {
                   <th>Constraint</th>
                   <th title="Crew-hours lost on this activity due to this constraint">Impact (h)</th>
                   <th>Progress</th>
-                  <th>DR status</th>
+                  <th>Daily report status</th>
                 </tr>
               </thead>
               <tbody>

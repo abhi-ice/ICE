@@ -56,19 +56,39 @@ export function laterDraftWarning(row, value) {
 }
 
 /** Plain note for under the slider: why it stops at a limit, or the
- *  later-draft warning; else "". */
-export function progressLimitNote(row, value) {
-  return progressStopNote(row, value) || laterDraftWarning(row, value);
+ *  later-draft warning; else "". `step` is the slider's step: the note
+ *  also shows when the value is within one step of a limit (the next step
+ *  would pass it), so a coarse slider never stops short without saying
+ *  why. */
+export function progressLimitNote(row, value, step = 0) {
+  return progressStopNote(row, value, step) || laterDraftWarning(row, value);
 }
 
-/** Plain note for under the slider when it sits at a limit, else "". */
-function progressStopNote(row, value) {
+const offGrid = (n, step) => Number.isFinite(n) && step > 1 && Math.round(n) % step !== 0;
+
+/** The step for a progress slider (12/31/2026). Normally `preferred`
+ *  (5 on the desktop); 1 when a limit set by another report, or the value
+ *  itself, is not a multiple of it, so the slider can reach the exact
+ *  limit (a ceiling of 6% is reachable, not stuck at 5%). */
+export function progressSliderStep(row, value, preferred = 5) {
   const { floor, floorFrom, ceiling, ceilingFrom } = progressLimitsOf(row);
   const v = Number(value);
-  if (floorFrom && floor > 0 && v <= floor) {
+  if ((floorFrom && offGrid(floor, preferred))
+      || (ceilingFrom && offGrid(ceiling, preferred))
+      || offGrid(v, preferred)) return 1;
+  return preferred;
+}
+
+/** Plain note for under the slider when it sits at (or within one step
+ *  of) a limit, else "". */
+function progressStopNote(row, value, step = 0) {
+  const { floor, floorFrom, ceiling, ceilingFrom } = progressLimitsOf(row);
+  const v = Number(value);
+  const near = Number(step) > 0 ? Number(step) : 0;
+  if (floorFrom && floor > 0 && (v <= floor || (near && v - near < floor))) {
     return `Can't go below ${floor}% — set on the ${reportDay(floorFrom)} report. Edit that report to lower it.`;
   }
-  if (ceilingFrom && ceiling < 100 && v >= ceiling) {
+  if (ceilingFrom && ceiling < 100 && (v >= ceiling || (near && v + near > ceiling))) {
     return `Can't go above ${ceiling}% — set on the ${reportDay(ceilingFrom)} report. Edit that report first to raise it here.`;
   }
   return "";

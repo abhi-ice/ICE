@@ -60,7 +60,7 @@ const MAX_CLIP_MS = 30 * 60 * 1000;  // 30 minutes per clip
 
 const MODES = [
   { value: "manual",         label: "Manual form entry",          requiresOnline: false, requiresVoice: false },
-  { value: "voice_async",    label: "Voice memo (AI fills DR)",   requiresOnline: true,  requiresVoice: true  },
+  { value: "voice_async",    label: "Voice memo (AI fills the report)",   requiresOnline: true,  requiresVoice: true  },
   { value: "voice_live",     label: "Live conversational (AI guides)", requiresOnline: true, requiresVoice: true  },
   { value: "offline_manual", label: "Manual offline (autosave draft)", requiresOnline: false, requiresVoice: false },
   { value: "offline_voice",  label: "Voice offline (sync later)",  requiresOnline: false, requiresVoice: true  },

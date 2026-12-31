@@ -137,6 +137,7 @@ import WorkerNamesInput, { cleanNames, missingNames, editStartCount, namesMissin
 import { loadCrewCompanies, cachedCrewCompanies, crewFill, tradeOptions, canonicalTrade, crewSizeProblem } from "../lib/crewCompanies";
 import { parseCarryGuard, stringifyCarryGuard, tasksToCarry, carryRowsFor, dayGap } from "../lib/crewCarry";
 import { signInUrl, SIGN_IN_LABELS } from "../lib/crewSignIn";
+import { photoIdsKey } from "../lib/photoIdsKey";
 
 // Names on a saved crew card; flags workers whose names are still missing.
 // A crew chip lists at most 6 names, then "and N more" (regression 12/23/2026:
@@ -203,7 +204,7 @@ function LockedAddReasonBlock({ value, onChange, eventLabel = "this event", test
       </div>
       <textarea data-testid={testid} value={value || ""}
         onChange={(e) => onChange(e.target.value)}
-        placeholder="Why is this being added after the DR was submitted? (e.g. 'forgot to log discovery during demo')"
+        placeholder="Why is this being added after the daily report was submitted? (e.g. 'forgot to log discovery during demo')"
         aria-required="true"
         aria-invalid={!ok}
         className={`w-full p-2 rounded text-sm bg-white h-16 ${
@@ -267,7 +268,7 @@ function handleLockedAddError(e, _eventType) {
 //     out + tooltip when offline OR when GEMINI_API_KEY isn't configured.
 const DR_INTAKE_MODES = [
   { value: "manual",     label: "Manual",     hint: "Type values into the form",                 requiresOnline: false, requiresGemini: false },
-  { value: "voice_memo", label: "Voice Memo", hint: "Record voice recap, AI fills DR",          requiresOnline: false, requiresGemini: true  },
+  { value: "voice_memo", label: "Voice Memo", hint: "Record voice recap, AI fills the report", requiresOnline: false, requiresGemini: true  },
   { value: "live_voice", label: "Live Voice", hint: "AI guides you with questions in real time", requiresOnline: true,  requiresGemini: true  },
 ];
 
@@ -602,7 +603,7 @@ export default function DailyReports() {
               ? "Upload your client's xlsx daily report template"
               : "Only project admins can upload a client template"}
             className="sbtn sbtn-md sbtn-secondary">
-            <Upload /> Upload DR Template
+            <Upload /> Upload Daily Report Template
           </button>
           {drViewOnly ? (
             <span data-testid="dr-view-only-note" className="text-xs text-muted-foreground self-center">
@@ -1224,7 +1225,7 @@ function DailyReportDetail({ id, intakeMode = "manual", onBack }) {
       ) {
         setNoWorkModal({ reason: "", note: "" });
         toast.info(
-          "This DR has no activities or events. Pick a no-work-day reason to submit.",
+          "This daily report has no activities or events. Pick a no-work-day reason to submit.",
         );
         return false;
       }
@@ -1762,7 +1763,7 @@ function DailyReportDetail({ id, intakeMode = "manual", onBack }) {
             <label className="flex items-start gap-2 text-sm">
               <input type="checkbox" checked readOnly disabled
                 data-testid="no-work-ack" className="mt-0.5" />
-              <span><strong>File as a no-work day</strong> (required to submit a blank DR)</span>
+              <span><strong>File as a no-work day</strong> (required to submit a blank daily report)</span>
             </label>
             <div>
               <FieldLabel required className="field-label">Reason</FieldLabel>
@@ -2843,7 +2844,7 @@ function PresencePanel({ rows, dailyReportId, locked, reload, projectId, grid = 
             <tr>
               <th>Company</th>
               <th>Trade <span className="text-rose-500">*</span></th>
-              <th title="Optional: link this crew to a scheduled activity on today's DR">Task</th>
+              <th title="Optional: link this crew to a scheduled activity on today's daily report">Task</th>
               <th>Headcount</th>
               <th>Hrs/person</th>
               <th>Sub-total</th>
@@ -4956,7 +4957,7 @@ function NotesPanel({ report, dailyReportId, locked, reload }) {
       <JigsawField entityType="daily_report" entityId={dailyReportId}
         fieldPath="notes" userRole={userRole} fieldLabel="notes"
         onConfirm={(v) => setText(String(v ?? ""))}>
-        <textarea data-testid="dr-notes-textarea" disabled={locked} value={text}
+        <textarea data-testid="dr-notes-textarea" disabled={locked} value={text} maxLength={20000}
           onChange={(e) => setText(e.target.value)}
           placeholder="Free-text notes that go on the PDF (visitors, accidents-near-misses summary, manpower changes, etc.)"
           className="w-full h-28 px-3 py-2 rounded border border-slate-200 text-sm" />
@@ -5492,7 +5493,7 @@ function AuthPhoto({ photo, locked, dailyReportId, reload, onPreview }) {
             photo card. Saffron pill matches SupplementBadge style. */}
         {photo.is_supplement && (
           <span data-testid={`photo-supplement-${photo.id}`}
-            title={`Supplement to DR ${photo.parent_daily_report_date ? formatDateDisplay(photo.parent_daily_report_date) : (photo.parent_daily_report_id?.slice(0, 8) || "")}`}
+            title={`Supplement to the daily report for ${photo.parent_daily_report_date ? formatDateDisplay(photo.parent_daily_report_date) : (photo.parent_daily_report_id?.slice(0, 8) || "")}`}
             className="bg-amber-200 text-amber-900 rounded px-1 text-xs font-mono">
             SUPP
           </span>
@@ -5567,7 +5568,7 @@ function VoicePanel({ rows }) {
           </div>
         ))}
         {!rows.length && <div className="text-xs text-slate-400 py-4 text-center">
-          No voice memos linked to this report. Use the floating mic to record one — then link it to this DR via the result sheet.
+          No voice memos linked to this report. Use the floating mic to record one — then link it to this daily report from the result sheet.
         </div>}
       </div>
     </PanelShell>
@@ -7618,6 +7619,17 @@ function HeldPhotosBanner({ dailyReportId, defaultReason = "", onSent, floating 
 
 function FlowPhotos({ dailyReportId, photos, queued = [], canAdd, photoBusy, onAddFiles, reload, removeReason = null }) {
   const photoIds = (photos || []).map((p) => p.id).filter(Boolean);
+  // The parent builds a new photos array on every redraw (it redraws every
+  // few seconds), so effects key on the set of photo ids, not the array.
+  const photoKey = photoIdsKey(photoIds);
+  const [isOnline, setIsOnline] = useState(typeof navigator !== "undefined" ? navigator.onLine !== false : true);
+  useEffect(() => {
+    const on = () => setIsOnline(true);
+    const off = () => setIsOnline(false);
+    window.addEventListener("online", on);
+    window.addEventListener("offline", off);
+    return () => { window.removeEventListener("online", on); window.removeEventListener("offline", off); };
+  }, []);
   const seenRef = useRef(new Set());
   const [pinned, setPinned] = useState(() => new Set(photoIds));
   const [lightbox, setLightbox] = useState(null);
@@ -7637,7 +7649,7 @@ function FlowPhotos({ dailyReportId, photos, queued = [], canAdd, photoBusy, onA
       return next;
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [photos]);
+  }, [photoKey]);
 
   const pinnedIds = [...pinned].filter((pid) => photoIds.includes(pid));
   const togglePin = (pid) => setPinned((s) => {
@@ -7669,6 +7681,8 @@ function FlowPhotos({ dailyReportId, photos, queued = [], canAdd, photoBusy, onA
   });
   useEffect(() => {
     if (!dailyReportId) return undefined;
+    // No connection: skip; the fetch runs again when the connection is back.
+    if (!isOnline) return undefined;
     let cancelled = false;
     api.get(`/daily-reports/${dailyReportId}/photo-reviews`)
       .then(({ data }) => {
@@ -7681,7 +7695,7 @@ function FlowPhotos({ dailyReportId, photos, queued = [], canAdd, photoBusy, onA
       .catch(() => {});
     return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [dailyReportId, photos]);
+  }, [dailyReportId, photoKey, isOnline]);
 
   // On a submitted or approved report (removeReason is not null) saving or
   // removing a review needs the reason typed at the top (12/08/2026).
@@ -9024,7 +9038,7 @@ function FlowNotesSheet({ open, id, report, onClose, reload, locked, lockedReaso
         )}
         <div className="dr-flow-fld">
           <label>Notes for today</label>
-          <textarea value={text} readOnly={readOnly} data-testid="dr-flow-notes-text" rows={6}
+          <textarea value={text} readOnly={readOnly} data-testid="dr-flow-notes-text" rows={6} maxLength={20000}
             style={{ minHeight: 140, fontSize: 16 }}
             placeholder="Visitors, weather effects, crew changes, anything notable…"
             onChange={(e) => setText(e.target.value)} />

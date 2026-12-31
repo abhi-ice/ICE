@@ -49,7 +49,7 @@ import { cleanNames, missingNames, editStartCount, namesMissingByCard } from "./
 import { loadCrewCompanies, crewFill, tradeOptions, canonicalTrade } from "../../lib/crewCompanies";
 import { downloadCrewSignIn, SIGN_IN_LABELS } from "../../lib/crewSignIn";
 import {
-  clampToProgressLimits, progressLimitNote, isProgressOutOfRange, progressOutOfRangeMessage,
+  clampToProgressLimits, progressLimitNote, progressSliderStep, isProgressOutOfRange, progressOutOfRangeMessage,
 } from "../../lib/progressLimits";
 
 /* ================= option lists — mockup labels, real enum values ================= */
@@ -2007,10 +2007,12 @@ export default function DrGuidedDesktop({
             <div className={`rc ${gateLockedUi ? "lockdim" : ""}`}>
               <div className={`progval${m.pct === 0 ? " zero" : ""}`}>{m.pct}% done</div>
               <div className="progmeta">was {m.sod}%{m.planned != null ? ` · planned ${m.planned}%` : ""}</div>
-              <input type="range" className="progrange" min="0" max="100" step="5" value={m.pct}
+              {/* Step 5 normally; step 1 when a limit from another report
+                  is not a multiple of 5, so the exact limit is reachable. */}
+              <input type="range" className="progrange" min="0" max="100" step={progressSliderStep(m.row, m.pct)} value={m.pct}
                 disabled={gateLockedUi} onChange={(e) => setProg(m, e.target.value, false)} />
-              {progressLimitNote(m.row, m.pct) && (
-                <div className="hint" data-testid={`progress-limit-note-${r.id}`}>{progressLimitNote(m.row, m.pct)}</div>
+              {progressLimitNote(m.row, m.pct, progressSliderStep(m.row, m.pct)) && (
+                <div className="hint" data-testid={`progress-limit-note-${r.id}`}>{progressLimitNote(m.row, m.pct, progressSliderStep(m.row, m.pct))}</div>
               )}
             </div>
             <div className="ra" />
@@ -2419,7 +2421,7 @@ export default function DrGuidedDesktop({
             <div className={`notespop${notesOpen ? " show" : ""}`}>
               <div className="nt">Daily notes</div>
               <div className="hint" style={{ margin: "0 0 10px" }}>Write anything worth remembering about today. This goes on the printed report.</div>
-              <textarea className="i" style={{ minHeight: 120 }} value={notesText} readOnly={viewOnly}
+              <textarea className="i" style={{ minHeight: 120 }} value={notesText} readOnly={viewOnly} maxLength={20000}
                 placeholder="Visitors, weather effects, crew changes, anything notable..."
                 onChange={(e) => { setNotesText(e.target.value); setNotesDirty(true); }} />
               <div style={{ display: "flex", gap: 10, marginTop: 12, justifyContent: "flex-end" }}>

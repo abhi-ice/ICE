@@ -82,6 +82,13 @@
   /* New daily report: the date box, Open and Cancel */
   body [data-testid="dr-new-date"], body [data-testid="dr-new-confirm"],
   body [data-testid="dr-new-cancel"] { min-height: 44px; }
+  /* The app-wide phone rule for inputs in index.css
+     (.app-main input:not(checkbox):not(radio):not(range), 40 px) is more
+     specific than the line above, so the date box needs a rule that beats
+     it (12/31/2026). Scoped to this one input. */
+  body .app-main input[data-testid="dr-new-date"]:not([type="checkbox"]):not([type="radio"]):not([type="range"]) {
+    min-height: 44px;
+  }
 
   /* Confirmation boxes opened from the daily report screens (for example
      "Start report anyway" before the notice to proceed, or deleting a
