@@ -6,6 +6,7 @@
 import { useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import BackButton from "../components/BackButton";
+import RecordNotFound from "../lib/recordNotFound";
 import { ChevronLeft, AlertTriangle, Clock, FileText, Calendar } from "lucide-react";
 import api from "../lib/api";
 import { toast } from "../components/ui/sonner";
@@ -17,6 +18,9 @@ import { formatDateDisplay } from "../lib/dateUtil";
 export default function GatingEntityDetail() {
   const { id } = useParams();
   const [data, setData] = useState(null);
+  // True when the record could not be loaded: shows the not-found state
+  // instead of "Loading" forever.
+  const [loadFailed, setLoadFailed] = useState(false);
   const [affected, setAffected] = useState(null);
 
   const refresh = async () => {
@@ -27,13 +31,19 @@ export default function GatingEntityDetail() {
       ]);
       setData(d);
       setAffected(a);
+      setLoadFailed(false);
     } catch (e) {
+      setLoadFailed(true);
       toast.error(e.response?.data?.detail || "Load failed");
     }
   };
   useEffect(() => { refresh(); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [id]);
 
-  if (!data) return <div className="p-4 text-sm text-slate-500">Loading gating entity…</div>;
+  if (!data) {
+    return loadFailed
+      ? <RecordNotFound to="/" label="Dashboard" />
+      : <div className="p-4 text-sm text-slate-500">Loading…</div>;
+  }
 
   const ge = data.gating_entity;
   const u = data.underlying || {};
@@ -47,7 +57,7 @@ export default function GatingEntityDetail() {
   const typeLabel = ({
     rfi: "RFI", submittal: "Submittal", field_issue: "Field Issue",
     bulletin: "Bulletin", coordination_request: "Coordination Request",
-    mop: "MOP", hot_work_permit: "Hot Work Permit",
+    mop: "Method of Procedure", hot_work_permit: "Hot Work Permit",
   })[ge.entity_type] || ge.entity_type;
 
   // Best-effort title — each entity type stores its summary in a
@@ -82,7 +92,7 @@ export default function GatingEntityDetail() {
             <span className={`pill ${statusColor}`}>{(ge.status || "").replace(/_/g, " ")}</span>
             {overSla && (
               <span className="pill pill-red inline-flex items-center gap-1">
-                <AlertTriangle className="h-3 w-3" /> over SLA
+                <AlertTriangle className="h-3 w-3" /> past response deadline
               </span>
             )}
           </div>
@@ -91,18 +101,18 @@ export default function GatingEntityDetail() {
         <div className="mt-3 pt-3 border-t border-slate-100 grid grid-cols-2 md:grid-cols-5 gap-3 text-xs">
           <Metric label="Submitted" value={formatDateDisplay(ge.submitted_at)} />
           <Metric label="Target response" value={formatDateDisplay(ge.target_response_at)} />
-          <Metric label="SLA (working days)" value={ge.sla_working_days} />
+          <Metric label="Response time allowed (working days)" value={ge.sla_working_days} />
           <Metric label="Working days open" value={ge.current_age_working_days ?? "—"} />
           <Metric label="Calendar days open" value={ge.current_age_calendar_days ?? "—"} />
         </div>
         <div className="mt-2 text-xs text-slate-500">
-          Owner attribution: <b>{ge.owner_attribution}</b> · Cause class: <b>{(ge.cause_class || "").replace(/_/g, " ")}</b>
+          Responsible party: <b>{ownerAttributionLabel(ge.owner_attribution)}</b> · Cause: <b>{(ge.cause_class || "").replace(/_/g, " ")}</b>
         </div>
       </div>
 
       {/* Linked tasks */}
       <div className="surface p-4">
-        <div className="font-medium text-sm mb-3">Construction tasks gated by this entity</div>
+        <div className="font-medium text-sm mb-3">Construction tasks held up by this item</div>
         {tasks.length === 0 && <div className="text-xs text-slate-400">No linked tasks.</div>}
         <div className="space-y-1">
           {tasks.map((t) => {
@@ -115,7 +125,7 @@ export default function GatingEntityDetail() {
                 <span className="flex-1 truncate">{t.description}</span>
                 <span className="text-slate-500 tabular-nums">{t.pct_complete ?? 0}%</span>
                 {t.computed_status && <span className={`pill ${csClass} capitalize`}>{(t.computed_status || "").replace(/_/g, " ")}</span>}
-                {t.is_critical_path && <span className="pill pill-red">CP</span>}
+                {t.is_critical_path && <span className="pill pill-red">Critical path</span>}
                 {slip && (
                   <span className="text-amber-700 font-medium">→ {formatDateDisplay(t.projected_finish_date)}</span>
                 )}
@@ -131,11 +141,11 @@ export default function GatingEntityDetail() {
           <Calendar className="h-4 w-4 text-slate-500" />
           <div className="font-medium text-sm">Affected daily reports</div>
           <div className="ml-auto text-xs text-slate-500">
-            {affected ? `${affected.row_count} row(s) · ${affected.total_production_impact_hours}h impact total` : "loading…"}
+            {affected ? `${affected.row_count} row(s) · ${affected.total_production_impact_hours} hours lost in total` : "loading…"}
           </div>
         </div>
         {affected && affected.row_count === 0 && (
-          <div className="text-xs text-slate-400">No daily-report rows have logged a constraint pointing at this entity yet.</div>
+          <div className="text-xs text-slate-400">No daily report rows have logged a constraint pointing at this item yet.</div>
         )}
         {affected && affected.row_count > 0 && (
           <div className="overflow-x-auto">
@@ -145,7 +155,7 @@ export default function GatingEntityDetail() {
                   <th>Date</th>
                   <th>Activity</th>
                   <th>Constraint</th>
-                  <th title="Crew-hours lost on this activity due to this constraint">Impact (h)</th>
+                  <th title="Crew-hours lost on this activity due to this constraint">Hours lost</th>
                   <th>Progress</th>
                   <th>Daily report status</th>
                 </tr>
@@ -181,6 +191,24 @@ export default function GatingEntityDetail() {
       </div>
     </div>
   );
+}
+
+// Regression 12/31/2026: the responsible party showed the stored code
+// ("a_e"). Same choices as the delay form; an unknown code shows in
+// plain words.
+const OWNER_ATTRIBUTION_LABELS = {
+  none: "None",
+  gc: "General contractor",
+  a_e: "Architect / engineer",
+  owner: "Owner / government",
+  sub: "Subcontractor",
+  external_authority: "Outside authority (utility, regulator)",
+  tenant: "Tenant",
+};
+export function ownerAttributionLabel(code) {
+  const k = String(code || "").trim().toLowerCase();
+  if (!k) return "—";
+  return OWNER_ATTRIBUTION_LABELS[k] || k.replace(/_/g, " ");
 }
 
 function Metric({ label, value }) {

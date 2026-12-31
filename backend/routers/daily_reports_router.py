@@ -488,28 +488,56 @@ REPORT_LINKED_COLLECTIONS = ("delays", "qc_issues", "safety_events", "rfis",
                              "deliveries", "coordination_events", "voice_annotations")
 # Fields that point at a daily report on those records.
 REPORT_LINK_FIELDS = ("daily_report_id", "parent_daily_report_id", "linked_daily_report_id")
+# Voice notes (and any record using the generic link pair) name the report
+# as linked_entity_type "daily_report" + linked_entity_id (12/31/2026: these
+# were never cleared, so a deleted report's voice notes kept pointing at it).
+# The type is matched without regard to case or spaces, the same way
+# voice_router.report_link_of reads it.
+_DAILY_REPORT_ENTITY_TYPE = {"$regex": r"^\s*daily_report\s*$", "$options": "i"}
 
 
-async def unlink_records_from_deleted_report(db, tenant_id: str, daily_report_id: str) -> dict:
+async def unlink_records_from_deleted_report(db, tenant_id: str, daily_report_id: str,
+                                             project_id: Optional[str] = None) -> dict:
     """Clear every link to `daily_report_id` on the independent records
-    above. Returns {collection: records changed}."""
+    above. Returns {collection: number of records changed} (each record is
+    counted once, however many of its fields pointed at the report).
+
+    `project_id` (the deleted report's project) is written onto unlinked
+    voice notes that have no project of their own, so older notes, which
+    found their project only through the report link, still list under
+    the right project."""
     changed: dict = {}
     for coll in REPORT_LINKED_COLLECTIONS:
-        n = 0
+        clauses = [{field: daily_report_id} for field in REPORT_LINK_FIELDS]
+        entity_clause = {"linked_entity_type": _DAILY_REPORT_ENTITY_TYPE,
+                         "linked_entity_id": daily_report_id}
+        clauses.append(entity_clause)
+        hit_ids = {d.get("id") or str(d.get("_id")) for d in await db[coll].find(
+            tenant_filter(tenant_id, {"$or": clauses}), {"id": 1}).to_list(None)}
         for field in REPORT_LINK_FIELDS:
-            res = await db[coll].update_many(
+            await db[coll].update_many(
                 tenant_filter(tenant_id, {field: daily_report_id}),
                 {"$set": {field: None}},
             )
-            n += getattr(res, "modified_count", 0) or 0
-        changed[coll] = n
+        if project_id:
+            await db[coll].update_many(
+                tenant_filter(tenant_id, {**entity_clause,
+                                          "$or": [{"project_id": None}, {"project_id": ""}]}),
+                {"$set": {"project_id": project_id}},
+            )
+        await db[coll].update_many(
+            tenant_filter(tenant_id, entity_clause),
+            {"$set": {"linked_entity_type": None, "linked_entity_id": None}},
+        )
+        changed[coll] = len(hit_ids)
     # Late-entry activity rows filed on another report keep their row;
     # only the pointer to the deleted report is cleared. (These rows do
     # not carry tenant_id; the report id is unique.)
-    await db.daily_report_activities.update_many(
+    res = await db.daily_report_activities.update_many(
         {"parent_daily_report_id": daily_report_id},
         {"$set": {"parent_daily_report_id": None}},
     )
+    changed["daily_report_activities"] = getattr(res, "modified_count", 0) or 0
     return changed
 
 
@@ -616,8 +644,12 @@ async def delete_daily_report(daily_report_id: str, reason: Optional[str] = None
     # listed (deliveries and coordination events were missed, so they
     # kept pointing at a report that no longer exists), and late entries
     # filed against this report (parent_daily_report_id) are unlinked too.
-    await unlink_records_from_deleted_report(db, ctx["tenant_id"], daily_report_id)
-    cascade_collections = list(REPORT_LINKED_COLLECTIONS)
+    unlinked_counts = await unlink_records_from_deleted_report(
+        db, ctx["tenant_id"], daily_report_id, project_id=before.get("project_id"))
+    # The answer names only the collections where records were really
+    # unlinked, with how many (12/31/2026: it used to list every
+    # collection, voice notes included, whether or not anything changed).
+    cascade_collections = [c for c, n in unlinked_counts.items() if n]
 
     affected_task_ids = reversal["reverted"]
 
@@ -654,6 +686,7 @@ async def delete_daily_report(daily_report_id: str, reason: Optional[str] = None
     )
     return {"ok": True,
             "cascade_unlinked": cascade_collections,
+            "cascade_unlinked_counts": unlinked_counts,
             "cascade_deleted": {"daily_presence": len(presence_to_delete),
                                 "daily_report_attendance": len(attendance_to_delete),
                                 "photos": len(photos_to_delete)},

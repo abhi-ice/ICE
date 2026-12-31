@@ -1,5 +1,6 @@
 """Resources: crews, equipment, people, certifications."""
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
+from pymongo.errors import DuplicateKeyError
 from datetime import date, timedelta
 from typing import Optional
 from database import get_db, tenant_filter
@@ -39,6 +40,73 @@ async def _bg_recompute_capacity(tenant_id: str, crew_id: str):
 
 
 # --- Crews ---
+CREW_CODE_TAKEN = "Crew code already exists"
+# Statuses that mean a crew was removed (same set the generic delete and
+# edit treat as a delete, routers/iter8_router._SOFT_DELETE_STATUSES).
+CREW_REMOVED_STATUSES = ("archived", "deleted", "removed", "void", "voided")
+CREW_CODE_INDEX_KEYS = [("tenant_id", 1), ("crew_code", 1)]
+CREW_CODE_INDEX_NAME = "tenant_id_1_crew_code_1_not_removed"
+
+
+def _crew_code_partial_filter() -> dict:
+    """Index only crews whose status is a text other than the removed ones.
+    A partial index can't say "not in", so the filter lists the ranges of
+    text between the removed statuses (sorted): (< archived),
+    (archived, deleted), ..., (> voided)."""
+    removed = sorted(CREW_REMOVED_STATUSES)
+    ranges = [{"status": {"$lt": removed[0]}}]
+    for low, high in zip(removed, removed[1:]):
+        ranges.append({"status": {"$gt": low, "$lt": high}})
+    ranges.append({"status": {"$gt": removed[-1]}})
+    return {"$or": ranges}
+
+
+async def ensure_crew_code_index(db, logger=None) -> str:
+    """Crew codes are unique per company among crews that are not deleted
+    (regression 12/31/2026 round 2). Runs on every start and is safe to
+    repeat: it replaces the older unique index over all crews (which made a
+    deleted crew's code unusable) with a partial one that leaves removed
+    crews out. Stored crews are not changed. If the database refuses the
+    partial index, the older index is put back so codes stay unique.
+    Returns what it did: "ok", "created", "replaced" or "kept_old"."""
+    import logging
+    log = logger or logging.getLogger(__name__)
+    want = _crew_code_partial_filter()
+    try:
+        existing = await db.crews.index_information()
+    except Exception as exc:
+        log.error("Crew code index check failed: %s", exc)
+        return "kept_old"
+    old_names = []
+    for name, info in existing.items():
+        if [tuple(k) for k in info.get("key", [])] != [tuple(k) for k in CREW_CODE_INDEX_KEYS]:
+            continue
+        if not info.get("unique"):
+            continue
+        if info.get("partialFilterExpression") == want and name == CREW_CODE_INDEX_NAME:
+            return "ok"
+        old_names.append(name)
+    for name in old_names:
+        try:
+            await db.crews.drop_index(name)
+        except Exception as exc:
+            log.error("Crew code index: could not drop %s: %s", name, exc)
+            return "kept_old"
+    try:
+        await db.crews.create_index(
+            CREW_CODE_INDEX_KEYS, unique=True, name=CREW_CODE_INDEX_NAME,
+            partialFilterExpression=want)
+    except Exception as exc:
+        log.error("Crew code index: partial index refused (%s); keeping the "
+                  "unique index over all crews", exc)
+        try:
+            await db.crews.create_index(CREW_CODE_INDEX_KEYS, unique=True)
+        except Exception as exc2:
+            log.error("Crew code index: could not restore the old index: %s", exc2)
+        return "kept_old"
+    return "replaced" if old_names else "created"
+
+
 # project-scope: tenant-level (company crews, equipment, people, certifications)
 @router.post("/crews", response_model=Crew)
 async def create_crew(payload: CrewCreate, bg: BackgroundTasks,
@@ -49,11 +117,20 @@ async def create_crew(payload: CrewCreate, bg: BackgroundTasks,
     # Home project is optional; when given it must be one of the caller's
     # company's projects.
     await require_project_if_given(ctx, payload.home_project_id)
-    if await db.crews.find_one(tenant_filter(ctx["tenant_id"], {"crew_code": payload.crew_code}), {"_id": 0}):
-        raise HTTPException(409, "Crew code already exists")
+    # A deleted crew's code can be used again (regression 12/31/2026
+    # round 2): only crews that are not deleted count.
+    if await db.crews.find_one(tenant_filter(ctx["tenant_id"], {
+            "crew_code": payload.crew_code,
+            "status": {"$nin": list(CREW_REMOVED_STATUSES)}}), {"_id": 0, "id": 1}):
+        raise HTTPException(409, CREW_CODE_TAKEN)
     doc = payload.model_dump(mode="json")
     doc.update({"id": gen_id(), "tenant_id": ctx["tenant_id"], "status": "active", "created_at": utc_now().isoformat()})
-    await db.crews.insert_one(doc.copy())
+    try:
+        await db.crews.insert_one(doc.copy())
+    except DuplicateKeyError:
+        # Two saves at once, or a database that still has the older
+        # all-crews unique index (see ensure_crew_code_index).
+        raise HTTPException(409, CREW_CODE_TAKEN)
     # Bucket H Phase 4 -- seed 90 days of capacity for the new crew.
     bg.add_task(_bg_recompute_capacity, ctx["tenant_id"], doc["id"])
     return Crew(**doc)

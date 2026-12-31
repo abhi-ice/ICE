@@ -14,6 +14,7 @@ import { ChevronLeft, Pencil, Trash2, Lock } from "lucide-react";
 import api from "../lib/api";
 import { confirmRecordDelete } from "../lib/lockedRecordDelete";
 import BackButton from "../components/BackButton";
+import RecordNotFound from "../lib/recordNotFound";
 import { Button } from "../components/ui/button";
 // CPM Part G (2026-05-15) -- last_edited_at displayed MM/DD/YYYY.
 import { formatDateDisplay, formatDateTimeDisplay } from "../lib/dateUtil";
@@ -35,6 +36,9 @@ export default function CoordinationEventDetail() {
   const { id } = useParams();
   const nav = useNavigate();
   const [ev, setEv] = useState(null);
+  // True when the event could not be loaded: shows the not-found state
+  // instead of "Loading" forever.
+  const [loadFailed, setLoadFailed] = useState(false);
   const [editing, setEditing] = useState(false);
   // Addition 4 follow-up -- locked-DR edit modal toggle.
   const [lockedEditOpen, setLockedEditOpen] = useState(false);
@@ -46,6 +50,7 @@ export default function CoordinationEventDetail() {
     try {
       const { data } = await api.get(`/coordination-events/${id}`);
       setEv(data);
+      setLoadFailed(false);
       // Resolve the parent DR's status. Coordination uses
       // linked_daily_report_id (NOT daily_report_id like other events).
       // Fail-soft: if the lookup fails, treat as unlocked and let the
@@ -61,12 +66,17 @@ export default function CoordinationEventDetail() {
         setParentDrLocked(false);
       }
     } catch (e) {
+      setLoadFailed(true);
       toast.error(e.response?.data?.detail || "Load failed");
     }
   };
   useEffect(() => { refresh(); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [id]);
 
-  if (!ev) return <div className="p-4 text-sm text-slate-500">Loading…</div>;
+  if (!ev) {
+    return loadFailed
+      ? <RecordNotFound to="/coordination" label="Coordination log" />
+      : <div className="p-4 text-sm text-slate-500">Loading…</div>;
+  }
 
   const remove = async () => {
     // pt.37: themed modal (was window.confirm).

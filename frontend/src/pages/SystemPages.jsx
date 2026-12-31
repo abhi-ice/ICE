@@ -29,19 +29,36 @@ import {
 const AUDIT_OP_GROUPS = [
   {
     label: "Common",
-    ops: ["INSERT", "UPDATE", "DELETE"],
+    ops: ["INSERT", "UPDATE", "DELETE", "BULK_DELETE"],
   },
   {
     label: "Daily reports",
-    ops: ["SUPPLEMENT_FILED", "EVENT_EDITED_POST_SUBMIT",
+    ops: ["SUPPLEMENT_FILED",
            "EDIT_REQUEST_FILED", "EDIT_REQUEST_APPROVED",
            "EDIT_REQUEST_DENIED", "NO_WORK_DAY_SUBMITTED",
-           "DR_AS_PARENT_ORPHAN_DROP"],
+           "NO_WORK_DAY_CLEARED", "DR_AS_PARENT_ORPHAN_DROP",
+           "DELETE_LOCKED_WITH_REASON", "REPORT_AUTHOR_CHANGED",
+           "DR_TEMPLATE_UPLOADED", "DR_TEMPLATE_REMOVED",
+           "DR_VOICE_INTAKE_APPLIED", "SLIDER_GATE_OVERRIDE",
+           "DELETE_FROM_DR_DELETE", "REVERSED_BY_DR_DELETE",
+           "REVERSED_BY_DR_ROW_DELETE"],
+  },
+  // Regression 12/31/2026: the drawing and specification delete
+  // actions (and the others below) were written by the server but
+  // missing from this list.
+  {
+    label: "Drawings and specifications",
+    ops: ["DRAWING_DELETE", "SPEC_DELETE"],
+  },
+  {
+    label: "Delays",
+    ops: ["DELAY_RESOLVED", "DELAY_REOPENED", "DELAY_AI_REPORT_GENERATED",
+           "PAPERWORK_BLOCK"],
   },
   {
     label: "Photos",
     ops: ["PHOTO_TAG_CREATED", "PHOTO_CLASS_CHANGE",
-           "PHOTO_TRAY_ARCHIVE"],
+           "PHOTO_TRAY_ARCHIVE", "PHOTO_TRAY_DELETE", "PHOTO_REVIEW"],
   },
   {
     label: "Quality control + cascade",
@@ -52,7 +69,8 @@ const AUDIT_OP_GROUPS = [
   {
     label: "Project membership",
     ops: ["PROJECT_MEMBER_ADDED", "PROJECT_MEMBER_REMOVED",
-           "PROJECT_MEMBER_ROLE_CHANGED", "PROJECT_MEMBER_BACKFILL"],
+           "PROJECT_MEMBER_ROLE_CHANGED", "PROJECT_MEMBER_BACKFILL",
+           "MEMBER_ACCESS_CHANGED"],
   },
   {
     label: "Resource leveling",
@@ -65,7 +83,10 @@ const AUDIT_OP_GROUPS = [
     label: "Sign-in + admin",
     ops: ["ADMIN_PASSWORD_RESET", "GOOGLE_AUTH_REMOVED",
            "LINKAGE_FIELD_MIGRATED", "OPERATOR_PASSWORD_RESET",
-           "RESET_BOUNDARY"],
+           "RESET_BOUNDARY", "PASSWORD_RESET_SELF",
+           "PASSWORD_RESET_EMAIL_SENT", "PASSWORD_RESET_EMAIL_FAILED",
+           "PASSWORD_RESET_TOKEN_INVALIDATED", "INVITE_EMAIL_SENT",
+           "INVITE_EMAIL_FAILED", "DELETE_PROJECT", "CLOSE_TENANT"],
   },
   // Bucket F Phase 5 (2026-05-11) -- Photo AI op family. Surfacing
   // these in the filter dropdown lets compliance + admins audit AI
@@ -89,7 +110,7 @@ const AUDIT_OP_GROUPS = [
   // family. Surfacing every lifecycle op so compliance can audit
   // "AI suggested X, human did Y" without grepping raw audit feed.
   {
-    label: "Jigsaw suggestions",
+    label: "Field suggestions",
     ops: [
       "FIELD_SUGGESTIONS_INITIALIZED",
       "FIELD_SUGGESTION_CREATED",
@@ -113,6 +134,7 @@ const AUDIT_OP_GROUPS = [
       "SUBMITTAL_SLA_REVIEW_EVENT_RECORDED",
       "SUBMITTAL_SLA_REVIEWER_ASSIGNED",
       "SUBMITTAL_SLA_AGING_RECOMPUTED",
+      "SUBMITTAL_IMPACT_AUTO_SUGGESTED",
     ],
   },
   // Bucket I (2026-05-11) -- Recovery Report Generator op family.
@@ -157,11 +179,14 @@ const AUDIT_OP_GROUPS = [
   // locked DR via the add_reason flow. POST_SUBMIT_ADD_FIELDS_
   // INITIALIZED is the one-shot migration 017 audit op.
   {
-    label: "Post-submit add/edit",
+    label: "Changes after submit",
     ops: [
       "ACTIVITY_GRID_EDITED_POST_SUBMIT",
+      "ACTIVITY_GRID_DELETED_POST_SUBMIT",
       "EVENT_ADDED_POST_SUBMIT",
       "EVENT_EDITED_POST_SUBMIT",
+      "EVENT_DELETED_POST_SUBMIT",
+      "REPORT_EDITED_POST_SUBMIT",
       "POST_SUBMIT_ADD_FIELDS_INITIALIZED",
     ],
   },
@@ -202,7 +227,13 @@ const AUDIT_OP_GROUPS = [
       "CPM_RECOMPUTE",
       "SCHEDULE_DIFF_FAILED",
       "SCHEDULE_DIFF_GENERATED",
+      "SCHEDULE_DIFF_GENERATION_FAILED",
       "STATUS_COMPUTE",
+      "ACTIVITY_NAMES_APPROVED",
+      "LOGIC_CHANGE_APPROVED",
+      "MS_PROJECT_INGEST",
+      "LOOKAHEAD_TEMPLATE_UPLOADED",
+      "LOOKAHEAD_TEMPLATE_REMOVED",
     ],
   },
   {
@@ -216,7 +247,7 @@ const AUDIT_OP_GROUPS = [
     ],
   },
   {
-    label: "Cross-bucket infra",
+    label: "Automatic system actions",
     ops: [
       "AUTO_INSERT_FROM_GRID",
       "CASCADE_DELETE_FROM_DR",
@@ -228,7 +259,42 @@ const AUDIT_OP_GROUPS = [
       "SYNC",
     ],
   },
+  // One-time data updates run when the website is upgraded.
+  {
+    label: "Data updates",
+    ops: [
+      "CPM_FORWARD_RECONCILE_RECOMPUTED",
+      "CPM_IMPORTED_ANCHOR_RECOMPUTED",
+      "PREDECESSOR_SCHEMA_MIGRATED",
+      "PROJECT_HEADER_TEMPLATE_FIELDS_BACKFILLED",
+      "QC_REWORK_HOURS_TO_DAYS_MIGRATED",
+      "REMAINING_FLOAT_BACKFILLED",
+      "REM_FLOAT_CASCADE_RECOMPUTED",
+      "RESHAPE_COUNT_CORRECTED",
+      "RFI_PER_TASK_IMPACTS_BACKFILLED",
+      "SUBMITTAL_PER_TASK_IMPACTS_BACKFILLED",
+      "WORKING_DAY_FLOAT_RECOMPUTED",
+    ],
+  },
 ];
+
+/** Every action code listed in the Action filter. */
+export const KNOWN_AUDIT_OPS = AUDIT_OP_GROUPS.flatMap((g) => g.ops);
+
+/** The Action filter groups, plus an "Other actions" group for any code
+ *  seen in the loaded rows (or the current filter) that the fixed list
+ *  does not have yet, so every action in the table can be picked. */
+export function auditOpFilterGroups(seenOps = [], current = "") {
+  const known = new Set(KNOWN_AUDIT_OPS);
+  const extra = [];
+  for (const raw of [...(seenOps || []), current]) {
+    const op = String(raw || "").trim();
+    if (op && !known.has(op) && !extra.includes(op)) extra.push(op);
+  }
+  if (!extra.length) return AUDIT_OP_GROUPS;
+  extra.sort((a, b) => auditOpLabel(a).localeCompare(auditOpLabel(b)));
+  return [...AUDIT_OP_GROUPS, { label: "Other actions", ops: extra }];
+}
 
 // Regression 12/30/2026: the audit log showed raw codes (INSERT,
 // crew_capacity...). These turn a code into plain words; the raw code
@@ -249,6 +315,21 @@ const AUDIT_OP_LABELS = {
   TIA_PRIVILEGE_FLAGGED: "Time impact analysis marked privileged",
   TIA_PRIVILEGE_UNFLAGGED: "Time impact analysis privilege removed",
   ROLE_ENUM_EXTENDED: "Role list extended",
+  DRAWING_DELETE: "Drawing deleted",
+  SPEC_DELETE: "Specification deleted",
+  DELETE_LOCKED_WITH_REASON: "Submitted report deleted (reason given)",
+  BULK_DELETE: "Deleted in bulk",
+  DELETE_PROJECT: "Project deleted",
+  CLOSE_TENANT: "Company account closed",
+  MS_PROJECT_INGEST: "Microsoft Project file imported",
+  DELETE_FROM_DR_DELETE: "Deleted with its daily report",
+  REVERSED_BY_DR_DELETE: "Progress undone when daily report deleted",
+  REVERSED_BY_DR_ROW_DELETE: "Progress undone when report row deleted",
+  SLIDER_GATE_OVERRIDE: "Progress limit overridden",
+  PAPERWORK_BLOCK: "Blocked by paperwork",
+  DR_VOICE_INTAKE_APPLIED: "Voice notes applied to daily report",
+  REM_FLOAT_CASCADE_RECOMPUTED: "Remaining float recalculated",
+  PHOTO_REVIEW: "Photo reviewed",
 };
 const AUDIT_WORDS = {
   dr: "daily report", drs: "daily reports", tia: "time impact analysis",
@@ -256,6 +337,8 @@ const AUDIT_WORDS = {
   cui: "controlled unclassified information", rbac: "project membership",
   ai: "AI", rfi: "RFI", rfis: "RFIs", pm: "project manager", id: "ID",
   msp: "Microsoft Project", enum: "list", ops: "operations",
+  spec: "specification", specs: "specifications", tenant: "company",
+  rem: "remaining",
 };
 
 /** A code (UPPER_SNAKE or lower_snake) in plain words, first letter capital. */
@@ -360,6 +443,10 @@ export function AuditLog() {
   const [loadError, setLoadError] = useState(null);
   const [forbidden, setForbidden] = useState(false);
   const [checking, setChecking] = useState(false);
+  const opFilterGroups = useMemo(
+    () => auditOpFilterGroups(rows.map((r) => r?.op), opFilter),
+    [rows, opFilter],
+  );
   const load = async () => {
     setLoading(true);
     try {
@@ -454,7 +541,7 @@ export function AuditLog() {
             onChange={(e) => setOpFilter(e.target.value)}
             className="h-8 px-2 rounded border border-slate-300 bg-white text-xs w-full max-w-full sm:w-auto">
             <option value="">All actions</option>
-            {AUDIT_OP_GROUPS.map((g) => (
+            {opFilterGroups.map((g) => (
               <optgroup key={g.label} label={g.label}>
                 {g.ops.map((op) => <option key={op} value={op}>{auditOpLabel(op)}</option>)}
               </optgroup>

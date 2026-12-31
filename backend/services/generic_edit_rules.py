@@ -120,6 +120,28 @@ def _max_text_length(model, field_name: str) -> Optional[int]:
         limit = getattr(meta, "max_length", None)
         if isinstance(limit, int):
             return limit
+    # Optional[ShortText] keeps its limit inside the Optional (12/31/2026
+    # round 2): look through Optional / Annotated wrappers for it.
+    seen = info.annotation
+    for _ in range(6):
+        origin = typing.get_origin(seen)
+        if origin is Annotated:
+            args = typing.get_args(seen)
+            for meta in args[1:]:
+                # Field(max_length=...) arrives as a FieldInfo holding MaxLen.
+                for inner in (meta, *(getattr(meta, "metadata", None) or ())):
+                    limit = getattr(inner, "max_length", None)
+                    if isinstance(limit, int):
+                        return limit
+            seen = args[0]
+            continue
+        if origin is typing.Union or str(origin) == "types.UnionType":
+            args = [a for a in typing.get_args(seen) if a is not type(None)]
+            if len(args) != 1:
+                return None
+            seen = args[0]
+            continue
+        break
     return None
 
 
@@ -208,6 +230,14 @@ MOVE_REPORT_FORBIDDEN = (
     "report or take it off its report."
 )
 MOVE_REPORT_NOT_FOUND = "That daily report was not found."
+MOVE_PROJECT_FORBIDDEN = (
+    "Only an admin or a project manager can move this to a different project."
+)
+MOVE_PROJECT_STILL_ON_REPORT = (
+    "This is filed on a daily report of its current project. To move it to "
+    "another project, take it off that report or move it to a daily report "
+    "on the new project in the same save."
+)
 MOVE_REPORT_OTHER_PROJECT = (
     "That daily report is on a different project. Pick a report on this "
     "record's project."
@@ -225,6 +255,21 @@ def report_link_changes(before: Optional[dict], fields: dict) -> dict:
             if k in fields and _norm(fields[k]) != _norm(before.get(k))}
 
 
+async def _project_move_target(ctx: dict, before: Optional[dict], fields: dict,
+                               db) -> Optional[str]:
+    """The project the edit moves the record to, or None when project_id is
+    not sent, is unchanged, or is not a project of the caller's company
+    (the callers drop such a value quietly, so the record stays put)."""
+    if "project_id" not in fields:
+        return None
+    new = _norm(fields.get("project_id"))
+    if new is None or not isinstance(new, str) or new == _norm((before or {}).get("project_id")):
+        return None
+    found = await db.projects.find_one(
+        tenant_filter(ctx["tenant_id"], {"id": new}), {"_id": 0, "id": 1})
+    return new if found else None
+
+
 async def check_report_link_change(ctx: dict, before: Optional[dict], fields: dict,
                                    db=None) -> dict:
     """Refuse moving a record to another daily report (or taking it off
@@ -232,16 +277,31 @@ async def check_report_link_change(ctx: dict, before: Optional[dict], fields: di
     new report exists in the caller's company and is on the record's
     project. The new and old reports' own rules (draft / submitted /
     approved, with a reason) still run in the caller. Returns the changes
-    (empty when the edit does not touch the report link)."""
+    (empty when the edit does not touch the report link).
+
+    Moving a record to another project (regression 12/31/2026 round 2)
+    follows the same rule: an admin or a project manager only, and a record
+    still filed on a daily report can't leave that report's project. The
+    same save has to take it off the report or move it to a report on the
+    new project. The new project must be in the caller's company (the
+    callers drop any other value) and the callers check the caller may
+    write to it."""
+    db = db if db is not None else get_db()
     changes = report_link_changes(before, fields)
-    if not changes:
+    new_project = await _project_move_target(ctx, before, fields, db)
+    if not changes and not new_project:
         return changes
     from auth import role_is_manager
     user = (ctx or {}).get("user") or {}
-    if not role_is_manager(user.get("role") or (ctx or {}).get("role")):
-        raise HTTPException(403, MOVE_REPORT_FORBIDDEN)
-    project_id = fields.get("project_id") or (before or {}).get("project_id")
-    db = db if db is not None else get_db()
+    # Giving a project to a record that had none is not a move: anyone who
+    # may write to that project may do it (the callers check write access).
+    # The report check below still runs, so it can't leave its report's project.
+    first_project = bool(new_project) and not changes and \
+        not _norm((before or {}).get("project_id"))
+    if not first_project and not role_is_manager(user.get("role") or (ctx or {}).get("role")):
+        raise HTTPException(403, MOVE_PROJECT_FORBIDDEN if new_project and not changes
+                            else MOVE_REPORT_FORBIDDEN)
+    project_id = new_project or (before or {}).get("project_id")
     for value in changes.values():
         if value is None:
             continue
@@ -255,4 +315,19 @@ async def check_report_link_change(ctx: dict, before: Optional[dict], fields: di
             raise HTTPException(404, MOVE_REPORT_NOT_FOUND)
         if project_id and dr.get("project_id") != project_id:
             raise HTTPException(422, MOVE_REPORT_OTHER_PROJECT)
+    if new_project:
+        # Report links the edit leaves as they are must already be on the
+        # new project.
+        for key in REPORT_LINK_FIELDS:
+            if key in changes:
+                continue
+            value = _norm((before or {}).get(key))
+            if not isinstance(value, str):
+                continue
+            dr = await db.daily_reports.find_one(
+                tenant_filter(ctx["tenant_id"], {"id": value}),
+                {"_id": 0, "id": 1, "project_id": 1},
+            )
+            if dr and dr.get("project_id") != new_project:
+                raise HTTPException(422, MOVE_PROJECT_STILL_ON_REPORT)
     return changes

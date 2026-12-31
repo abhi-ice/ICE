@@ -7,6 +7,7 @@ import { useProjects } from "../lib/projects";
 import { Button } from "../components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from "../components/ui/dialog";
 import { toast } from "../components/ui/sonner";
+import { serverReason } from "../lib/serverReason";
 import { useNavigate, useSearchParams } from "react-router-dom";
 // CPM Part G (2026-05-15) -- created_at + deadline rendered MM/DD/YYYY
 // via the chokepoint helper.
@@ -97,7 +98,7 @@ export default function MarketplaceFull() {
       setForm({ posting_type: "sub_invitation", title: "", description: "", visibility: "network", location_city: "", location_state: "", deadline: "", budget_low: "", budget_high: "" });
       load();
     } catch (e) {
-      toast.error(JSON.stringify(e.response?.data?.detail || "Failed"));
+      toast.error(serverReason(e, "The posting could not be created."));
     }
   };
 

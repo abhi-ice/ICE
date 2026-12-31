@@ -25,7 +25,7 @@ from typing import Optional, Literal, List
 from pydantic import Field
 from services.anthropic_compat import LlmChat, UserMessage
 from database import get_db, tenant_filter
-from models import gen_id, utc_now, StrictModel, ReadModel, Money
+from models import gen_id, utc_now, StrictModel, ReadModel, Money, LongText, ShortText
 from auth import require_tenant, require_daily_report_writer, can_manage_project_members, ensure_not_read_only
 from services.project_scope import require_project, require_project_if_given
 from services.edit_permissions import ensure_can_change_draft, ensure_can_change_linked_report
@@ -164,13 +164,13 @@ async def mark_all_read(ctx: dict = Depends(require_tenant)):
 # COST RATE LIBRARY  (master prompt §17)
 # ============================================================
 class CostRateCategoryCreate(StrictModel):
-    code: str
-    name: str
-    unit: str = "hour"  # hour|sqft|cy|lf|each
+    code: ShortText
+    name: ShortText
+    unit: ShortText = "hour"  # hour|sqft|cy|lf|each
     base_rate_usd: Money
     prevailing_wage_rate_usd: Optional[Money] = None
-    trade_code: Optional[str] = None
-    notes: Optional[str] = None
+    trade_code: Optional[ShortText] = None
+    notes: Optional[LongText] = None
     effective_start: Optional[str] = None
     effective_end: Optional[str] = None
 
@@ -216,8 +216,8 @@ async def list_rates(ctx: dict = Depends(require_tenant)):
 class CostRateUpdate(StrictModel):
     base_rate_usd: Optional[Money] = None
     prevailing_wage_rate_usd: Optional[Money] = None
-    name: Optional[str] = None
-    notes: Optional[str] = None
+    name: Optional[ShortText] = None
+    notes: Optional[LongText] = None
 
 
 # project-scope: tenant-level (company cost rate library)
@@ -428,7 +428,7 @@ async def aging_summary(ctx: dict = Depends(require_tenant)):
 # ============================================================
 class CalendarCreate(StrictModel):
     project_id: Optional[str] = None
-    name: str
+    name: ShortText
     work_hours_per_day: float = 8
     work_days_per_week: int = 5
     holidays: list[str] = Field(default_factory=list)
@@ -487,7 +487,7 @@ class CrewAssignmentCreate(StrictModel):
     start_date: str
     end_date: str
     pct_capacity: float = 100
-    notes: Optional[str] = None
+    notes: Optional[LongText] = None
 
 
 @router.post("/crew-assignments")
@@ -522,7 +522,7 @@ class EquipAssignmentCreate(StrictModel):
     schedule_activity_id: Optional[str] = None
     start_date: str
     end_date: str
-    notes: Optional[str] = None
+    notes: Optional[LongText] = None
 
 
 @router.post("/equipment-assignments")
@@ -557,11 +557,11 @@ async def list_equip_assign(project_id: Optional[str] = None, ctx: dict = Depend
 class AttendanceEntry(StrictModel):
     daily_report_id: str
     person_id: Optional[str] = None
-    name: Optional[str] = None
+    name: Optional[ShortText] = None
     crew_id: Optional[str] = None
     hours_on_site: float = 8.0
-    role: Optional[str] = None
-    notes: Optional[str] = None
+    role: Optional[ShortText] = None
+    notes: Optional[LongText] = None
     # Required (10-500 characters) when the report is already submitted or
     # approved and the caller is not an admin or project manager.
     add_reason: Optional[str] = Field(default=None, max_length=500)
@@ -704,10 +704,10 @@ async def get_wi_history(wi_id: str, ctx: dict = Depends(require_tenant)):
 
 class WorkItemUpdate(StrictModel):
     status: Optional[str] = None
-    closure_summary: Optional[str] = None
+    closure_summary: Optional[LongText] = None
     actual_cost_impact: Optional[Money] = None
     actual_time_impact_days: Optional[float] = None
-    owned_by: Optional[str] = None
+    owned_by: Optional[ShortText] = None
     target_resolution_date: Optional[str] = None
 
 
@@ -1035,7 +1035,7 @@ No prose, no code fences."""
 
 class WorkItemAssistRequest(StrictModel):
     project_id: str
-    event_text: str
+    event_text: LongText
 
 
 @router.post("/ai/work-item-assistant")
@@ -1068,7 +1068,7 @@ No prose, no code fences."""
 class ChangeOrderAssistRequest(StrictModel):
     project_id: str
     rfi_id: Optional[str] = None
-    proposed_scope: str
+    proposed_scope: LongText
 
 
 @router.post("/ai/change-order-assistant")
@@ -1109,9 +1109,9 @@ async def ai_co(payload: ChangeOrderAssistRequest, ctx: dict = Depends(require_t
 class DeliveryCreate(StrictModel):
     project_id: str
     delivery_date: str
-    vendor: str
-    description: str
-    po_number: Optional[str] = None
+    vendor: ShortText
+    description: LongText
+    po_number: Optional[ShortText] = None
     schedule_activity_id: Optional[str] = None
     location_id: Optional[str] = None
     # Bucket D Corrective (2026-05-08) -- master-schedule task linkage.
@@ -1122,7 +1122,7 @@ class DeliveryCreate(StrictModel):
     linked_task_ids: List[str] = Field(default_factory=list)
     is_supplement: bool = False
     parent_daily_report_id: Optional[str] = None
-    supplement_reason: Optional[str] = None
+    supplement_reason: Optional[LongText] = None
     # Bucket D Addition 5 (2026-05-12) -- "add to locked DR" flow.
     add_reason: Optional[str] = Field(default=None, max_length=500)
     # 2026-11-30: optional. Left out, a delivery logged on a daily report
@@ -1135,13 +1135,13 @@ class DeliveryUpdate(StrictModel):
     """Addition 4 -- supports edit-in-place on locked DRs and the
     received-by/photos workflow on draft DRs."""
     delivery_date: Optional[str] = None
-    vendor: Optional[str] = None
-    description: Optional[str] = None
-    po_number: Optional[str] = None
+    vendor: Optional[ShortText] = None
+    description: Optional[LongText] = None
+    po_number: Optional[ShortText] = None
     schedule_activity_id: Optional[str] = None
     location_id: Optional[str] = None
     status: Optional[Literal["scheduled", "received", "delayed", "cancelled"]] = None
-    received_by: Optional[str] = None
+    received_by: Optional[ShortText] = None
     linked_task_ids: Optional[List[str]] = None
     edit_reason: Optional[str] = Field(default=None, max_length=500)
 
@@ -1353,11 +1353,11 @@ async def update_delivery(
 class MarketplacePostingCreate(StrictModel):
     project_id: Optional[str] = None
     posting_type: Literal["sub_invitation", "equipment_rental", "labor_request", "materials"]
-    title: str
-    description: str
+    title: ShortText
+    description: LongText
     visibility: Literal["private", "network", "union_hall", "public"] = "network"
-    location_city: Optional[str] = None
-    location_state: Optional[str] = None
+    location_city: Optional[ShortText] = None
+    location_state: Optional[ShortText] = None
     deadline: Optional[str] = None
     budget_low: Optional[float] = None
     budget_high: Optional[float] = None
@@ -1429,7 +1429,7 @@ def marketplace_public_view(doc: dict, viewer_tenant_id: str) -> dict:
 
 class MarketplaceResponseCreate(StrictModel):
     posting_id: str
-    message: str
+    message: LongText
     bid_amount_usd: Optional[Money] = None
     proposed_start_date: Optional[str] = None
 

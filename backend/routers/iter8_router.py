@@ -302,7 +302,12 @@ async def crud_patch(entity: str, id: str, payload: dict,
         # A value the database cannot store (for example a nested field
         # name starting with "$") is the client's mistake: answer 400, not
         # a server error.
-        raise HTTPException(400, f"could not save these fields: {type(exc).__name__}")
+        from pymongo.errors import DuplicateKeyError
+        if isinstance(exc, DuplicateKeyError):
+            raise HTTPException(409, "Another record already uses this code or name. "
+                                     "Pick a different one.")
+        raise HTTPException(400, "These changes could not be saved. "
+                                 "Check the values and try again.")
     if not res.matched_count:
         raise HTTPException(404, f"{entity} {id} not found")
     doc = await coll.find_one(tenant_filter(ctx["tenant_id"], {"id": id}), {"_id": 0})

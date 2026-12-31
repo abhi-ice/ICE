@@ -104,6 +104,34 @@ export function applyQueuedCrews(presence, changes, goneIds = null) {
   return [...saved, ...added];
 }
 
+/**
+ * True when a crew add that went into the offline queue (requestId: the
+ * queue entry id the save was answered with) is in fact already saved on
+ * the server: the server's crew list holds it, by the same match the crew
+ * list uses to hide a "waiting to sync" chip (applyQueuedCrews). This is
+ * the case where the server saved the crew but its answer was lost on the
+ * way back (regression 12/31/2026: the phone kept saying "Saved offline").
+ *  savedRows   - the server's crews for the report
+ *  queue       - the offline queue (getQueue())
+ *  queuedAdd   - the crew body that was sent, used when the entry has
+ *                already left the queue (its replay went through)
+ * Never throws; anything unclear gives false (the message stays).
+ */
+export function isQueuedCrewAddSaved(savedRows, queue, reportId, requestId, queuedAdd = null) {
+  try {
+    if (!requestId || !Array.isArray(savedRows)) return false;
+    const changes = queuedCrewChanges(queue, reportId);
+    if (!changes.added.some((a) => a.id === requestId)) {
+      if (!isObj(queuedAdd)) return false;
+      changes.added.push({ ...queuedAdd, id: requestId, _queued: true });
+    }
+    const shown = applyQueuedCrews(savedRows, changes);
+    return !shown.some((p) => p && p._queued && p.id === requestId);
+  } catch {
+    return false;
+  }
+}
+
 // How far apart (either way, to allow for device clock drift) the server's
 // save time and the time the add was queued may be for the two to count as
 // one save whose answer was lost.

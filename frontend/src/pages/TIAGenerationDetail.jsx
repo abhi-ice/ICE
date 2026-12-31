@@ -12,6 +12,7 @@ import { getUser } from "../lib/auth";
 import { formatDateDisplay } from "../lib/dateUtil";
 import { confirmAction } from "../lib/confirmAction";
 import BackButton from "../components/BackButton";
+import RecordNotFound from "../lib/recordNotFound";
 import { roleOf } from "../lib/rolePermissions";
 
 // Mirrors the server download rule (backend tia_router _can_download):
@@ -131,7 +132,7 @@ export default function TIAGenerationDetail() {
   };
 
   if (loading) return <div className="text-sm text-slate-500">Loading…</div>;
-  if (!doc) return <div className="text-sm text-slate-500">Generation not found.</div>;
+  if (!doc) return <RecordNotFound to="/tia/history" label="History" />;
   // The server treats a missing flag as privileged (older records).
   const privileged = doc.counsel_privileged_work_product === undefined || !!doc.counsel_privileged_work_product;
 
@@ -175,7 +176,7 @@ export default function TIAGenerationDetail() {
           <div className="space-y-3 text-sm">
             <p className="text-slate-700">
               Unflagging removes the access restriction on this time impact analysis. <strong>All project members will be able to download
-              the JSON, Word doc, and evidence index PDF.</strong>
+              the data file (JSON), the Word document and the evidence list (PDF).</strong>
             </p>
             <p className="text-amber-700 bg-amber-50 border border-amber-200 rounded p-2 text-xs">
               This is a deliberate action. The unflag event (who, when, why) is captured on the row forever and in the audit log.
@@ -184,7 +185,7 @@ export default function TIAGenerationDetail() {
             <div>
               <label className="text-xs text-slate-500">Reason (required)</label>
               <textarea data-testid="tia-unflag-reason" rows={3} value={unflagReason} onChange={(e) => setUnflagReason(e.target.value)}
-                placeholder="e.g. shared with sub for change-order negotiation per counsel approval 2026-05-06"
+                placeholder="e.g. shared with sub for change-order negotiation per counsel approval 05/06/2026"
                 className="block w-full px-2 py-1 rounded border border-slate-300 text-sm" />
             </div>
             <div className="flex justify-end gap-2">
@@ -213,7 +214,7 @@ export default function TIAGenerationDetail() {
         <Stat n={doc.mitigations_count} label="Mitigations" />
         <Stat n={doc.coordination_events_count} label="Coordination" />
         <Stat n={doc.photos_evidentiary_count} label="Evidentiary photos" />
-        <Stat n={doc.schedule_diffs_count} label="Schedule diffs" />
+        <Stat n={doc.schedule_diffs_count} label="Schedule comparisons" />
         <Stat n={doc.total_evidence_items} label="Total evidence items" />
       </div>
 
@@ -233,15 +234,15 @@ export default function TIAGenerationDetail() {
           <div className="flex items-center gap-2 flex-wrap">
             <button data-testid="tia-detail-download-json" onClick={() => download("json")}
               className="h-9 px-3 rounded bg-slate-700 text-white text-sm hover:bg-slate-800 inline-flex items-center gap-1">
-              <Download className="h-3.5 w-3.5" /> Structured JSON
+              <Download className="h-3.5 w-3.5" /> {TIA_DOWNLOAD_LABELS.json}
             </button>
             <button data-testid="tia-detail-download-word" onClick={() => download("word")}
               className="h-9 px-3 rounded bg-blue-600 text-white text-sm hover:bg-blue-700 inline-flex items-center gap-1">
-              <Download className="h-3.5 w-3.5" /> Word document
+              <Download className="h-3.5 w-3.5" /> {TIA_DOWNLOAD_LABELS.word}
             </button>
             <button data-testid="tia-detail-download-pdf" onClick={() => download("pdf")}
               className="h-9 px-3 rounded bg-rose-600 text-white text-sm hover:bg-rose-700 inline-flex items-center gap-1">
-              <Download className="h-3.5 w-3.5" /> Evidence index PDF
+              <Download className="h-3.5 w-3.5" /> {TIA_DOWNLOAD_LABELS.pdf}
             </button>
           </div>
         </div>
@@ -267,7 +268,7 @@ export default function TIAGenerationDetail() {
               {(doc.download_log || []).slice().reverse().map((d, i) => (
                 <tr key={i} data-testid={`download-log-${i}`}>
                   <td className="p-1">{new Date(d.downloaded_at).toLocaleString()}</td>
-                  <td className="p-1 uppercase">{d.format}</td>
+                  <td className="p-1">{tiaDownloadFormatLabel(d.format)}</td>
                   <td className="p-1 text-xs">{personName(doc, d.downloaded_by_user_id)}</td>
                   <td className="p-1">{d.privilege_state_at_download ? "privileged" : "open"}</td>
                 </tr>
@@ -278,6 +279,20 @@ export default function TIAGenerationDetail() {
       </div>
     </div>
   );
+}
+
+// Regression 12/31/2026: plain names for the three downloads, used on
+// the buttons and in the download log. An unknown stored format still
+// shows as stored.
+export const TIA_DOWNLOAD_LABELS = {
+  json: "Data file (JSON)",
+  word: "Word document",
+  docx: "Word document",
+  pdf: "Evidence list (PDF)",
+};
+export function tiaDownloadFormatLabel(format) {
+  const k = String(format || "").trim().toLowerCase();
+  return TIA_DOWNLOAD_LABELS[k] || String(format || "—").toUpperCase();
 }
 
 function Stat({ n, label }) {

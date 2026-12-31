@@ -7,6 +7,9 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from 
 import { toast } from "../components/ui/sonner";
 import { useRolePermissions } from "../lib/rolePermissions";
 import { confirmAction } from "../lib/confirmAction";
+// Plain server reason, without the quotation marks JSON.stringify added
+// (regression 12/31/2026).
+import { serverReason } from "../lib/serverReason";
 import DrawingViewer from "../components/drawings/DrawingViewer";
 
 export default function Drawings() {
@@ -75,7 +78,7 @@ export default function Drawings() {
       setRevLabel("Rev 0");
       load();
     } catch (e) {
-      toast.error(JSON.stringify(e.response?.data?.detail || e.message));
+      toast.error(serverReason(e, "The drawing could not be uploaded."));
     } finally {
       setBusy(false);
     }

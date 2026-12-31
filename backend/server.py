@@ -121,7 +121,9 @@ async def _ensure_indexes():
     await _safe_create_index(db.audit_log, [("tenant_id", 1), ("op", 1), ("created_at", -1)])
     await _safe_create_index(db.approvals, [("tenant_id", 1), ("status", 1)])
     await _safe_create_index(db.locations, [("tenant_id", 1), ("project_id", 1), ("floor_id", 1)])
-    await _safe_create_index(db.crews, [("tenant_id", 1), ("crew_code", 1)], unique=True)
+    # Crew codes: unique among crews that are not deleted (12/31/2026).
+    from routers.resources_router import ensure_crew_code_index
+    await ensure_crew_code_index(db, logger)
     await _safe_create_index(db.equipment, [("tenant_id", 1), ("asset_tag", 1)], unique=True)
     await _safe_create_index(db.rfis, [("tenant_id", 1), ("project_id", 1), ("rfi_number", 1)])
     await _safe_create_index(db.work_items, [("tenant_id", 1), ("project_id", 1), ("status", 1)])

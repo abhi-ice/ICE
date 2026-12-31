@@ -6,6 +6,30 @@ import api from "../lib/api";
 import { Button } from "../components/ui/button";
 import { auditErrorMessage, describeChainCheck } from "../lib/auditDisplay";
 
+// Regression 12/31/2026: the control table showed bare family codes
+// (AC, AU, ...). These are the NIST 800-171 family names; an unknown
+// code still shows as stored.
+export const NIST_FAMILY_NAMES = {
+  AC: "Access control",
+  AT: "Awareness and training",
+  AU: "Audit and accountability",
+  CM: "Configuration management",
+  IA: "Identification and authentication",
+  IR: "Incident response",
+  MA: "Maintenance",
+  MP: "Media protection",
+  PS: "Personnel security",
+  PE: "Physical protection",
+  RA: "Risk assessment",
+  CA: "Security assessment",
+  SC: "System and communications protection",
+  SI: "System and information integrity",
+};
+export function nistFamilyName(code) {
+  const k = String(code || "").trim().toUpperCase();
+  return NIST_FAMILY_NAMES[k] || String(code || "");
+}
+
 export default function Compliance() {
   const [nist, setNist] = useState(null);
   const [nistError, setNistError] = useState(null);
@@ -55,7 +79,7 @@ export default function Compliance() {
             <div className="flex items-center gap-2"><FileCheck className="h-4 w-4" /><b>Audit log integrity</b></div>
             <p className="text-xs text-slate-500">Each audit entry carries a fingerprint (a SHA-256 hash) of its own content and of the entry before it, so a changed or removed entry shows up here.</p>
           </div>
-          <Button data-testid="audit-verify" onClick={runVerify} disabled={verifying || forbidden} className="bg-blue-600 hover:bg-blue-700">{verifying ? "Verifying…" : "Verify chain"}</Button>
+          <Button data-testid="audit-verify" onClick={runVerify} disabled={verifying || forbidden} className="bg-blue-600 hover:bg-blue-700">{verifying ? "Checking…" : "Check audit log"}</Button>
         </div>
         {chainError && (
           <div data-testid="audit-chain-error"
@@ -65,8 +89,8 @@ export default function Compliance() {
         )}
         {chain && (
           <div className="grid grid-cols-3 gap-3">
-            <Metric label="Rows examined" value={chain.rows_examined ?? 0} testid="audit-rows" />
-            <Metric label="Divergences" value={divergences.length} bad={divergences.length > 0} testid="audit-divergences" />
+            <Metric label="Entries checked" value={chain.rows_examined ?? 0} testid="audit-rows" />
+            <Metric label="Problems found" value={divergences.length} bad={divergences.length > 0} testid="audit-divergences" />
             <Metric label="Status"
               value={summary?.tone === "broken" ? "FAILED" : summary?.tone === "notes" ? "OK, with notes" : summary?.tone === "empty" ? "No entries" : "OK"}
               good={summary?.tone === "ok"} bad={summary?.tone === "broken"} testid="audit-status" />
@@ -96,16 +120,16 @@ export default function Compliance() {
         <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between">
           <div>
             <b>NIST 800-171 control mapping</b>
-            {nist && <span className="ml-3 text-xs text-slate-500">{nist.summary.implemented} of {nist.summary.total} controls implemented · {nist.summary.families.length} families</span>}
+            {nist && <span className="ml-3 text-xs text-slate-500">{nist.summary.implemented} of {nist.summary.total} controls implemented · {nist.summary.families.length} control families</span>}
           </div>
         </div>
         <table className="dense-table">
-          <thead><tr><th>ID</th><th>Family</th><th>Control</th><th>Implementation</th><th>Status</th></tr></thead>
+          <thead><tr><th>Control number</th><th>Family</th><th>Control</th><th>How it is met</th><th>Status</th></tr></thead>
           <tbody>
             {(nist?.controls || []).map((c) => (
               <tr key={c.id} data-testid={`nist-row-${c.id}`}>
                 <td className="font-mono text-xs">{c.id}</td>
-                <td><span className="pill pill-slate">{c.family}</span></td>
+                <td><span className="pill pill-slate" title={c.family}>{nistFamilyName(c.family)}</span></td>
                 <td className="text-sm">{c.name}</td>
                 <td className="text-xs text-slate-600">{c.implementation}</td>
                 <td>

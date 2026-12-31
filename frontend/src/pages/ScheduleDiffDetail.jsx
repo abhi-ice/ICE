@@ -6,6 +6,7 @@ import { useParams, Link } from "react-router-dom";
 import { ChevronLeft, Sparkles, FileDown, GitPullRequest } from "lucide-react";
 import api from "../lib/api";
 import BackButton from "../components/BackButton";
+import RecordNotFound from "../lib/recordNotFound";
 import { toast } from "../components/ui/sonner";
 
 const TABS = [
@@ -73,7 +74,7 @@ export default function ScheduleDiffDetail() {
   };
 
   if (loading) return <div className="text-sm text-slate-500">Loading…</div>;
-  if (!doc) return <div className="text-sm text-slate-500">Diff not found.</div>;
+  if (!doc) return <RecordNotFound to="/schedule-updates" label="Schedule updates" />;
 
   return (
     /* pt.36: dropped p-6 -- AppLayout main already pads p-6. */

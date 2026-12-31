@@ -74,7 +74,7 @@ export function CrewsPage() {
     <CrudList
       title="Crews"
       subtitle="Self-perform and external crews. Each crew rolls up to a trade and has a target size."
-      help="A crew is a group of workers organised by trade (e.g. 'Concrete Crew A — General contractor'). Tasks consume crews for cost forecasting and conflict detection. Use the AI copilot to add quickly: 'Create a new crew named Concrete Crew A, trade concrete, target size 6.'"
+      help="A crew is a group of workers organised by trade (e.g. 'Concrete Crew A — General contractor'). Tasks consume crews for cost forecasting and conflict detection. Use the assistant to add quickly: 'Create a new crew named Concrete Crew A, trade concrete, target size 6.'"
       listEndpoint="/crews"
       {...writeProps}
       testidPrefix="crews"
@@ -121,7 +121,7 @@ export function PeoplePage() {
     <CrudList
       title="People"
       subtitle="Individuals tracked for attendance, prevailing-wage rates, and certifications."
-      help="People are individuals on the project (workers, foremen, supers, PMs, QC, safety). Each can be linked to a crew, has a trade, and an hourly rate that drives cost forecasting. Quick add via copilot: 'Add person John Doe, foreman, trade electrical, hourly rate 68 dollars.'"
+      help="People are individuals on the project (workers, foremen, superintendents, project managers, quality control, safety). Each can be linked to a crew, has a trade, and an hourly rate that drives cost forecasting. Quick add with the assistant: 'Add person John Doe, foreman, trade electrical, hourly rate 68 dollars.'"
       listEndpoint="/people"
       {...writeProps}
       testidPrefix="people"
@@ -155,17 +155,17 @@ export function EquipmentPage() {
     <CrudList
       title="Equipment"
       subtitle="Owned and rented equipment with hourly rates."
-      help="Equipment is heavy machinery (excavator, crane, lift) or specialised tools (welder, saw). Each piece has an asset tag, type, and hourly rate. Self-perform vs rental flag drives cost forecasting and the marketplace 'equipment_rental' postings."
+      help="Equipment is heavy machinery (excavator, crane, lift) or specialised tools (welder, saw). Each piece has an asset tag, type, and hourly rate. Whether a piece is owned or rented drives cost forecasting and the marketplace equipment rental postings."
       listEndpoint="/equipment"
       {...writeProps}
       testidPrefix="equipment"
       columns={[
         { key: "asset_tag", label: "Asset tag" },
         { key: "type", label: "Type" },
-        { key: "manufacturer", label: "Mfr" },
+        { key: "manufacturer", label: "Manufacturer" },
         { key: "model", label: "Model" },
         { key: "year", label: "Year" },
-        { key: "ownership", label: "Owner" },
+        { key: "ownership", label: "Ownership", render: (r) => ({ owned: "Owned", rental: "Rental", leased: "Leased" }[r.ownership] || r.ownership || "—") },
         { key: "hourly_rate", label: "$/hr", render: (r) => r.hourly_rate ? `$${r.hourly_rate}` : "—" },
         { key: "status", label: "Status" },
       ]}
@@ -188,8 +188,8 @@ export function CertificationsPage() {
   return (
     <CrudList
       title="Certifications"
-      subtitle="Trade certifications, OSHA cards, MEP licences. Linked to people."
-      help="Certifications track regulatory requirements per worker (e.g. OSHA 30, journeyman electrician licence, asbestos abatement). The platform warns when a person without a required cert is assigned to a task that needs it."
+      subtitle="Trade certifications, OSHA cards, mechanical, electrical and plumbing licences. Linked to people."
+      help="Certifications track regulatory requirements per worker (e.g. OSHA 30, journeyman electrician licence, asbestos abatement). The platform warns when a person without a required certification is assigned to a task that needs it."
       listEndpoint="/certifications"
       {...writeProps}
       testidPrefix="certs"

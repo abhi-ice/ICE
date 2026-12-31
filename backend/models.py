@@ -63,6 +63,14 @@ ContractDays = Annotated[int, Field(ge=0, le=DAYS_MAX)]
 # wording from services/validation_messages.py.
 LONG_TEXT_MAX = 20_000
 LongText = Annotated[str, Field(max_length=LONG_TEXT_MAX)]
+# Short typed text: titles, subjects, names, vendors, parties, codes
+# (regression 12/31/2026 round 2: an RFI subject, delivery vendor, field
+# issue title and change order title took 25,000 characters). 1,000 is far
+# above any real title; the 422 reads "The subject is too long (at most
+# 1,000 characters)." Only create / update forms use these; the stored
+# record models stay uncapped so older records still load.
+SHORT_TEXT_MAX = 1_000
+ShortText = Annotated[str, Field(max_length=SHORT_TEXT_MAX)]
 
 
 # ============================================================
@@ -494,7 +502,7 @@ class WorkCalendar(ReadModel):
 class FloorCreate(StrictModel):
     project_id: str
     floor_number: int
-    floor_name: str
+    floor_name: ShortText
     floor_height_ft: float = 10.0
     elevation_z_ft: float = 0.0
     gross_area_sqft: Optional[float] = None
@@ -515,8 +523,8 @@ class Floor(ReadModel):
 class LocationCreate(StrictModel):
     project_id: str
     floor_id: str
-    name: str
-    code: Optional[str] = None
+    name: ShortText
+    code: Optional[ShortText] = None
     location_type: str = "room"
     polygon_geojson: Optional[dict] = None
     centroid_x: Optional[float] = None
@@ -1664,7 +1672,7 @@ class UnplannedActivityCreate(StrictModel):
     """Superintendent-created activity from the field. Marks
     requires_pm_review=true so the PM can promote/merge into master."""
     description: LongText
-    trade_code: Optional[str] = None
+    trade_code: Optional[ShortText] = None
     location_id: Optional[str] = None
     crew_id: Optional[str] = None
     duration_days: Optional[float] = 1
@@ -1675,11 +1683,11 @@ class UnplannedActivityCreate(StrictModel):
 
 # ---------- Resources ----------
 class CrewCreate(StrictModel):
-    crew_code: str
-    name: str
-    trade: str
+    crew_code: ShortText
+    name: ShortText
+    trade: ShortText
     foreman_person_id: Optional[str] = None
-    home_yard_address: Optional[str] = None
+    home_yard_address: Optional[ShortText] = None
     hourly_burdened_cost: Optional[Money] = None
     target_size: Count = 4
     notes: Optional[LongText] = None
@@ -1691,7 +1699,7 @@ class CrewCreate(StrictModel):
     # work. home_project_id marks pre-commitments so the leveling
     # engine can prefer that crew to that project when feasible.
     default_headcount: Optional[Count] = None
-    company_name: Optional[str] = None
+    company_name: Optional[ShortText] = None
     home_project_id: Optional[str] = None
 
 
@@ -1700,17 +1708,17 @@ class CrewUpdate(StrictModel):
     flows through this so the resource-leveling fields stay editable
     post-create. trade is patchable but a change triggers capacity
     recomputation downstream (Phase 4)."""
-    crew_code: Optional[str] = None
-    name: Optional[str] = None
-    trade: Optional[str] = None
+    crew_code: Optional[ShortText] = None
+    name: Optional[ShortText] = None
+    trade: Optional[ShortText] = None
     foreman_person_id: Optional[str] = None
-    home_yard_address: Optional[str] = None
+    home_yard_address: Optional[ShortText] = None
     hourly_burdened_cost: Optional[Money] = None
     target_size: Optional[Count] = None
     status: Optional[str] = None
     notes: Optional[LongText] = None
     default_headcount: Optional[Count] = None
-    company_name: Optional[str] = None
+    company_name: Optional[ShortText] = None
     home_project_id: Optional[str] = None
 
 
@@ -1887,12 +1895,12 @@ class GapRow(ReadModel):
 
 
 class EquipmentCreate(StrictModel):
-    asset_tag: str
-    type: str
-    manufacturer: Optional[str] = None
-    model: Optional[str] = None
+    asset_tag: ShortText
+    type: ShortText
+    manufacturer: Optional[ShortText] = None
+    model: Optional[ShortText] = None
     year: Optional[int] = None
-    ownership: str = "owned"
+    ownership: ShortText = "owned"
     hourly_rate: Optional[Money] = None
     daily_rate: Optional[Money] = None
     monthly_rate: Optional[Money] = None
@@ -1915,16 +1923,16 @@ class Equipment(ReadModel):
 
 
 class PersonCreate(StrictModel):
-    employee_number: Optional[str] = None
-    first_name: str
-    last_name: str
+    employee_number: Optional[ShortText] = None
+    first_name: ShortText
+    last_name: ShortText
     email: Optional[EmailStr] = None
-    phone: Optional[str] = None
-    role: Optional[str] = None
-    trade: Optional[str] = None
+    phone: Optional[ShortText] = None
+    role: Optional[ShortText] = None
+    trade: Optional[ShortText] = None
     employment_type: str = "ft"
-    union_local: Optional[str] = None
-    prevailing_wage_classification: Optional[str] = None
+    union_local: Optional[ShortText] = None
+    prevailing_wage_classification: Optional[ShortText] = None
     hourly_rate: Optional[Money] = None
 
 
@@ -1954,8 +1962,8 @@ class CertificationCreate(StrictModel):
     certification_type: str
     issued_date: date
     expires_date: Optional[date] = None
-    issuing_authority: Optional[str] = None
-    certificate_number: Optional[str] = None
+    issuing_authority: Optional[ShortText] = None
+    certificate_number: Optional[ShortText] = None
 
 
 class Certification(ReadModel):
@@ -1993,15 +2001,15 @@ class RfiCreate(StrictModel):
                                 populate_by_name=True, allow_inf_nan=False)
 
     project_id: str
-    subject: str
+    subject: ShortText
     description: LongText = Field(alias="question")
-    trade_code: Optional[str] = None
+    trade_code: Optional[ShortText] = None
     response_text: Optional[LongText] = Field(default=None, alias="answer")
     # Accepted-but-ignored on create (kept so frontend forms can submit
     # without a 422). The router force-sets status='draft' regardless.
     status: Optional[str] = None
-    to_party: Optional[str] = None
-    from_party: Optional[str] = None
+    to_party: Optional[ShortText] = None
+    from_party: Optional[ShortText] = None
     schedule_activity_id: Optional[str] = None
     location_id: Optional[str] = None
     daily_report_id: Optional[str] = None
@@ -2061,7 +2069,7 @@ class RfiUpdate(StrictModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True,
                                 populate_by_name=True, allow_inf_nan=False)
 
-    subject: Optional[str] = None
+    subject: Optional[ShortText] = None
     description: Optional[LongText] = Field(default=None, alias="question")
     response_text: Optional[LongText] = Field(default=None, alias="answer")
     status: Optional[RfiStatus] = None
@@ -2078,7 +2086,7 @@ class RfiUpdate(StrictModel):
     # (RfiCreate has it; pre-#55 RfiUpdate didn't because /crud bypassed
     # validation entirely). Now that the dedicated /rfis/{id} router is
     # the path for standalone edits, this needs to flow through.
-    trade_code: Optional[str] = None
+    trade_code: Optional[ShortText] = None
     # Addition 4 -- required when the parent DR is locked. Server
     # rejects locked-DR patches with a missing or short reason.
     edit_reason: Optional[str] = Field(default=None, max_length=500)
@@ -2171,7 +2179,7 @@ class Rfi(ReadModel):
 
 class ChangeOrderCreate(StrictModel):
     project_id: str
-    title: str = Field(min_length=1)
+    title: ShortText = Field(min_length=1)
     description: LongText = Field(min_length=1)
     type: Literal["additive", "deductive", "no_change"] = "additive"
     originating_rfi_id: Optional[str] = None
@@ -2265,7 +2273,7 @@ class DelayCreate(StrictModel):
     severity: Severity = "minor"
     photo_urls: List[str] = Field(default_factory=list)
     delay_days: Optional[float] = Field(default=None, ge=0, le=DAYS_MAX)  # no negative days (12/23/2026)
-    reason_category: Optional[str] = None
+    reason_category: Optional[ShortText] = None
     # New (Phase A): multi-task linkage with per-task impact entries.
     linked_task_ids: List[str] = Field(default_factory=list)
     per_task_impacts: List[TaskImpactInput] = Field(default_factory=list)
@@ -2273,8 +2281,8 @@ class DelayCreate(StrictModel):
     # Followup-fix 7 (2026-05-07): owner attribution + cause class for
     # TIA Section 4 (Owner Attribution Summary). Same vocabulary as
     # GatingEntity so cross-entity rollups stay consistent.
-    owner_attribution: Optional[str] = "none"  # OwnerAttribution literal
-    cause_class: Optional[str] = "other"        # CauseClass literal
+    owner_attribution: Optional[ShortText] = "none"  # OwnerAttribution literal
+    cause_class: Optional[ShortText] = "other"        # CauseClass literal
     # Bucket D Corrective (2026-05-08) -- the DR-activity linkage that
     # used to live here was a redundant second scope. Delays already
     # carry linked_task_ids (master schedule scope) above with per-task
@@ -2295,7 +2303,7 @@ class DelayUpdate(StrictModel):
     # Explicit impact start (2026-07-03) -- editable post-create; when
     # the estimated impact begins (see DelayCreate.impact_start_date).
     impact_start_date: Optional[date] = None
-    reason_category: Optional[str] = None
+    reason_category: Optional[ShortText] = None
     photo_urls: Optional[List[str]] = None
     linked_task_ids: Optional[List[str]] = None
     per_task_impacts: Optional[List[TaskImpactInput]] = None
@@ -2305,8 +2313,8 @@ class DelayUpdate(StrictModel):
     # AI report (set by /generate-ai-report endpoint, not the form)
     ai_report: Optional[str] = None
     # Followup-fix 7 (2026-05-07): editable post-create via Delay detail.
-    owner_attribution: Optional[str] = None
-    cause_class: Optional[str] = None
+    owner_attribution: Optional[ShortText] = None
+    cause_class: Optional[ShortText] = None
     # Bucket D Corrective (2026-05-08) -- linked_dr_activity_ids removed
     # from DelayUpdate; the canonical linkage is linked_task_ids above
     # (already editable post-create, drives CPM cascade).
@@ -2478,7 +2486,7 @@ class QcIssueCreate(StrictModel):
     daily_report_id: Optional[str] = None
     date: date
     description: LongText
-    severity: str = "minor"  # see QcSeverity for Phase 5 vocabulary
+    severity: ShortText = "minor"  # see QcSeverity for Phase 5 vocabulary
     # Bucket D Corrective (2026-05-08) -- master-schedule task linkage.
     # Required min-1 for QC (drives the rework cascade); copilot/voice
     # paths bypass via insert_one.
@@ -2495,7 +2503,7 @@ class QcIssueCreate(StrictModel):
     # QC rework days (2026-05-17) -- entered in WORKING DAYS (0.5-day
     # increments), consistent with delay / RFI impact units (was hours).
     rework_duration_days: Optional[NonNegativeDays] = None
-    rework_duration_basis: Optional[str] = None
+    rework_duration_basis: Optional[LongText] = None
 
 
 class QcIssueUpdate(StrictModel):
@@ -2511,7 +2519,7 @@ class QcIssueUpdate(StrictModel):
     completes the round-trip (frontend sets, model accepts, DB stores).
     """
     description: Optional[LongText] = None
-    severity: Optional[str] = None
+    severity: Optional[ShortText] = None
     status: Optional[str] = None
     resolution_notes: Optional[LongText] = None
     resolved_at: Optional[datetime] = None
@@ -2519,7 +2527,7 @@ class QcIssueUpdate(StrictModel):
     # Phase 5 -- rework estimate fields (editable post-create until
     # outcome is recorded). QC rework days (2026-05-17) -- working days.
     rework_duration_days: Optional[NonNegativeDays] = None
-    rework_duration_basis: Optional[str] = None
+    rework_duration_basis: Optional[LongText] = None
     # Phase 5 -- outcome fields (separate endpoint preferred, but
     # PATCH is allowed too for admin corrections). Working days.
     rework_actual_days: Optional[NonNegativeDays] = None
@@ -2900,10 +2908,10 @@ WorkItemStatus = Literal["open", "investigating", "in_progress", "blocked", "res
 class WorkItemCreate(StrictModel):
     project_id: str
     location_id: Optional[str] = None
-    title: str
+    title: ShortText
     description: LongText
     priority: Priority = "normal"
-    root_cause: Optional[str] = None
+    root_cause: Optional[LongText] = None
     estimated_cost_impact: Optional[Money] = None
     estimated_time_impact_days: Optional[float] = None
     target_resolution_date: Optional[date] = None
@@ -3336,11 +3344,11 @@ class CoordinationEventCreate(StrictModel):
     channel: CoordinationChannel
     direction: CoordinationDirection
     our_party_user_id: Optional[str] = None
-    other_party_name: str
-    other_party_org: Optional[str] = None
-    other_party_role: Optional[str] = None
-    other_party_email: Optional[str] = None
-    other_party_phone: Optional[str] = None
+    other_party_name: ShortText
+    other_party_org: Optional[ShortText] = None
+    other_party_role: Optional[ShortText] = None
+    other_party_email: Optional[ShortText] = None
+    other_party_phone: Optional[ShortText] = None
     topic: CoordinationTopic
     topic_other_description: Optional[LongText] = None
     summary: LongText
@@ -3374,7 +3382,7 @@ class CoordinationEventCreate(StrictModel):
     # coordination events. Free-form string consistent with other
     # collections (rfis, deliveries, daily_report_activities). Empty
     # value persists as None.
-    trade_code: Optional[str] = None
+    trade_code: Optional[ShortText] = None
 
 
 class CoordinationEventUpdate(StrictModel):
@@ -3384,11 +3392,11 @@ class CoordinationEventUpdate(StrictModel):
     channel: Optional[CoordinationChannel] = None
     direction: Optional[CoordinationDirection] = None
     our_party_user_id: Optional[str] = None
-    other_party_name: Optional[str] = None
-    other_party_org: Optional[str] = None
-    other_party_role: Optional[str] = None
-    other_party_email: Optional[str] = None
-    other_party_phone: Optional[str] = None
+    other_party_name: Optional[ShortText] = None
+    other_party_org: Optional[ShortText] = None
+    other_party_role: Optional[ShortText] = None
+    other_party_email: Optional[ShortText] = None
+    other_party_phone: Optional[ShortText] = None
     topic: Optional[CoordinationTopic] = None
     topic_other_description: Optional[LongText] = None
     summary: Optional[LongText] = None
@@ -3409,7 +3417,7 @@ class CoordinationEventUpdate(StrictModel):
     # Addition 4 -- required when the parent DR is locked.
     edit_reason: Optional[str] = Field(default=None, max_length=500)
     # Bug #32 fix (2026-05-13) -- OPTIONAL trade tag, patchable.
-    trade_code: Optional[str] = None
+    trade_code: Optional[ShortText] = None
 
 
 class CoordinationEvent(ReadModel):

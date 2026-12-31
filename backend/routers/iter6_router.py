@@ -55,6 +55,18 @@ def _html_escape(s: str | None) -> str:
 SIGNER_FIELDS = ("submitted_by", "prepared_by", "opened_by", "created_by")
 
 
+def delay_logged_before(delay: dict, report_date) -> bool:
+    """True when `delay` was logged before `report_date` (its logged_date,
+    or its own date when logged_date is empty). Same rule as the report
+    page's carried-delays route. No date on the report -> True; a delay
+    with no date at all -> False (it cannot be shown to be earlier)."""
+    if not report_date:
+        return True
+    day = str(report_date)[:10]
+    when = delay.get("logged_date") or delay.get("date")
+    return bool(when) and str(when)[:10] < day
+
+
 async def report_signer_name(db, tenant_id: str, dr: dict) -> str:
     """The name printed on the report's signature line: the first recorded
     person (SIGNER_FIELDS) whose name is on file. Blank when none is, so the
@@ -283,17 +295,24 @@ async def export_daily_report_pdf(
     grid_task_ids = {r["schedule_activity_id"] for r in grid if r.get("schedule_activity_id")}
     reminders: list[dict] = []
     if grid_task_ids and mode == "internal":
-        reminders = await db.delays.find(
-            tenant_filter(ctx["tenant_id"], {
-                "project_id": project_id,
-                "status": {"$in": ["open", "in_progress"]},
-                "linked_task_ids": {"$in": list(grid_task_ids)},
-                # Exclude delays logged today — those appear in the Delays
-                # section already, no need to double-list.
-                "id": {"$nin": [d["id"] for d in delays]},
-            }),
+        _rem_filter = {
+            "project_id": project_id,
+            "status": {"$in": ["open", "in_progress"]},
+            "linked_task_ids": {"$in": list(grid_task_ids)},
+            # Exclude delays logged today — those appear in the Delays
+            # section already, no need to double-list.
+            "id": {"$nin": [d["id"] for d in delays]},
+            "daily_report_id": {"$ne": daily_report_id},
+        }
+        # Only delays logged BEFORE this report's date (12/31/2026): the
+        # same rule as the report page's "Open delays from earlier reports"
+        # (schedule_review_router.carried_delays). A delay logged on a
+        # later report used to show here too.
+        reminders = [d for d in await db.delays.find(
+            tenant_filter(ctx["tenant_id"], _rem_filter),
             {"_id": 0},
-        ).sort("date", -1).to_list(100)
+        ).sort("date", -1).to_list(1000)
+            if delay_logged_before(d, dr.get("report_date"))][:100]
 
     is_internal = mode == "internal"
 

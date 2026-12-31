@@ -20,7 +20,7 @@ import { createReportForDate, isReportStartCancelled } from "../lib/todaysDr";
 import { createDrOffline } from "../lib/drOfflineCreate";
 import { resolveOfflineId, getQueue, getQueueSize, drainOfflineQueue, enqueueRequest } from "../lib/drOfflineSync";
 import { rowShowsProgressToday, reportCreateErrorText } from "../lib/drScreenRules";
-import { queuedCrewChanges, applyQueuedCrews, crewSaveErrorText, isCrewAlreadyGone } from "../lib/drQueuedCrews";
+import { queuedCrewChanges, applyQueuedCrews, crewSaveErrorText, isCrewAlreadyGone, isQueuedCrewAddSaved } from "../lib/drQueuedCrews";
 import { listPending as listPendingVoiceClips } from "../lib/drVoiceQueue";
 import { warmOfflineCache } from "../lib/drPrefetch";
 import { primeOfflineGet, readCachedGet } from "../lib/api";
@@ -8065,11 +8065,33 @@ function flowSavedToast(res, onlineMsg) {
   // The save went through: earlier error messages from the sheets no longer
   // apply (12/30/2026).
   clearFlowErrors();
+  // Returns the message id, so a later check can replace the message.
   if (res?.data?._offline) {
-    toast.success("Saved offline — will sync when you're back online.");
-  } else {
-    toast.success(onlineMsg);
+    return toast.success("Saved offline — will sync when you're back online.");
   }
+  return toast.success(onlineMsg);
+}
+
+// A crew add answered "saved offline" may in fact have reached the server
+// with only its answer lost on the way back (regression 12/31/2026). Ask the
+// server for the report's crews once; when they hold this crew (same match
+// the crew list uses to hide the "waiting to sync" chip), change the message
+// to "Crew saved." Display only: the queued copy is still replayed with its
+// duplicate-save key and answered from the first save, so nothing is made
+// twice. Any failure leaves the "Saved offline" message as it was.
+async function confirmQueuedCrewSaved(reportId, res, body, toastId) {
+  const requestId = res?.data?.request_id;
+  if (!reportId || !requestId || !res?.data?._offline) return false;
+  if (typeof navigator !== "undefined" && navigator.onLine === false) return false;
+  try {
+    const { data: rows } = await api.get(`/daily-reports/${reportId}/presence`);
+    const queuedAdd = { ...body, _queuedAt: new Date().toISOString() };
+    if (isQueuedCrewAddSaved(rows, getQueue() || [], reportId, requestId, queuedAdd)) {
+      toast.success("Crew saved.", toastId != null ? { id: toastId } : undefined);
+      return true;
+    }
+  } catch { /* still offline or no answer: keep the message */ }
+  return false;
 }
 
 // DELAY — payload verified against DelayForm.submit (cause_class +
@@ -8630,7 +8652,7 @@ function FlowCrewForm({
       return;
     }
     try {
-      const res = await api.post(`/daily-reports/${id}/presence`, {
+      const body = {
         trade: trade.trim(),
         company_name: company.trim(),
         ...sizeCheck.payload,
@@ -8641,9 +8663,13 @@ function FlowCrewForm({
         daily_report_id: id,
         // On a submitted or approved report the add carries the reason.
         ...(reasonText ? { add_reason: reasonText } : {}),
-      });
-      flowSavedToast(res, "Crew added");
+      };
+      const res = await api.post(`/daily-reports/${id}/presence`, body);
+      const toastId = flowSavedToast(res, "Crew added");
       onSaved();
+      // Lost answer: the server may already have the crew (no await, the
+      // sheet closes as before).
+      if (res?.data?._offline) confirmQueuedCrewSaved(id, res, body, toastId);
     } catch (e) {
       flowSaveError(crewSaveErrorText(e, "The crew", { existing: false }));
     } finally { setBusy(false); }

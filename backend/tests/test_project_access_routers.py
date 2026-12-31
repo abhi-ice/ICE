@@ -185,18 +185,24 @@ def test_admin_all_vs_project_limited_admin(db, enforced):
 
 def test_crud_patch_moving_record_to_unassigned_project(db):
     ir8 = importlib.import_module("routers.iter8_router")
+    # Moving a record to another project is for an admin or a project
+    # manager (regression 12/31/2026 round 2), so a project manager here.
     # OFF: allowed and recorded.
     out = run(ir8.crud_patch("delays", "d1", {"project_id": P2, "description": "x"},
-                             BackgroundTasks(), _ctx("super1")))
+                             BackgroundTasks(), _ctx("pm1")))
     assert out["project_id"] == P2
-    assert _watch(db, "super1", P2)
+    assert _watch(db, "pm1", P2)
 
 
 def test_crud_patch_moving_record_switch_on(db, enforced):
     ir8 = importlib.import_module("routers.iter8_router")
     code, detail = _status(ir8.crud_patch("delays", "d1", {"project_id": P2, "description": "x"},
-                                          BackgroundTasks(), _ctx("super1")))
+                                          BackgroundTasks(), _ctx("pm1")))
     assert (code, detail) == (403, pa.NOT_ASSIGNED)
+    # A superintendent may not move it to another project at all.
+    code, _detail = _status(ir8.crud_patch("delays", "d1", {"project_id": P2, "description": "x"},
+                                           BackgroundTasks(), _ctx("super1")))
+    assert code == 403
     assert db.delays.docs[0]["project_id"] == P1
     # A plain edit on the user's own project is fine.
     out = run(ir8.crud_patch("delays", "d1", {"description": "dry"},

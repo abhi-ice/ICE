@@ -12,6 +12,7 @@ import api from "../lib/api";
 import { confirmAction } from "../lib/confirmAction";
 import { lockedSaveErrorText } from "../lib/drPermissions";
 import BackButton from "../components/BackButton";
+import RecordNotFound from "../lib/recordNotFound";
 import { Button } from "../components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "../components/ui/dialog";
 import { toast } from "../components/ui/sonner";
@@ -28,6 +29,9 @@ import { nowFloatText } from "../lib/scheduleEdit";
 export default function DelayDetail() {
   const { id } = useParams();
   const [delay, setDelay] = useState(null);
+  // True when the delay could not be loaded (not found, other company,
+  // or an error): shows the not-found state instead of "Loading" forever.
+  const [loadFailed, setLoadFailed] = useState(false);
   const [tasks, setTasks] = useState([]);
   const [editing, setEditing] = useState(false);
   const [generating, setGenerating] = useState(false);
@@ -36,6 +40,7 @@ export default function DelayDetail() {
     try {
       const { data } = await api.get(`/delays/${id}`);
       setDelay(data);
+      setLoadFailed(false);
       const ids = data.linked_task_ids || [];
       if (ids.length) {
         // Load each task individually — small N, no bulk endpoint exists
@@ -47,12 +52,17 @@ export default function DelayDetail() {
         setTasks([]);
       }
     } catch (e) {
+      setLoadFailed(true);
       toast.error(e.response?.data?.detail || "Load failed");
     }
   };
   useEffect(() => { refresh(); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [id]);
 
-  if (!delay) return <div className="p-4 text-sm text-slate-500">Loading delay…</div>;
+  if (!delay) {
+    return loadFailed
+      ? <RecordNotFound to="/delays" label="Delays" />
+      : <div className="p-4 text-sm text-slate-500">Loading delay…</div>;
+  }
 
   const generateAIReport = async () => {
     setGenerating(true);

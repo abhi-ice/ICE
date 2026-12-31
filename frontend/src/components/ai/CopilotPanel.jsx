@@ -27,20 +27,20 @@ import CopilotSources, { renderTextWithCites, isAppPath } from "./CopilotSources
 //      the user message gets a "Retry" button instead of vanishing.
 //   5) Clear-conversation button so the user can start fresh anytime.
 const CAPABILITIES = [
-  { icon: ListChecks,      label: "Schedule",       hint: "Add tasks, check dependencies, recompute CPM" },
+  { icon: ListChecks,      label: "Schedule",       hint: "Add tasks, check dependencies, recalculate the schedule" },
   { icon: MessageSquare,   label: "RFIs",           hint: "Draft, send, link to tasks, track aging" },
-  { icon: FileSpreadsheet, label: "Daily Reports",  hint: "Record presence, mark progress, create unplanned" },
+  { icon: FileSpreadsheet, label: "Daily Reports",  hint: "Record presence, mark progress, add unplanned activities" },
   { icon: BookOpen,        label: "Knowledge Base", hint: "Cite lessons from past projects" },
 ];
 
 const SAMPLE_PROMPTS = [
-  "Add task install conference room AV, duration 4 days",
+  "Add task install conference room audio-visual equipment, duration 4 days",
   "Record presence electrical 4 workers 8 hours each",
   "Draft RFI about the wall vent conflict on level 2",
   "Summarize what was logged in the last daily report",
 ];
 
-const GREETING = "Hi — I'm Mason. Think of me as the craftsman on your project: I can read your schedule, RFIs, and knowledge base, and I can build for you — draft RFIs, log daily reports, file work items, write KB lessons, prep submittals. With a Daily Report open I can also record presence, mark activity progress, and create unplanned activities for PM review.";
+const GREETING = "Hi — I'm Mason. Think of me as the craftsman on your project: I can read your schedule, RFIs, and knowledge base, and I can build for you — draft RFIs, log daily reports, file work items, write knowledge base lessons, prep submittals. With a daily report open I can also record presence, mark activity progress, and create unplanned activities for project manager review.";
 
 // Stable session id per browser so server-side LlmChat memory persists
 // across panel open/close. Stored in localStorage so a page reload reuses it.
@@ -375,11 +375,11 @@ p{margin:0 0 8px;line-height:1.45;}</style></head>
           <div className="copilot-panel-title">Mason</div>
           <div className="copilot-panel-tagline">
             <Sparkles className="h-2.5 w-2.5" />
-            <span>Your AI craftsman · drafts · reports · schedule · KB</span>
+            <span>Your AI craftsman · drafts · reports · schedule · knowledge base</span>
           </div>
         </div>
         {activeDrId && (
-          <span data-testid="copilot-dr-scope" className="copilot-scope-pill" title="Active Daily Report in scope">
+          <span data-testid="copilot-dr-scope" className="copilot-scope-pill" title="The open daily report is in scope">
             <FileSpreadsheet className="h-3 w-3" /> Daily report scope
           </span>
         )}

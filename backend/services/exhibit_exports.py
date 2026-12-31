@@ -38,8 +38,10 @@ def _real_caption(cap):
 log = logging.getLogger("exhibit_exports")
 
 
-# 5-minute cache per (project, filter_hash). Repeat exports with the
-# same filters reuse the bytes.
+# 5-minute cache per (project, filter_hash, content fingerprint). Repeat
+# exports with the same filters reuse the bytes only while the records in
+# the pack are unchanged (12/31/2026: the key had no fingerprint, so a PDF
+# pack could leave out photos added in the last 5 minutes).
 EXPORT_CACHE_TTL_SECONDS = 5 * 60
 _export_cache: dict[str, tuple[float, bytes, str]] = {}
 _EXPORT_CACHE_MAX = 32
@@ -59,6 +61,25 @@ def _cache_put(key: str, blob: bytes, content_type: str) -> None:
         oldest = sorted(_export_cache.items(), key=lambda kv: kv[1][0])
         for k, _ in oldest[: max(1, len(oldest) // 2)]:
             _export_cache.pop(k, None)
+
+
+def content_fingerprint(payload: dict) -> str:
+    """Short hash of what a gathered pack would print: its rows (every
+    stored field, so an added, removed or edited record changes it) plus
+    the project details. generated_at is left out. The rows are already in
+    memory, so this costs one pass over them and no extra database read."""
+    h = hashlib.sha256()
+    for k in ("project_name", "project_timezone", "is_cui_project", "count",
+              "hash_chain_intact"):
+        h.update(f"{k}={payload.get(k)!r};".encode("utf-8"))
+    for r in payload.get("rows") or []:
+        if "hash" in r and r.get("hash"):
+            # Audit rows carry their own content hash.
+            h.update(f"{r.get('id')}:{r.get('hash')}|".encode("utf-8"))
+        else:
+            h.update(json.dumps(r, sort_keys=True, default=str).encode("utf-8"))
+        h.update(b"\n")
+    return h.hexdigest()[:20]
 
 
 def _filter_hash(filters: dict) -> str:
@@ -359,7 +380,8 @@ async def render_audit_extract(
         op_filter=op_filter, actor_filter=actor_filter,
         entity_type=entity_type, entity_id=entity_id,
     )
-    key = f"audit|{project_id}|{payload['filter_hash']}|{fmt}"
+    key = (f"audit|{tenant_id}|{project_id}|{payload['filter_hash']}|"
+           f"{content_fingerprint(payload)}|{fmt}")
     cached = _cache_get(key)
     if cached:
         return cached[0], cached[1], f"audit_extract_{project_id[:8]}.{fmt}"
@@ -1078,7 +1100,10 @@ async def render_photo_evidence_pack(
                 return fh.read(), "application/zip", fn
         finally:
             os.unlink(path)
-    key = f"photo|{tenant_id}|{project_id}|{payload['filter_hash']}|{fmt}"
+    # The fingerprint of the photos just read is part of the key, so a
+    # cached pack is reused only when it shows exactly the photos on file.
+    key = (f"photo|{tenant_id}|{project_id}|{payload['filter_hash']}|"
+           f"{content_fingerprint(payload)}|{fmt}")
     cached = _cache_get(key)
     if cached:
         return cached[0], cached[1], f"photo_evidence_pack_{project_id[:8]}.{fmt}"
