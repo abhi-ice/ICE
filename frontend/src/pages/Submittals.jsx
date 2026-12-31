@@ -35,6 +35,7 @@ import FieldLabel from "../components/forms/FieldLabel";
 // .toLocaleDateString(); formatDateDisplay does the same truncation
 // (slice(0,10)) plus the format conversion in one place.
 import { formatDateDisplay } from "../lib/dateUtil";
+import { roleName } from "../lib/rolePermissions";
 // CPM Part K-6 (2026-05-15) -- hybrid-mode per-task impact input.
 // Reuses the J-6 component with mode="submittal" for source pills +
 // reset-to-suggestion + within-SLA banner.
@@ -591,6 +592,26 @@ function RegisterCard({ s, perms = submittalPermissions(""), onSubmitToAe, onPau
 }
 
 
+/** Choices for the reviewer picker: each team member as "Name (Role)",
+ *  sorted by name; the id is what gets sent. A current reviewer who is not
+ *  in the list (for example someone who left) stays pickable so opening the
+ *  tab never loses the saved choice. Exported for tests. */
+export function reviewerOptions(people, currentId) {
+  const list = Array.isArray(people) ? people : [];
+  const opts = list
+    .filter((p) => p && p.id && (p.status || "active") !== "disabled")
+    .map((p) => {
+      const name = String(p.full_name || p.email || "Unnamed person");
+      const role = roleName(p.role);
+      return { value: p.id, label: role ? `${name} (${role})` : name };
+    })
+    .sort((a, b) => a.label.localeCompare(b.label));
+  if (currentId && !opts.some((o) => o.value === currentId)) {
+    opts.unshift({ value: currentId, label: "Current reviewer (not on the team list)" });
+  }
+  return opts;
+}
+
 function EditSubmittalDialog({ submittal, onClose, onSaved, userRole, isAdminOrPm, perms = submittalPermissions(userRole) }) {
   const [form, setForm] = useState({
     title: submittal.title || "",
@@ -611,6 +632,9 @@ function EditSubmittalDialog({ submittal, onClose, onSaved, userRole, isAdminOrP
     Array.isArray(submittal.per_task_impacts) ? submittal.per_task_impacts : []
   );
   const [reviewerId, setReviewerId] = useState(submittal.assigned_reviewer_id || "");
+  // People who can be picked as reviewer (the company's team list). null =
+  // not loaded yet; "failed" = could not load, so the plain box is shown.
+  const [people, setPeople] = useState(null);
   const [eventType, setEventType] = useState("");
   const [eventNotes, setEventNotes] = useState("");
   const [busy, setBusy] = useState(false);
@@ -632,6 +656,13 @@ function EditSubmittalDialog({ submittal, onClose, onSaved, userRole, isAdminOrP
     } catch { /* non-fatal */ }
   };
   useEffect(() => { if (tab === "timeline") loadEvents();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab]);
+  useEffect(() => {
+    if (tab !== "reviewer" || people !== null) return;
+    api.get("/team/members")
+      .then(({ data }) => setPeople(Array.isArray(data) ? data : []))
+      .catch(() => setPeople("failed"));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab]);
 
@@ -681,8 +712,12 @@ function EditSubmittalDialog({ submittal, onClose, onSaved, userRole, isAdminOrP
       toast.success("Reviewer assigned");
       onSaved?.();
     } catch (e) {
-      toast.error(e.response?.data?.detail?.reason
-        || e.response?.data?.detail || "Assign failed");
+      // The server answers some refusals with a coded object
+      // ({reason: "reviewer_not_found"}); show plain words, never the code.
+      const d = e.response?.data?.detail;
+      toast.error(typeof d === "string" && d ? d
+        : d?.reason === "reviewer_not_found" ? "That person was not found on your team. Pick someone else."
+        : "The reviewer could not be assigned. Try again.");
     } finally { setBusy(false); }
   };
 
@@ -895,12 +930,28 @@ function EditSubmittalDialog({ submittal, onClose, onSaved, userRole, isAdminOrP
         {tab === "reviewer" && perms.canPauseOrAssign && (
           <div className="space-y-3 text-sm">
             <div>
-              <FieldLabel required className="field-label">Reviewer user_id</FieldLabel>
-              <input value={reviewerId}
-                onChange={(e) => setReviewerId(e.target.value)}
-                placeholder="user_id (admin / submittal_tech / pm)"
-                data-testid="reviewer-id"
-                className="w-full h-9 px-3 rounded border border-slate-200" />
+              <FieldLabel required className="field-label">Reviewer</FieldLabel>
+              {people === "failed" ? (
+                <>
+                  <input value={reviewerId}
+                    onChange={(e) => setReviewerId(e.target.value)}
+                    placeholder="Reviewer's user number"
+                    data-testid="reviewer-id"
+                    className="w-full h-9 px-3 rounded border border-slate-200" />
+                  <div className="text-xs text-slate-500 mt-1">The team list could not be loaded. Try again later, or type the reviewer's user number.</div>
+                </>
+              ) : (
+                <select value={reviewerId}
+                  onChange={(e) => setReviewerId(e.target.value)}
+                  data-testid="reviewer-id"
+                  disabled={people === null}
+                  className="w-full h-9 px-2 rounded border border-slate-200 bg-white text-sm">
+                  <option value="">{people === null ? "Loading the team…" : "Pick a person"}</option>
+                  {reviewerOptions(people, reviewerId).map((o) => (
+                    <option key={o.value} value={o.value}>{o.label}</option>
+                  ))}
+                </select>
+              )}
             </div>
             <div className="flex justify-end">
               <Button onClick={assign} disabled={busy || !reviewerId.trim()}

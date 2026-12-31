@@ -37,7 +37,8 @@ from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from database import get_db, tenant_filter
 from auth import require_tenant, require_daily_report_writer
 from services.dr_voice_extract import extract_dr_fields
-from services.ai_unavailable import ensure_ai_available, VOICE_EXTRACT_UNAVAILABLE_MESSAGE
+from services.ai_unavailable import (
+    ensure_ai_available, VOICE_EXTRACT_UNAVAILABLE_MESSAGE, LIVE_VOICE_UNAVAILABLE_MESSAGE)
 from services.audio_check import ensure_audio
 
 log = logging.getLogger(__name__)
@@ -67,14 +68,10 @@ async def _gemini_transcribe_audio(audio_bytes: bytes, mime_type: str) -> str:
     """
     api_key = os.environ.get("GEMINI_API_KEY", "").strip()
     if not api_key:
-        raise HTTPException(
-            status_code=503,
-            detail=(
-                "Voice transcription is not configured -- GEMINI_API_KEY "
-                "is missing from the backend environment. Use Manual or "
-                "Offline-manual modes until the key is set."
-            ),
-        )
+        # Plain shared answer, no setting names (regression 12/31/2026).
+        from services.ai_unavailable import (
+            AiUnavailableError, VOICE_TRANSCRIBE_UNAVAILABLE_MESSAGE)
+        raise AiUnavailableError(VOICE_TRANSCRIBE_UNAVAILABLE_MESSAGE)
 
     # Lazy import so the app boots even without the SDK installed during
     # initial setup. google-genai is in requirements.txt (the modern
@@ -1035,7 +1032,7 @@ async def voice_live_token(
     if not api_key:
         raise HTTPException(
             status_code=503,
-            detail="Live voice not configured -- GEMINI_API_KEY missing.",
+            detail=LIVE_VOICE_UNAVAILABLE_MESSAGE,
         )
     # Per Google's models?supportedGenerationMethods=bidiGenerateContent
     # probe (Feb 2026), the live conversational model name is

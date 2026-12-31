@@ -3440,7 +3440,7 @@ async def create_unplanned_activity(daily_report_id: str, payload: UnplannedActi
 async def approve_daily_report(daily_report_id: str, ctx: dict = Depends(require_tenant)):
     role = (ctx["user"].get("role") or "").lower()
     if role not in ("admin", "pm"):
-        raise HTTPException(403, "Only admin or pm can approve daily reports")
+        raise HTTPException(403, "Only an admin or a project manager can approve daily reports.")
     db = get_db()
     before = await db.daily_reports.find_one(tenant_filter(ctx["tenant_id"], {"id": daily_report_id}), {"_id": 0})
     if not before:

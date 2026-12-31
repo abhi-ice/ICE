@@ -8,6 +8,8 @@ the assistant's edit tool use the same wording (services/generic_edit_rules.py).
 """
 from __future__ import annotations
 
+import re
+
 # Plain names for stored field names that don't read well on their own.
 # Anything not listed is worded from the stored name (see field_label).
 FIELD_LABELS = {
@@ -71,6 +73,8 @@ FIELD_LABELS = {
     "constraint_other_description": "Constraint description",
     "detail_text": "Details",
     "response_text": "Answer",
+    "address_line1": "Address",
+    "address_line2": "Second address line",
 }
 
 # Fields that hold dollars: their limits are shown with a "$".
@@ -110,7 +114,9 @@ def field_label(name_or_loc) -> str:
         if base.endswith(suffix) and len(base) > len(suffix):
             base = base[: -len(suffix)]
             break
-    words = " ".join(_WORDS.get(w.lower(), w) for w in base.replace("_", " ").split())
+    # A number stuck to a word reads as its own word ("line1" -> "line 1").
+    spaced = re.sub(r"(?<=[A-Za-z])(?=\d)|(?<=\d)(?=[A-Za-z])", " ", base.replace("_", " "))
+    words = " ".join(_WORDS.get(w.lower(), w) for w in spaced.split())
     return (words[:1].upper() + words[1:]) if words else "This entry"
 
 

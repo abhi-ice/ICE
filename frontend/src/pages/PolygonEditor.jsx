@@ -152,8 +152,11 @@ export default function PolygonEditor() {
           <Button data-testid="pe-undo" onClick={undo} variant="outline" disabled={!points.length} className="gap-1"><Undo2 className="h-4 w-4" /> Undo</Button>
           <Button data-testid="pe-clear" onClick={clear} variant="outline" disabled={!points.length} className="gap-1"><Trash2 className="h-4 w-4" /> Clear</Button>
           <Button data-testid="pe-suggest" onClick={async () => {
-            if (!revisionId || !selectedLoc) { toast.error("Pick revision + location first"); return; }
-            toast.info("Looking at the drawing to find this room…");
+            if (!revisionId || !selectedLoc) { toast.error("Pick a drawing and a location first"); return; }
+            // One message id: the result replaces the "Looking…" message, so it
+            // never stays on screen beside the answer (regression 12/31/2026).
+            const tid = "pe-suggest-room";
+            toast.info("Looking at the drawing to find this room…", { id: tid });
             try {
               const { data } = await api.post("/spatial/suggest-polygon", {
                 drawing_revision_id: revisionId, page, location_id: selectedLoc,
@@ -165,27 +168,28 @@ export default function PolygonEditor() {
                 const first = pts[0];
                 const cleaned = (last[0] === first[0] && last[1] === first[1]) ? pts.slice(0, -1) : pts;
                 setPoints(cleaned);
-                toast.success(`Got ${cleaned.length} points — review & save`);
-              } else { toast.error("No room outline was found on this drawing. Draw it by hand."); }
+                toast.success(`Got ${cleaned.length} points — review & save`, { id: tid });
+              } else { toast.error("No room outline was found on this drawing. Draw it by hand.", { id: tid }); }
             } catch (e) {
               toast.error(aiReason(e, "The room could not be suggested. Draw it by hand, or try again.",
-                "AI room suggestions aren't available right now. Draw the room by hand, or try again later."));
+                "AI room suggestions aren't available right now. Draw the room by hand, or try again later."), { id: tid });
             }
           }} variant="outline" disabled={!revisionId || !selectedLoc} className="gap-1">
             <Wand2 className="h-4 w-4" /> Suggest this room
           </Button>
           {perms.isManager && (<Button data-testid="pe-detect-all" onClick={async () => {
-            if (!revisionId || !floorId) { toast.error("Pick floor + drawing first"); return; }
-            toast.info("Reading the plan to find every room…");
+            if (!revisionId || !floorId) { toast.error("Pick a floor and a drawing first"); return; }
+            const tid = "pe-detect-rooms";
+            toast.info("Reading the plan to find every room…", { id: tid });
             try {
               const { data } = await api.post("/spatial/auto-detect-rooms", {
                 drawing_revision_id: revisionId, floor_id: floorId, page, create_locations: true,
               });
-              toast.success(`Detected ${data.detected_count} rooms — created ${data.created_count} new locations`);
+              toast.success(`Detected ${data.detected_count} rooms — created ${data.created_count} new locations`, { id: tid });
               api.get(`/projects/${activeId}/locations?floor_id=${floorId}`).then(({ data }) => setLocations(data));
             } catch (e) {
               toast.error(aiReason(e, "Rooms could not be detected. Try again.",
-                "AI room detection isn't available right now. Try again later."));
+                "AI room detection isn't available right now. Try again later."), { id: tid });
             }
           }} disabled={!revisionId || !floorId} className="bg-violet-600 hover:bg-violet-700 gap-1">
             <Wand2 className="h-4 w-4" /> AI detect all rooms

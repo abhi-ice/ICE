@@ -389,10 +389,13 @@ def test_crud_patch_screen_edits_still_save(db):
 
 def test_crud_patch_database_error_is_400(db):
     from pymongo.errors import WriteError
-    db.deliveries.docs.append({"id": "d1", "tenant_id": TID})
+    # An object in a text field is now refused before the write (422,
+    # 12/31/2026), so the write error is reached through a field the record
+    # already keeps as an object.
+    db.deliveries.docs.append({"id": "d1", "tenant_id": TID, "extra": {}})
     db.deliveries.raise_on_update = WriteError("bad field name", code=52)
     with pytest.raises(HTTPException) as ei:
-        _patch("deliveries", "d1", {"description": {"$bad": 1}})
+        _patch("deliveries", "d1", {"extra": {"$bad": 1}})
     assert ei.value.status_code == 400
 
 

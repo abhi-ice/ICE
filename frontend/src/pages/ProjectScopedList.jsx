@@ -103,10 +103,12 @@ const KIND_CONFIG = {
     ],
     form: [
       { key: "subject", label: "Subject", required: true },
-      { key: "question", label: "Question (full text)", type: "textarea", required: true },
+      // The server stores the question as "description" and the answer as
+      // "response_text"; readKeys fills the edit boxes from those.
+      { key: "question", label: "Question (full text)", type: "textarea", required: true, readKeys: ["description"] },
       { key: "trade_code", label: "Trade", type: "select", options: TRADE_OPTIONS },
       { key: "status", label: "Status", type: "select", options: RFI_STATUS, default: "draft" },
-      { key: "answer", label: "Answer (if available)", type: "textarea" },
+      { key: "answer", label: "Answer (if available)", type: "textarea", readKeys: ["response_text"] },
     ],
     buildPayload: (form, projectId) => ({ project_id: projectId, ...form }),
   },

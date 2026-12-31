@@ -215,7 +215,7 @@ async def assign_reviewer_endpoint(
 ):
     if _user_role(ctx) not in _ROLE_PAUSE_ASSIGN:
         raise HTTPException(
-            403, "Only PM / admin can assign submittal reviewers",
+            403, "Only an admin or a project manager can assign submittal reviewers.",
         )
     await _load_submittal(ctx, submittal_id)
     res = await sla.assign_reviewer(

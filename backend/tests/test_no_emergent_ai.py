@@ -327,7 +327,10 @@ def test_voice_transcribe_without_key_is_clear_422(no_emergent, no_keys):
     with pytest.raises(HTTPException) as ei:
         asyncio.run(vp.transcribe_audio(b"abc", ext="webm"))
     assert ei.value.status_code == 422
-    assert "OPENAI_API_KEY" in str(ei.value.detail)
+    # Plain shared answer, no setting names (12/31/2026).
+    assert "isn't available right now" in str(ei.value.detail)
+    assert "KEY" not in str(ei.value.detail)
+    assert getattr(ei.value, "code", None) == "ai_unavailable"
 
 
 def test_voice_transcribe_uses_openai(no_emergent, no_keys, monkeypatch):

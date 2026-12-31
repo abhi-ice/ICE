@@ -11,6 +11,8 @@ import { toast } from "../components/ui/sonner";
 import { getUser } from "../lib/auth";
 import { confirmAction } from "../lib/confirmAction";
 import BackButton from "../components/BackButton";
+import RecordNotFound from "../lib/recordNotFound";
+import { formatDateTimeDisplay } from "../lib/dateUtil";
 
 const ADMIN_OR_PM = new Set(["admin", "pm"]);
 
@@ -48,14 +50,26 @@ export default function DrTemplate({ kind = "dr" }) {
   const [loading, setLoading] = useState(true);
   const [meta, setMeta] = useState(null);    // { present, file_name, uploaded_at, uploaded_by_name }
   const [busy, setBusy] = useState(false);
+  // The project does not exist or belongs to another company: show the plain
+  // not-found message with a Back link instead of the upload form
+  // (regression 12/31/2026).
+  const [notFound, setNotFound] = useState(false);
 
   const reload = async () => {
     try {
       setLoading(true);
       const { data } = await api.get(`/projects/${projectId}/${K.endpoint}`);
       setMeta(data);
+      setNotFound(false);
     } catch (e) {
-      toast.error(e.response?.data?.detail || "Failed to load template info");
+      const status = e.response?.status;
+      if (status === 404 || status === 403) {
+        setNotFound(true);
+        setMeta(null);
+        return;
+      }
+      const d = e.response?.data?.detail;
+      toast.error(typeof d === "string" && d ? d : "Could not load the template details.");
       setMeta({ present: false });
     } finally {
       setLoading(false);
@@ -120,8 +134,16 @@ export default function DrTemplate({ kind = "dr" }) {
 
   const fmtDate = (iso) => {
     if (!iso) return "";
-    try { return new Date(iso).toLocaleString(); } catch { return String(iso); }
+    return formatDateTimeDisplay(iso);
   };
+
+  if (!loading && notFound) {
+    return (
+      <div data-testid={`${K.testid}-page`} className="max-w-3xl">
+        <RecordNotFound to={K.back} label={K.backLabel} testid={`${K.testid}-not-found`} />
+      </div>
+    );
+  }
 
   return (
     /* pt.36: dropped p-6 -- AppLayout main already pads p-6. Kept

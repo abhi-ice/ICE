@@ -535,7 +535,7 @@ class FloorCreate(StrictModel):
 class Floor(ReadModel):
     id: str
     tenant_id: str
-    project_id: str
+    project_id: Optional[str] = None  # none once a manager takes it off its project
     floor_number: int
     floor_name: str
     floor_height_ft: float
@@ -559,7 +559,7 @@ class LocationCreate(StrictModel):
 class Location(ReadModel):
     id: str
     tenant_id: str
-    project_id: str
+    project_id: Optional[str] = None  # none once a manager takes it off its project
     floor_id: str
     name: str
     code: Optional[str] = None
@@ -2140,7 +2140,7 @@ class RfiUpdate(StrictModel):
 class Rfi(ReadModel):
     id: str
     tenant_id: str
-    project_id: str
+    project_id: Optional[str] = None  # none once a manager takes it off its project
     rfi_number: str
     subject: str
     description: str
@@ -2227,7 +2227,7 @@ class ChangeOrderCreate(StrictModel):
 class ChangeOrder(ReadModel):
     id: str
     tenant_id: str
-    project_id: str
+    project_id: Optional[str] = None  # none once a manager takes it off its project
     co_number: str
     title: str
     description: str
@@ -2353,7 +2353,7 @@ class DelayUpdate(StrictModel):
 class Delay(ReadModel):
     id: str
     tenant_id: str
-    project_id: str
+    project_id: Optional[str] = None  # none once a manager takes it off its project
     schedule_activity_id: Optional[str] = None  # legacy
     location_id: Optional[str] = None
     daily_report_id: Optional[str] = None
@@ -2482,7 +2482,7 @@ class SafetyEventUpdate(StrictModel):
 class SafetyEvent(ReadModel):
     id: str
     tenant_id: str
-    project_id: str
+    project_id: Optional[str] = None  # none once a manager takes it off its project
     daily_report_id: Optional[str] = None
     date: date
     description: str
@@ -2578,7 +2578,7 @@ class QcReworkOutcome(StrictModel):
 class QcIssue(ReadModel):
     id: str
     tenant_id: str
-    project_id: str
+    project_id: Optional[str] = None  # none once a manager takes it off its project
     daily_report_id: Optional[str] = None
     date: date
     description: str
@@ -2678,7 +2678,7 @@ class PhotoPinPayload(StrictModel):
 class Photo(ReadModel):
     id: str
     tenant_id: str
-    project_id: str
+    project_id: Optional[str] = None  # none once a manager takes it off its project
     location_id: Optional[str] = None
     schedule_activity_id: Optional[str] = None
     daily_report_id: Optional[str] = None
@@ -2948,7 +2948,7 @@ class WorkItemCreate(StrictModel):
 class WorkItem(ReadModel):
     id: str
     tenant_id: str
-    project_id: str
+    project_id: Optional[str] = None  # none once a manager takes it off its project
     location_id: Optional[str] = None
     title: str
     description: str

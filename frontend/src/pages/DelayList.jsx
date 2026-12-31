@@ -14,6 +14,7 @@ import GalleryActivityChips from "../components/photos/GalleryActivityChips";
 import { useUrlState } from "../lib/useUrlState";
 import { navigateToTodaysDrForCreate, isReportStartCancelled } from "../lib/todaysDr";
 // CPM Part G (2026-05-15) -- delay.date rendered MM/DD/YYYY via chokepoint.
+import { safeRow } from "../lib/displayValue";
 import { formatDateDisplay } from "../lib/dateUtil";
 import PageHelp from "../components/PageHelp";
 import { confirmRecordDelete } from "../lib/lockedRecordDelete";
@@ -176,7 +177,10 @@ export default function DelayList() {
             </tr>
           </thead>
           <tbody>
-            {rows.map((r) => {
+            {rows.map((raw) => {
+              // Draw an object or list stored in a text field as text
+              // (lib/displayValue); edit and delete use the record as stored.
+              const r = safeRow(raw);
               const sev = r.severity === "critical" || r.severity === "major" ? "pill-red" : "pill-slate";
               const stat = r.status === "resolved" ? "pill-green" : r.status === "in_progress" ? "pill-amber" : "pill-slate";
               return (
@@ -203,14 +207,14 @@ export default function DelayList() {
                   <td className="text-xs col-mdays" data-label="Days open">{r.duration_days ?? "—"}</td>
                   <td className="text-right" data-label="">
                     {perms.canWriteFieldRecords && (
-                      <button data-testid={`delays-edit-${r.id}`} onClick={() => startEdit(r)}
+                      <button data-testid={`delays-edit-${r.id}`} onClick={() => startEdit(raw)}
                         className="h-7 w-7 grid place-items-center rounded hover:bg-slate-100 text-slate-500"
                         title="Edit">
                         <Pencil className="h-3.5 w-3.5" />
                       </button>
                     )}
                     {perms.canDeleteFieldRecord(r) && (
-                      <button data-testid={`delays-delete-${r.id}`} onClick={() => remove(r)}
+                      <button data-testid={`delays-delete-${r.id}`} onClick={() => remove(raw)}
                         disabled={deleting.has(r.id)}
                         className="h-7 w-7 grid place-items-center rounded hover:bg-red-50 text-red-500 disabled:opacity-50"
                         title="Delete">

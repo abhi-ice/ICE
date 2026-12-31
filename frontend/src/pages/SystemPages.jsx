@@ -599,21 +599,21 @@ export function AiAgentsPage() {
       </p>
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
         {[
-          { id: "copilot", label: "Copilot", desc: "General-purpose Q&A over project context. Open via FAB.", status: "live" },
-          { id: "recovery", label: "Recovery engine", desc: "Schedule-slip recovery suggestions + apply. Visit /recovery.", status: "live" },
-          { id: "rfi_drafter", label: "RFI drafter", desc: "Draft formal RFI responses citing spec sections.", status: "live" },
-          { id: "ingest_schedule", label: "Schedule ingest", desc: "Single source of truth shared with synchronous import.", status: "live" },
-          { id: "ingest_spec", label: "Spec ingestion", desc: "MasterFormat detection + section extraction + auto-submittals.", status: "live" },
-          { id: "ingest_drawing", label: "Drawing ingest", desc: "OCR sheet metadata, auto-create drawings.", status: "stub" },
-          { id: "voice_annotation", label: "Voice annotation", desc: "Whisper transcribe + Claude structured-field extractor.", status: "live" },
-          { id: "work_item_assistant", label: "Work item assistant", desc: "Analyze field events → propose work items.", status: "live" },
-          { id: "change_order_assistant", label: "Change order assistant", desc: "RFI + scope → CO breakdown via cost-rate library.", status: "live" },
-          { id: "polygon_suggester", label: "Polygon suggester", desc: "Claude vision suggests room polygons.", status: "stub" },
+          { id: "copilot", label: "Copilot", desc: "Answers questions about your project. Open it with the assistant button at the bottom right of any page.", status: "live" },
+          { id: "recovery", label: "Recovery engine", desc: "Suggests ways to recover a slipping schedule and applies the one you pick. Open Recovery from the side menu.", status: "live" },
+          { id: "rfi_drafter", label: "RFI drafter", desc: "Drafts formal RFI responses that cite the specification sections.", status: "live" },
+          { id: "ingest_schedule", label: "Schedule import", desc: "Reads an uploaded schedule file into the project, the same way as a regular import.", status: "live" },
+          { id: "ingest_spec", label: "Specification import", desc: "Finds the MasterFormat sections in a specification, pulls out each section and creates the submittals it asks for.", status: "live" },
+          { id: "ingest_drawing", label: "Drawing import", desc: "Reads sheet numbers and titles from drawing files and creates the drawings.", status: "stub" },
+          { id: "voice_annotation", label: "Voice notes", desc: "Turns a voice recording into text and fills in the matching report fields.", status: "live" },
+          { id: "work_item_assistant", label: "Field issue assistant", desc: "Looks at field events and suggests field issues to open.", status: "live" },
+          { id: "change_order_assistant", label: "Change order assistant", desc: "Turns an RFI and its added scope into a change order cost breakdown, using the cost rate library.", status: "live" },
+          { id: "polygon_suggester", label: "Room outline suggester", desc: "Looks at a floor plan and suggests room outlines.", status: "stub" },
         ].map((a) => (
           <div key={a.id} data-testid={`agent-card-${a.id}`} className="bg-card border border-border rounded-lg p-4">
             <div className="flex items-center justify-between">
               <div className="font-medium">{a.label}</div>
-              <span className={`pill ${a.status === "live" ? "pill-green" : "pill-amber"}`}>{a.status}</span>
+              <span className={`pill ${a.status === "live" ? "pill-green" : "pill-amber"}`}>{a.status === "live" ? "Available" : "Coming soon"}</span>
             </div>
             <div className="text-sm text-muted-foreground mt-1">{a.desc}</div>
           </div>

@@ -253,6 +253,12 @@ async def crud_patch(entity: str, id: str, payload: dict,
     is_soft_delete = (_soft in _SOFT_DELETE_STATUSES
                       or any((payload or {}).get(k) for k in ("deleted_at", "archived_at", "is_deleted")))
     await _ensure_role_may_change(ctx, entity, before, delete=is_soft_delete)
+    # 12/31/2026: values must fit their fields (no object or list in a text,
+    # date or number field; text inside lists within the limits) and fields
+    # the record does not have (made-up or server-kept names such as
+    # logged_by) are dropped (services/generic_edit_rules.py).
+    from services.generic_edit_rules import check_field_shapes
+    payload = check_field_shapes(entity, payload, before)
     # A removal status on a submitted / approved report needs a reason like
     # a real delete (regression 12/23/2026), not the close-out rule.
     locked_change = await _locked_report_rules(
@@ -280,6 +286,10 @@ async def crud_patch(entity: str, id: str, payload: dict,
     # other edits.
     for _pk in ("project_id", "home_project_id"):
         _pv = payload.get(_pk)
+        if _pk in payload and _pv == "":
+            # Taking a record off its project stores no value (null), not
+            # an empty text (12/31/2026).
+            payload[_pk] = None
         if _pv not in (None, ""):
             if not isinstance(_pv, str) or not await db.projects.find_one(
                     tenant_filter(ctx["tenant_id"], {"id": _pv}), {"_id": 0, "id": 1}):

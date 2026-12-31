@@ -15,6 +15,23 @@ import { singularTitle, inSentence } from "../lib/listLabels";
 import { firstMissingRequired } from "../lib/requiredFields";
 import { visibleFormFields } from "../lib/recordCloseOut";
 import FormField from "./CrudFormField";
+import { safeRow, safeCell, formValueText, valueAsText } from "../lib/displayValue";
+
+// The stored value a form box starts from. `readKeys` lists other field
+// names the server sends the same value under (an RFI's "question" comes
+// back as "description", its "answer" as "response_text"), so an edit
+// shows what is stored instead of an empty box (regression 12/31/2026).
+// An object or list stored in a text field is shown as text.
+export function storedFormValue(row, f) {
+  if (!row) return undefined;
+  let v = row[f.key];
+  if (v == null && Array.isArray(f.readKeys)) {
+    for (const k of f.readKeys) {
+      if (row[k] != null) { v = row[k]; break; }
+    }
+  }
+  return v == null ? v : formValueText(v);
+}
 
 /**
  * Props:
@@ -113,7 +130,7 @@ export default function CrudList({
   };
   const startEdit = (row) => {
     const def = {};
-    formFields.forEach((f) => { def[f.key] = row[f.key] ?? (f.type === "checkbox" ? false : ""); });
+    formFields.forEach((f) => { def[f.key] = storedFormValue(row, f) ?? (f.type === "checkbox" ? false : ""); });
     setForm(def); setEditing(row); setOpen(true);
     setEditReason(""); setEditLockedDr(false); setEditLockedRefused(false);
     // Lazy-fetch parent DR lock state if configured.
@@ -153,7 +170,7 @@ export default function CrudList({
     const out = [];
     for (const f of formFields) {
       const fv = form[f.key];
-      const ev = editing[f.key];
+      const ev = storedFormValue(editing, f);
       const same = (
         (fv == null && (ev == null || ev === ""))
         || (ev == null && (fv == null || fv === ""))
@@ -274,11 +291,10 @@ export default function CrudList({
     // change-orders, etc.) — each gets the generic "Delete X?" wording
     // driven by the page title prop.
     const one = inSentence(singularName);
+    const shown = valueAsText(row.name || row.description || row.label);
     const opts = {
       title: `Delete ${one}?`,
-      message: row.name || row.description || row.label
-        ? `"${row.name || row.description || row.label}" will be removed.`
-        : undefined,
+      message: shown ? `"${shown.slice(0, 200)}" will be removed.` : undefined,
       confirmText: `Delete ${one}`,
     };
     // A record filed on a daily report: on a submitted or approved report
@@ -349,7 +365,7 @@ export default function CrudList({
             </tr>
           </thead>
           <tbody>
-            {rows.map((r, i) => (
+            {rows.map((raw, i) => { const r = safeRow(raw); return (
               <tr key={r.id || i} data-testid={`${testidPrefix}-row-${r.id || i}`}>
                 {columns.map((c) => {
                   const cls = [
@@ -357,23 +373,23 @@ export default function CrudList({
                     c.hideMobile ? "col-hide-m" : "",
                   ].filter(Boolean).join(" ") || undefined;
                   return (
-                    <td key={c.key} data-label={c.label} className={cls}>{c.render ? c.render(r) : (r[c.key] ?? "—")}</td>
+                    <td key={c.key} data-label={c.label} className={cls}>{safeCell(c.render ? c.render(r) : (r[c.key] ?? "—"))}</td>
                   );
                 })}
                 {(patchEndpoint || deleteEndpoint) && (
                   <td className="text-right" data-label="">
                     {patchEndpoint && (!canEditRow || canEditRow(r)) && (
-                      <button data-testid={`${testidPrefix}-edit-${r.id}`} onClick={() => startEdit(r)} className="h-7 w-7 grid place-items-center rounded hover:bg-slate-100 text-slate-500 max-md:min-h-[44px] max-md:min-w-[44px]"><Pencil className="h-3.5 w-3.5" /></button>
+                      <button data-testid={`${testidPrefix}-edit-${r.id}`} onClick={() => startEdit(raw)} className="h-7 w-7 grid place-items-center rounded hover:bg-slate-100 text-slate-500 max-md:min-h-[44px] max-md:min-w-[44px]"><Pencil className="h-3.5 w-3.5" /></button>
                     )}
                     {deleteEndpoint && (!canDeleteRow || canDeleteRow(r)) && (
-                      <button data-testid={`${testidPrefix}-delete-${r.id}`} onClick={() => remove(r)}
+                      <button data-testid={`${testidPrefix}-delete-${r.id}`} onClick={() => remove(raw)}
                         disabled={deletingIds.has(r.id)}
                         className="h-7 w-7 grid place-items-center rounded hover:bg-red-50 text-red-500 disabled:opacity-50 max-md:min-h-[44px] max-md:min-w-[44px]"><Trash2 className="h-3.5 w-3.5" /></button>
                     )}
                   </td>
                 )}
               </tr>
-            ))}
+            ); })}
             {!rows.length && !loading && (
               <tr><td colSpan={columns.length + 1} className="text-center py-8 text-sm text-slate-500">{emptyHint || "No records yet."}</td></tr>
             )}

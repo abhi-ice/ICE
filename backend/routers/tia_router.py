@@ -258,7 +258,7 @@ async def get_generation(generation_id: str, ctx: dict = Depends(require_tenant)
         tenant_filter(ctx["tenant_id"], {"id": generation_id}), {"_id": 0},
     )
     if not doc:
-        raise HTTPException(404, "TIA generation not found")
+        raise HTTPException(404, "This time impact analysis could not be found.")
     # Regression 12/30: the page showed raw user ids. Add display names
     # (read-only, never stored) for the people named on the record.
     ids = {d.get("downloaded_by_user_id") for d in (doc.get("download_log") or [])}
@@ -311,9 +311,9 @@ async def _stream_download(generation_id: str, kind: str, ctx: dict):
         tenant_filter(ctx["tenant_id"], {"id": generation_id}), {"_id": 0},
     )
     if not row:
-        raise HTTPException(404, "TIA generation not found")
+        raise HTTPException(404, "This time impact analysis could not be found.")
     if row.get("status") != "complete":
-        raise HTTPException(409, f"TIA generation status is {row.get('status')}; not ready for download")
+        raise HTTPException(409, "This time impact analysis is not finished yet, so it can't be downloaded. Try again when it is complete.")
     if not await _can_download(row, ctx):
         raise HTTPException(403, "Privileged work product -- access restricted")
 
@@ -368,7 +368,7 @@ async def unflag_privilege(
         tenant_filter(ctx["tenant_id"], {"id": generation_id}), {"_id": 0},
     )
     if not row:
-        raise HTTPException(404, "TIA generation not found")
+        raise HTTPException(404, "This time impact analysis could not be found.")
     if not row.get("counsel_privileged_work_product", True):
         return {"ok": True, "already_unflagged": True}
     now_iso = utc_now().isoformat()
@@ -412,7 +412,7 @@ async def reflag_privilege(
         tenant_filter(ctx["tenant_id"], {"id": generation_id}), {"_id": 0},
     )
     if not row:
-        raise HTTPException(404, "TIA generation not found")
+        raise HTTPException(404, "This time impact analysis could not be found.")
     if row.get("counsel_privileged_work_product", True):
         return {"ok": True, "already_flagged": True}
     await db.tia_generations.update_one(

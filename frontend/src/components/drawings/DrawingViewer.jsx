@@ -26,6 +26,17 @@ const TOOLS = [
   { id: "calibrate", icon: Ruler, label: "Calibrate" },
 ];
 
+// Which layer of the drawing viewer an Escape key press should close. The
+// dialogs are opened one at a time from the drawing, so the first open one is
+// the top one; "viewer" means nothing is open on top of the viewer.
+export function drawingViewerEscapeLayer({ textDialog, pinDialog, calibDialog, openEntity } = {}) {
+  if (textDialog) return "text";
+  if (pinDialog) return "pin";
+  if (calibDialog) return "calibrate";
+  if (openEntity) return "entity";
+  return "viewer";
+}
+
 export default function DrawingViewer({ revisionId, onClose }) {
   const { activeId } = useProjects();
   const [meta, setMeta] = useState(null);
@@ -38,8 +49,18 @@ export default function DrawingViewer({ revisionId, onClose }) {
   const [textDialog, setTextDialog] = useState(null); // {x,y}
   const [calibDialog, setCalibDialog] = useState(null); // {x1,y1,x2,y2}
   const [openEntity, setOpenEntity] = useState(null); // {entity_type, entity_id}
-  // Escape closes the viewer, but not while a dialog on top of it is open.
-  useEscapeToClose(onClose, !calibDialog && !openEntity);
+  // Escape closes only the top layer: an open Text, Pin or Calibrate dialog
+  // or the linked-record panel first, and the viewer itself only when
+  // nothing is open on top of it (regression 12/31/2026: Escape in the Text
+  // or Pin dialog closed the whole viewer and lost the typed text).
+  useEscapeToClose(() => {
+    const layer = drawingViewerEscapeLayer({ textDialog, pinDialog, calibDialog, openEntity });
+    if (layer === "text") setTextDialog(null);
+    else if (layer === "pin") setPinDialog(null);
+    else if (layer === "calibrate") setCalibDialog(null);
+    else if (layer === "entity") setOpenEntity(null);
+    else if (typeof onClose === "function") onClose();
+  });
   const [tasks, setTasks] = useState([]);
   const [rfis, setRfis] = useState([]);
   const [workItems, setWorkItems] = useState([]);

@@ -8,6 +8,11 @@ import { deleteWithUndo } from "../lib/deleteWithUndo";
 import FieldLabel from "../components/forms/FieldLabel";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "../components/ui/dialog";
 import ProjectChecklist from "../components/team/ProjectChecklist";
+import { roleName } from "../lib/rolePermissions";
+import { formatDateTimeDisplay } from "../lib/dateUtil";
+
+// A stored time as the viewer's local date, MM/DD/YYYY.
+const localDate = (v) => (v ? formatDateTimeDisplay(v).slice(0, 10) : "—");
 
 // Bug #38 fix (2026-05-13): expanded to include the specialty roles
 // added by migration 015 (submittal_tech + scheduling_engineer) and
@@ -268,9 +273,9 @@ export default function Team() {
               <tr key={m.id} data-testid={`member-${m.id}`}>
                 <td className="col-primary" data-label="Name">{m.full_name}</td>
                 <td className="text-xs text-slate-600" data-label="Email">{m.email}</td>
-                <td data-label="Role"><span className="pill pill-slate">{m.role}</span></td>
+                <td data-label="Role"><span className="pill pill-slate" data-testid={`member-role-${m.id}`}>{roleName(m.role) || "—"}</span></td>
                 <td className="text-xs text-slate-600" data-label="Access" data-testid={`member-access-${m.id}`}>{accessLabel(m)}</td>
-                <td className="text-xs text-slate-500" data-label="Joined">{new Date(m.created_at).toLocaleDateString()}</td>
+                <td className="text-xs text-slate-500" data-label="Joined">{localDate(m.created_at)}</td>
                 <td className="text-right col-fullwidth whitespace-nowrap">
                   {isFullAdmin && (
                     <button data-testid={`edit-access-${m.id}`} onClick={() => setEditing(m)}
@@ -305,7 +310,7 @@ export default function Team() {
             {invites.map((i) => (
               <tr key={i.id} data-testid={`invite-${i.id}`}>
                 <td className="text-xs col-primary" data-label="Email">{i.email}</td>
-                <td data-label="Role"><span className="pill pill-slate">{i.role}</span></td>
+                <td data-label="Role"><span className="pill pill-slate" data-testid={`invite-role-${i.id}`}>{roleName(i.role) || "—"}</span></td>
                 <td className="text-xs text-slate-600" data-label="Access" data-testid={`invite-access-${i.id}`}>
                   {i.status === "pending"
                     ? accessLabel({ ...i, project_count: (i.project_ids || []).length })
@@ -321,7 +326,7 @@ export default function Team() {
                     </button>
                   )}
                 </td>
-                <td className="text-xs text-slate-500" data-label="Sent">{new Date(i.invited_at).toLocaleDateString()}</td>
+                <td className="text-xs text-slate-500" data-label="Sent">{localDate(i.invited_at)}</td>
                 <td className="text-right col-fullwidth">
                   {isFullAdmin && i.status === "pending" && (
                     <button data-testid={`revoke-invite-${i.id}`} onClick={() => revoke(i.id)}

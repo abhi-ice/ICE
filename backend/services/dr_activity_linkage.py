@@ -65,14 +65,12 @@ async def validate_supplement_parent_locked(
         {"_id": 0, "id": 1, "status": 1},
     )
     if not parent:
-        raise HTTPException(
-            404, f"parent_daily_report_id {parent_daily_report_id} not found",
-        )
+        raise HTTPException(404, "That daily report was not found.")
     if parent.get("status") not in ("submitted", "approved"):
         raise HTTPException(
             422,
-            f"Cannot file a supplement against a daily report in status="
-            f"{parent.get('status')!r}. Edit the draft DR directly.",
+            "This report is still a draft. Add the item to the report "
+            "itself instead of as a late entry.",
         )
 
 

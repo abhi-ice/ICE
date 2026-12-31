@@ -65,9 +65,11 @@ const OPT = {
     ["Short on workers", "manpower"], ["Utility problem", "utility"], ["Permit or inspection", "regulatory"],
     ["Tenant coordination", "tenant_coordination"], ["Building coordination", "building_coordination"], ["Other", "other"],
   ]),
+  // Plain labels; the stored codes ("gc", "a_e", ...) are unchanged
+  // (regression 12/31/2026: no acronyms on the owner buttons).
   owner: opt([
-    ["None", "none"], ["GC", "gc"], ["A/E", "a_e"], ["Owner/Gov", "owner"],
-    ["Sub", "sub"], ["External", "external_authority"], ["Tenant", "tenant"],
+    ["None", "none"], ["General contractor", "gc"], ["Architect/engineer", "a_e"], ["Owner/government", "owner"],
+    ["Subcontractor", "sub"], ["Outside authority", "external_authority"], ["Tenant", "tenant"],
   ]),
   delayStatus: opt([["Open", "open"], ["In progress", "in_progress"], ["Resolved", "resolved"]]),
   rfiPriority: opt([["Low", "low"], ["Normal", "normal"], ["High", "high"], ["Urgent", "urgent"]]),
@@ -1306,7 +1308,7 @@ export default function DrGuidedDesktop({
     // While photos upload, leaving the page asks first (guardLeavePage).
     onSave: async (a) => {
       if (needReason()) throw new Error("reason");
-      if (stopped) { toast.error(stopped.text); throw new Error("stopped"); }
+      if (stopped) { toast.error(stopped.text, { id: "dr-photos-stopped" }); throw new Error("stopped"); }
       const all = (Array.isArray(a.pfile) ? a.pfile : (a.pfile ? [a.pfile] : []));
       if (all.length > MAX_BATCH_PHOTOS) {
         toast.error(`Pick at most ${MAX_BATCH_PHOTOS} photos at a time.`);
@@ -1314,7 +1316,10 @@ export default function DrGuidedDesktop({
       }
       const files = all.filter((f) => !tagged.has(f) && !givenUp.has(f));
       if (!files.length) {
-        toast.error("None of these photos can be added. Go back to pick other photos.");
+        // A fixed message id: pressing Add photos again shows this message
+        // once instead of stacking identical red messages (regression
+        // 12/31/2026).
+        toast.error("None of these photos can be added. Go back to pick other photos.", { id: "dr-photos-none-left" });
         throw new Error("nothing left");
       }
       const photoClass = a.pclass || "progress";

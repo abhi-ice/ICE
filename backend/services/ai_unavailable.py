@@ -36,6 +36,15 @@ CLIENT_TEMPLATE_UNAVAILABLE_MESSAGE = (
     "The client-format export uses AI, which isn't available right now. "
     "Try again later."
 )
+VOICE_TRANSCRIBE_UNAVAILABLE_MESSAGE = (
+    "AI isn't available right now, so the recording couldn't be turned "
+    "into text. Type the entry instead, or try again later."
+)
+# Live voice keeps its 503 answer (the page shows its own hint for it).
+LIVE_VOICE_UNAVAILABLE_MESSAGE = (
+    "AI isn't available right now, so live voice can't start. Use the "
+    "voice memo button or type the entry instead."
+)
 VOICE_NOTE_EXTRACT_UNAVAILABLE_MESSAGE = (
     "AI isn't available right now, so no fields were pulled from this "
     "recording. The recording and transcript are saved."
@@ -96,6 +105,8 @@ __all__ = [
     "VOICE_EXTRACT_UNAVAILABLE_MESSAGE",
     "CLIENT_TEMPLATE_UNAVAILABLE_MESSAGE",
     "VOICE_NOTE_EXTRACT_UNAVAILABLE_MESSAGE",
+    "VOICE_TRANSCRIBE_UNAVAILABLE_MESSAGE",
+    "LIVE_VOICE_UNAVAILABLE_MESSAGE",
     "DELAY_REPORT_UNAVAILABLE_MESSAGE",
     "RFI_DRAFT_UNAVAILABLE_MESSAGE",
     "RECOVERY_UNAVAILABLE_MESSAGE",

@@ -339,3 +339,256 @@ async def check_report_link_change(ctx: dict, before: Optional[dict], fields: di
             if dr and dr.get("project_id") != new_project:
                 raise HTTPException(422, MOVE_PROJECT_STILL_ON_REPORT)
     return changes
+
+
+# ------------------------------------------------ field names and value shapes
+# Regression 12/31/2026: the generic edit stored an object in a delivery's
+# description ({"a": ...}), which crashed the Deliveries page for everyone
+# on the project, saved 57,000 characters in a made-up list field, and
+# wrote made-up fields such as logged_by. check_field_shapes:
+#   * drops fields the record does not have and its forms don't know (made-up
+#     names, and server-kept "who did it" names such as logged_by or
+#     received_by_user_id). Dropped quietly like the protected fields
+#     (services/patch_fields.py), so an older screen's save still goes
+#     through with its real edits; a save with nothing left answers
+#     "Nothing to save".
+#   * refuses (422) a value whose shape does not fit the field: an object or
+#     a list in a text, date, number or yes/no field, text where a list is
+#     kept, a date that is not a date. The create / update model of the kind
+#     of record says what each field holds; a field the models don't know
+#     goes by the value already stored (an object or a list is refused where
+#     the stored value is text, a number, a date or empty).
+#   * refuses emptying a field the create form requires (a delay with no
+#     description could no longer be opened). The project is the exception:
+#     an admin or a project manager may take a record off its project.
+#   * checks text inside lists and objects against the same 20,000-character
+#     limit as plain text, and 100,000 characters in all.
+# A value sent back unchanged is never refused, so odd values stored before
+# these rules can still be saved around.
+
+# Kept by the server (who did what, and when): never written by the edit
+# unless the record's forms have a field of that name (e.g. a delivery's
+# "received_by" name).
+_SYSTEM_NAME_ENDINGS = ("_by", "_by_id", "_by_user_id", "_user_id")
+
+# Fields the edit handles itself whatever the models say (moving a record,
+# its status and the soft delete stamps).
+_ALWAYS_EDITABLE = frozenset({
+    "project_id", "home_project_id", "status", "deleted_at", "archived_at",
+    "is_deleted", *REPORT_LINK_FIELDS,
+})
+
+# Fields the website's forms send that the create / update models don't
+# list (frontend/src/pages/Resources.jsx and ProjectScopedList.jsx).
+_WEBSITE_FIELDS = {
+    "delays": {"delay_minutes": "number"},
+    "certifications": {
+        "name": "text", "issuing_body": "text",
+        "validity_period_months": "number", "is_required_for_trades": "any",
+    },
+}
+
+# Emptying these is a move (managers only, checked above), not a missing value.
+_MAY_EMPTY = frozenset({"project_id", "home_project_id", *REPORT_LINK_FIELDS})
+
+LIST_TEXT_TOTAL_MAX = 100_000
+
+
+def _kind_of(annotation) -> str:
+    """'text' | 'date' | 'number' | 'bool' | 'list' | 'object' | 'any'."""
+    import datetime as _dt
+    import enum
+    from pydantic import BaseModel
+    seen = annotation
+    for _ in range(8):
+        origin = typing.get_origin(seen)
+        if origin is Annotated:
+            seen = typing.get_args(seen)[0]
+            continue
+        if origin is typing.Union or str(origin) == "types.UnionType":
+            args = [a for a in typing.get_args(seen) if a is not type(None)]
+            if len(args) == 1:
+                seen = args[0]
+                continue
+            kinds = {_kind_of(a) for a in args}
+            return kinds.pop() if len(kinds) == 1 else "any"
+        break
+    origin = typing.get_origin(seen)
+    if origin is typing.Literal:
+        vals = typing.get_args(seen)
+        return "text" if all(isinstance(v, str) for v in vals) else "any"
+    if origin in (list, set, tuple, frozenset) or seen in (list, set, tuple):
+        return "list"
+    if origin is dict or seen is dict:
+        return "object"
+    if isinstance(seen, type):
+        if issubclass(seen, BaseModel):
+            return "object"
+        if issubclass(seen, bool):
+            return "bool"
+        if issubclass(seen, (int, float)):
+            return "number"
+        if issubclass(seen, (_dt.date, _dt.datetime)):
+            return "date"
+        if issubclass(seen, (str, enum.Enum)):
+            return "text"
+    return "any"
+
+
+def _list_item_kind(annotation) -> str:
+    """The kind of the items of a list field ('any' when not a plain list)."""
+    seen = annotation
+    for _ in range(8):
+        origin = typing.get_origin(seen)
+        if origin is Annotated:
+            seen = typing.get_args(seen)[0]
+            continue
+        if origin is typing.Union or str(origin) == "types.UnionType":
+            args = [a for a in typing.get_args(seen) if a is not type(None)]
+            if len(args) != 1:
+                return "any"
+            seen = args[0]
+            continue
+        break
+    if typing.get_origin(seen) in (list, set, tuple, frozenset):
+        args = typing.get_args(seen)
+        if len(args) == 1:
+            return _kind_of(args[0])
+    return "any"
+
+
+def _model_field(entity: str, key: str):
+    """(model, field name, FieldInfo) of the first create / update model of
+    this kind of record that has `key` (by name or by its alias)."""
+    for model in _entity_models().get(entity, ()):
+        info = model.model_fields.get(key)
+        if info is not None:
+            return model, key, info
+        for name, inf in model.model_fields.items():
+            if inf.alias == key:
+                return model, name, inf
+    return None
+
+
+def _required_in_create(entity: str, key: str) -> bool:
+    for model in _entity_models().get(entity, ()):
+        info = model.model_fields.get(key)
+        if info is not None and info.is_required() and \
+                type(None) not in typing.get_args(info.annotation):
+            return True
+    return False
+
+
+def _stored_kind(value) -> str:
+    if isinstance(value, list):
+        return "list"
+    if isinstance(value, dict):
+        return "object"
+    return "scalar"
+
+
+def _texts_in(value, out: list) -> None:
+    if isinstance(value, str):
+        out.append(value)
+    elif isinstance(value, dict):
+        for k, v in value.items():
+            if isinstance(k, str):
+                out.append(k)
+            _texts_in(v, out)
+    elif isinstance(value, (list, tuple)):
+        for v in value:
+            _texts_in(v, out)
+
+
+def _is_date_text(value: str) -> bool:
+    import datetime as _dt
+    try:
+        _dt.date.fromisoformat(value.strip()[:10])
+        return True
+    except ValueError:
+        return False
+
+
+def check_field_shapes(entity: str, fields: dict, before: Optional[dict]) -> dict:
+    """See the note above. Returns the fields to save (unknown names
+    dropped); raises a 422 with a plain message for a value that does not
+    fit its field. With no stored record (`before` None) the fields are
+    returned as they are and the caller answers "not found"."""
+    from models import LONG_TEXT_MAX
+    from services.validation_messages import field_label, plain_validation_message
+    if before is None:
+        return dict(fields)
+    out: dict = {}
+    problems: list[str] = []
+
+    def refuse(typ: str, key: str, **ctx):
+        text = plain_validation_message({"type": typ, "loc": ("body", key), "ctx": ctx})
+        if text not in problems:
+            problems.append(text)
+
+    extras = _WEBSITE_FIELDS.get(entity, {})
+    for key, value in fields.items():
+        found = _model_field(entity, key)
+        if found is not None:
+            kind = _kind_of(found[2].annotation)
+            # Some forms keep dates as text ("delivery_date: str"): a field
+            # named as a date still has to hold one.
+            if kind == "text" and (key == "date" or key.endswith("_date")):
+                kind = "date"
+        elif key in extras:
+            kind = extras[key]
+        elif key in _ALWAYS_EDITABLE:
+            kind = "any" if key in ("is_deleted",) else "text"
+        elif key.endswith(_SYSTEM_NAME_ENDINGS) or key not in before:
+            # Made-up or server-kept field: dropped quietly.
+            continue
+        else:
+            # A field the forms don't list but the record has: goes by the
+            # value already stored.
+            kind = "any" if _stored_kind(before.get(key)) != "scalar" else "scalar"
+        out[key] = value
+        if value == before.get(key):
+            continue  # sent back unchanged: never refused
+        if value is None or (isinstance(value, str) and not value.strip()):
+            if key not in _MAY_EMPTY and _required_in_create(entity, key) \
+                    and before.get(key) not in (None, ""):
+                refuse("missing", key)
+            continue
+        if isinstance(value, (dict, list)):
+            if kind in ("text", "date", "number", "bool", "scalar"):
+                refuse({"text": "string_type", "date": "date_type",
+                        "number": "float_type", "bool": "bool_type"}.get(kind, "string_type"),
+                       key)
+                continue
+            if kind == "list" and not isinstance(value, list):
+                refuse("list_type", key)
+                continue
+            if kind == "object" and not isinstance(value, dict):
+                refuse("dict_type", key)
+                continue
+            texts: list[str] = []
+            _texts_in(value, texts)
+            if any(len(t) > LONG_TEXT_MAX for t in texts):
+                refuse("string_too_long", key, max_length=LONG_TEXT_MAX)
+                continue
+            if sum(len(t) for t in texts) > LIST_TEXT_TOTAL_MAX:
+                problems.append(
+                    f"The {field_label(key).lower()} holds too much text "
+                    f"(at most {LIST_TEXT_TOTAL_MAX:,} characters in all).")
+                continue
+            if kind == "list" and found is not None and \
+                    _list_item_kind(found[2].annotation) == "text" and \
+                    not all(isinstance(v, str) for v in value):
+                refuse("list_type", key)
+            continue
+        # A single value (text, number, yes / no).
+        if kind == "list":
+            refuse("list_type", key)
+        elif kind == "object":
+            refuse("dict_type", key)
+        elif kind == "date" and (not isinstance(value, str) or not _is_date_text(value)):
+            refuse("date_type", key)
+    if problems:
+        raise InvalidNumberError(" ".join(
+            p if p.endswith((".", "?", "!")) else p + "." for p in problems))
+    return out

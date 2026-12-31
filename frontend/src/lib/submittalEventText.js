@@ -59,6 +59,17 @@ const PAUSED_RE = /^\s*SLA paused:\s*([\s\S]*)$/;
 const BREACH_RE =
   /^\s*Auto-detected breach at (\S+?);?\s+overdue by (\d+) day\(s\)\s*$/;
 
+/** The date of a stored time, read the same way as the event's own time
+ *  (reviewEventWhen): a time with a zone ("2026-12-19T00:44:00+00:00") is
+ *  shown on the viewer's local date, so the note and the event time never
+ *  disagree (regression 12/31/2026: 7:44 PM on 12/18 in New York was
+ *  written as 12/19 in the note). A plain date is shown as it is. */
+export function noteDateDisplay(value) {
+  const full = formatDateTimeDisplay(value);
+  const m = /^(\d{2}\/\d{2}\/\d{4})(?:\s|$)/.exec(full);
+  return m ? m[1] : formatDateDisplay(value);
+}
+
 /** Reword an event note for display. Old automatic notes become plain
  *  sentences; everything else is returned unchanged. */
 export function reviewEventNoteText(note) {
@@ -79,7 +90,7 @@ export function reviewEventNoteText(note) {
   }
   m = BREACH_RE.exec(s);
   if (m) {
-    const when = formatDateDisplay(m[1]);
+    const when = noteDateDisplay(m[1]);
     const n = Number(m[2]);
     return `Found past the review deadline on ${when}; overdue by ${n} ${n === 1 ? "day" : "days"}`;
   }

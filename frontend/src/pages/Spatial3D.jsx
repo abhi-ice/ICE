@@ -13,6 +13,7 @@ import { useProjects } from "../lib/projects";
 import { Box, Eye, EyeOff, MoveHorizontal, Layers as LayersIcon, ImageIcon, Scissors } from "lucide-react";
 import SectionViewDialog from "../components/spatial/SectionViewDialog";
 import { toast } from "../components/ui/sonner";
+import useEscapeToClose from "../lib/useEscapeToClose";
 
 pdfjs.GlobalWorkerOptions.workerSrc = `https://cdnjs.cloudflare.com/ajax/libs/pdf.js/${pdfjs.version}/pdf.worker.min.js`;
 
@@ -481,6 +482,9 @@ const Legend = ({ color, label }) => (
 );
 
 function BindElevationDialog({ drawings, meta, onClose }) {
+  // Escape closes this dialog like the Done button (regression 12/31/2026),
+  // the same way it closes the section view next to it.
+  useEscapeToClose(onClose);
   const [revisions, setRevisions] = useState([]);
   useEffect(() => {
     const ids = drawings.filter((d) => d.current_revision_id).map((d) => d.current_revision_id);

@@ -121,7 +121,14 @@ def order_for_picker(tasks: list, report_date: str) -> list:
 
 @router.get("/tasks/{task_id}/open-delays")
 async def task_open_delays(task_id: str, ctx: dict = Depends(require_tenant)):
-    return await open_delays_for_task(get_db(), ctx["tenant_id"], task_id)
+    # Another company's activity, or an id that does not exist, is "not
+    # found" like every other activity page (regression 12/31/2026), not an
+    # empty list. Project access is checked by the route-level dependency.
+    db = get_db()
+    if not await db.tasks.find_one(tenant_filter(ctx["tenant_id"], {"id": task_id}),
+                                   {"_id": 0, "id": 1}):
+        raise HTTPException(404, "This activity could not be found.")
+    return await open_delays_for_task(db, ctx["tenant_id"], task_id)
 
 
 @router.get("/daily-reports/{daily_report_id}/carried-delays")

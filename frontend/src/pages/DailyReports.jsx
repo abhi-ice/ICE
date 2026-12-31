@@ -8137,10 +8137,11 @@ function FlowDelayForm({ id, project, activity, reportDate, locked, lockedReason
     "procurement", "manpower", "utility", "regulatory",
     "tenant_coordination", "building_coordination", "other",
   ].map((c) => ({ value: c, label: c.replace(/_/g, " ") }));
+  // Plain labels; the stored codes are unchanged (regression 12/31/2026).
   const ownerOpts = [
-    { value: "none", label: "None" }, { value: "gc", label: "GC" },
-    { value: "a_e", label: "A/E" }, { value: "owner", label: "Owner/Gov" },
-    { value: "sub", label: "Sub" }, { value: "external_authority", label: "External" },
+    { value: "none", label: "None" }, { value: "gc", label: "General contractor" },
+    { value: "a_e", label: "Architect/engineer" }, { value: "owner", label: "Owner/government" },
+    { value: "sub", label: "Subcontractor" }, { value: "external_authority", label: "Outside authority" },
     { value: "tenant", label: "Tenant" },
   ];
 

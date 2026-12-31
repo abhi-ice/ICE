@@ -83,14 +83,10 @@ async def transcribe_audio(audio_bytes: bytes, ext: str = "webm", language: str 
     OpenAISpeechToText = _emergent_stt_class()
     emergent_key = (os.environ.get("EMERGENT_LLM_KEY") or "").strip()
     if OpenAISpeechToText is None or not emergent_key:
-        from fastapi import HTTPException
-        raise HTTPException(
-            status_code=422,
-            detail=(
-                "Speech-to-text is not set up: OPENAI_API_KEY is not set. "
-                "Ask an administrator to add it, or type the note instead."
-            ),
-        )
+        # Plain shared answer, no setting names (regression 12/31/2026).
+        from services.ai_unavailable import (
+            AiUnavailableError, VOICE_TRANSCRIBE_UNAVAILABLE_MESSAGE)
+        raise AiUnavailableError(VOICE_TRANSCRIBE_UNAVAILABLE_MESSAGE)
     stt = OpenAISpeechToText(api_key=emergent_key)
     # The old client expects a file-like; use a NamedTemporaryFile so it has a name+ext
     with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:
