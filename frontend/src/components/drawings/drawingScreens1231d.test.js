@@ -151,7 +151,8 @@ describe("3. polygon editor progress messages", () => {
 describe("4. Add photos refused again", () => {
   test("the 'None of these photos' message has a fixed id", () => {
     const s = src("components/dr/DrGuidedDesktop.jsx");
-    expect(s).toMatch(/toast\.error\("None of these photos can be added\. Go back to pick other photos\.", \{ id: "dr-photos-none-left" \}\)/);
+    // showPhotoRefusal (12/31 round 5) keeps the id and closes it after a later good photo.
+    expect(s).toMatch(/(?:toast\.error|showPhotoRefusal)\("None of these photos can be added\. Go back to pick other photos\.", \{ id: "dr-photos-none-left" \}\)/);
   });
 });
 

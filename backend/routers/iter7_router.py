@@ -147,6 +147,8 @@ async def accept_bid(payload: AcceptBidRequest, request: Request, ctx: dict = De
     )
     if not posting:
         raise HTTPException(403, "You do not own this posting")
+    if posting.get("deleted_at"):
+        raise HTTPException(404, "This posting was removed.")
     # The posting's project, and the activity the payment is tied to, must
     # be ones the caller is assigned to.
     await check_project_access(ctx, posting.get("project_id"), write=True)
@@ -503,14 +505,158 @@ async def kb_list(ctx: dict = Depends(require_tenant), q: Optional[str] = None, 
         from services.kb_search import search_kb
         hits = await search_kb(ctx["tenant_id"], q, limit)
         if isinstance(hits, list):
+            hits = [h for h in hits if not (isinstance(h, dict) and h.get("deleted_at"))]
             return await filter_rows(ctx, hits, include_company_level=True)
         return hits
-    f = await project_scope_filter(ctx, tenant_filter(ctx["tenant_id"]),
+    # Deleted entries (soft delete, below) are not listed.
+    f = await project_scope_filter(ctx, tenant_filter(ctx["tenant_id"], {"deleted_at": None}),
                                    include_company_level=True)
     docs = await db.kb_entries.find(
         f, {"_id": 0},
     ).sort("created_at", -1).limit(limit).to_list(limit)
     return docs
+
+
+# --- Edit and delete (regression 12/31/2026: entries could not be corrected
+# or removed by anyone, though the assistant cites them) ---
+# Who: the person who added the entry, or a manager (admin, project manager
+# or project executive) of the same company. Viewers never; another
+# company's entry is "not found". An entry on a project also needs the
+# caller to be assigned to that project. Delete is a soft delete (the row is
+# kept with deleted_at); its company-wide search pieces are removed at once.
+KB_NOT_FOUND = "This knowledge base entry could not be found."
+KB_CHANGE_REFUSED = ("Only the person who added this entry or a manager (admin, "
+                     "project manager or project executive) can change or delete it.")
+KB_READ_ONLY = "Viewers can't change knowledge base entries."
+
+
+class KbEntryUpdate(StrictModel):
+    # Same limits as KbEntryCreate. Fields left out are not changed.
+    project_id: Optional[str] = None
+    title: Optional[ShortText] = None
+    body: Optional[KnowledgeBaseBodyText] = None
+    tags: Optional[List[ShortText]] = None
+
+
+def _audit_snapshot(doc: Optional[dict]) -> Optional[dict]:
+    """Audit copy with long text shortened (a body may be 200,000 characters)."""
+    if not doc:
+        return doc
+    out = dict(doc)
+    out.pop("_id", None)
+    for k in ("body", "description"):
+        if isinstance(out.get(k), str) and len(out[k]) > 2000:
+            out[k] = out[k][:2000] + "..."
+    return out
+
+
+async def load_changeable_record(ctx: dict, collection: str, record_id: str, *,
+                                 author_field: str, not_found: str, refused: str,
+                                 read_only: str) -> dict:
+    """The caller's company's live (not deleted) record, after the role,
+    project and author-or-manager checks. Shared by the knowledge base and
+    marketplace edit / delete routes."""
+    from auth import ensure_not_read_only, role_is_manager
+    ensure_not_read_only(ctx, read_only)
+    db = get_db()
+    doc = await db[collection].find_one(
+        tenant_filter(ctx["tenant_id"], {"id": record_id, "deleted_at": None}), {"_id": 0},
+    )
+    if not doc:
+        raise HTTPException(404, not_found)
+    await check_project_access(ctx, doc.get("project_id"), write=True)
+    role = ((ctx.get("user") or {}).get("role") or "").strip().lower()
+    if doc.get(author_field) != ctx["user"]["id"] and not role_is_manager(role):
+        raise HTTPException(403, refused)
+    return doc
+
+
+async def requeue_for_search(db, collection: str, record_id: str, tenant_id: str,
+                             *, drop_now: bool = False) -> None:
+    """Ask company-wide search to read the record again (an edit changes its
+    text; a delete leaves no pieces). With drop_now the record's pieces are
+    removed right away, as the drawing and specification deletes do. Never
+    blocks the change."""
+    try:
+        if drop_now:
+            from services.search.store import SEARCH_CHUNKS
+            await db[SEARCH_CHUNKS].delete_many({
+                "tenant_id": tenant_id, "source_collection": collection,
+                "source_id": record_id,
+            })
+        row = await db[collection].find_one(
+            tenant_filter(tenant_id, {"id": record_id}), {"_id": 1, "project_id": 1})
+        if row:
+            from services.search import queue as search_queue
+            await search_queue.enqueue(db, collection, row["_id"], tenant_id=tenant_id,
+                                       project_id=row.get("project_id"))
+    except Exception:
+        logging.getLogger(__name__).warning(
+            "search requeue failed for %s %s", collection, record_id, exc_info=True)
+
+
+@router.patch("/kb/entries/{entry_id}")
+async def kb_update(entry_id: str, payload: KbEntryUpdate, ctx: dict = Depends(require_tenant)):
+    before = await load_changeable_record(
+        ctx, "kb_entries", entry_id, author_field="created_by",
+        not_found=KB_NOT_FOUND, refused=KB_CHANGE_REFUSED, read_only=KB_READ_ONLY)
+    db = get_db()
+    sent = payload.model_dump(mode="json", exclude_unset=True)
+    updates: dict = {}
+    if "title" in sent:
+        title = (sent["title"] or "").strip()
+        if not title:
+            raise HTTPException(422, "Title is required.")
+        updates["title"] = title
+    if "body" in sent:
+        updates["body"] = sent["body"] or ""
+    if "tags" in sent:
+        updates["tags"] = [t.strip() for t in (sent["tags"] or []) if t and t.strip()]
+    if "project_id" in sent:
+        pid = sent["project_id"] or None
+        if pid:
+            from services.project_scope import require_project_if_given
+            await require_project_if_given(ctx, pid)
+            await check_project_access(ctx, pid, write=True)
+        updates["project_id"] = pid
+    updates = {k: v for k, v in updates.items() if before.get(k) != v}
+    if not updates:
+        return before
+    updates["updated_at"] = utc_now().isoformat()
+    updates["updated_by"] = ctx["user"]["id"]
+    await db.kb_entries.update_one(
+        tenant_filter(ctx["tenant_id"], {"id": entry_id, "deleted_at": None}), {"$set": updates})
+    after = await db.kb_entries.find_one(tenant_filter(ctx["tenant_id"], {"id": entry_id}), {"_id": 0})
+    from audit import write_audit
+    await write_audit(tenant_id=ctx["tenant_id"], table_name="kb_entries", op="UPDATE",
+                      record_id=entry_id, before=_audit_snapshot(before),
+                      after=_audit_snapshot(after), actor_id=ctx["user"]["id"],
+                      request_id=ctx.get("request_id"))
+    from services.kb_search import invalidate_index
+    invalidate_index(ctx["tenant_id"])
+    await requeue_for_search(db, "kb_entries", entry_id, ctx["tenant_id"])
+    return after
+
+
+@router.delete("/kb/entries/{entry_id}")
+async def kb_delete(entry_id: str, ctx: dict = Depends(require_tenant)):
+    before = await load_changeable_record(
+        ctx, "kb_entries", entry_id, author_field="created_by",
+        not_found=KB_NOT_FOUND, refused=KB_CHANGE_REFUSED, read_only=KB_READ_ONLY)
+    db = get_db()
+    now_iso = utc_now().isoformat()
+    await db.kb_entries.update_one(
+        tenant_filter(ctx["tenant_id"], {"id": entry_id, "deleted_at": None}),
+        {"$set": {"deleted_at": now_iso, "deleted_by": ctx["user"]["id"]}})
+    from audit import write_audit
+    await write_audit(tenant_id=ctx["tenant_id"], table_name="kb_entries", op="DELETE",
+                      record_id=entry_id, before=_audit_snapshot(before),
+                      after={"deleted_at": now_iso}, actor_id=ctx["user"]["id"],
+                      request_id=ctx.get("request_id"))
+    from services.kb_search import invalidate_index
+    invalidate_index(ctx["tenant_id"])
+    await requeue_for_search(db, "kb_entries", entry_id, ctx["tenant_id"], drop_now=True)
+    return {"ok": True, "id": entry_id}
 
 
 @router.post("/kb/ingest-historical")

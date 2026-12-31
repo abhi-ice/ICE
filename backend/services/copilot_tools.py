@@ -1309,8 +1309,9 @@ async def _tool_query(ctx: dict, args: dict) -> dict:
     q["tenant_id"] = str(tenant_id)
     if project_id and collection not in NOT_PROJECT_SCOPED:
         q["project_id"] = project_id
-    # Deleted drawings and specifications (12/31/2026) are never returned.
-    if collection in ("drawings", "project_specs"):
+    # Deleted drawings, specifications and knowledge base entries
+    # (12/31/2026) are never returned.
+    if collection in ("drawings", "project_specs", "kb_entries"):
         q["deleted_at"] = None
     # Per-project access (switch on): rows of other projects are never
     # returned, whatever filter the model wrote. Applied last so it is

@@ -228,7 +228,22 @@ async def create_cert(payload: CertificationCreate, ctx: dict = Depends(require_
     # The read-only viewer changes nothing (2026-11-30).
     ensure_not_read_only(ctx, "Your role can view these records but not change them.")
     db = get_db()
+    # The person must be one of this company's people (regression
+    # 12/31/2026: the Certifications page now picks the person from the
+    # People list; an id from another company or a removed person is
+    # refused in plain words).
+    person = await db.people.find_one(
+        tenant_filter(ctx["tenant_id"], {"id": payload.person_id}),
+        {"_id": 0, "id": 1, "status": 1},
+    )
+    if not person or str(person.get("status") or "").lower() in CREW_REMOVED_STATUSES:
+        raise HTTPException(422, "Pick a person from your company's People list.")
+    if not payload.certification_type.strip():
+        raise HTTPException(422, "Certification type is required.")
+    if payload.expires_date and payload.expires_date < payload.issued_date:
+        raise HTTPException(422, "The expiry date can't be before the issued date.")
     doc = payload.model_dump(mode="json")
+    doc["certification_type"] = doc["certification_type"].strip()
     doc.update({
         "id": gen_id(), "tenant_id": ctx["tenant_id"],
         "verified": False, "created_at": utc_now().isoformat(),
@@ -241,7 +256,9 @@ async def create_cert(payload: CertificationCreate, ctx: dict = Depends(require_
 @router.get("/certifications", response_model=list[Certification])
 async def list_certs(expiring_within_days: Optional[int] = None, ctx: dict = Depends(require_tenant)):
     db = get_db()
-    f = tenant_filter(ctx["tenant_id"])
+    # Deleted certifications (the generic delete marks status "deleted")
+    # are not listed (regression 12/31/2026: they stayed on the page).
+    f = tenant_filter(ctx["tenant_id"], {"status": {"$nin": list(CREW_REMOVED_STATUSES)}})
     if expiring_within_days:
         cutoff = (project_today() + timedelta(days=expiring_within_days)).isoformat()
         f["expires_date"] = {"$lte": cutoff}

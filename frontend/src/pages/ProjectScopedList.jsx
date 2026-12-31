@@ -288,7 +288,7 @@ const KIND_CONFIG = {
       { key: "code", label: "Code", required: true },
       { key: "name", label: "Name", required: true },
       { key: "location_type", label: "Type", type: "select", options: ["room", "zone", "corridor", "stair", "mech_room", "exterior"].map((t) => ({ value: t, label: t })), default: "room" },
-      { key: "floor_id", label: "Floor ID (UUID)", required: true },
+      { key: "floor_id", label: "Floor ID", required: true },
       { key: "area_sqft", label: "Area (sq ft)", type: "number" },
     ],
     buildPayload: (form, projectId) => ({ project_id: projectId, ...form }),

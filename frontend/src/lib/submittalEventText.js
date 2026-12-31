@@ -35,6 +35,21 @@ const EVENT_TYPE_LABELS = {
   closed: "Closed",
 };
 
+// Submittal type codes -> plain labels (regression 12/31/2026: the Type
+// list read "o m manual", "mock up"). Stored values are unchanged.
+const TYPE_LABELS = {
+  product_data: "Product data",
+  shop_drawing: "Shop drawing",
+  sample: "Sample",
+  mock_up: "Mock-up",
+  certifications: "Certifications",
+  test_reports: "Test reports",
+  o_m_manual: "Operation and maintenance manual",
+  as_built: "As-built",
+  closeout: "Closeout",
+  other: "Other",
+};
+
 function humanizeCode(code) {
   const s = String(code ?? "").trim().replace(/_/g, " ");
   if (!s) return "";
@@ -45,6 +60,13 @@ function humanizeCode(code) {
 export function submittalStatusLabel(code) {
   if (code == null || code === "") return "";
   return STATUS_LABELS[code] || humanizeCode(code);
+}
+
+/** "o_m_manual" -> "Operation and maintenance manual"; unknown codes
+ *  become sentence case. */
+export function submittalTypeLabel(code) {
+  if (code == null || code === "") return "";
+  return TYPE_LABELS[code] || humanizeCode(code);
 }
 
 /** "ae_review_started" -> "Architect/engineer review started". */
@@ -92,7 +114,12 @@ export function reviewEventNoteText(note) {
   if (m) {
     const when = noteDateDisplay(m[1]);
     const n = Number(m[2]);
-    return `Found past the review deadline on ${when}; overdue by ${n} ${n === 1 ? "day" : "days"}`;
+    // Whole days only: a breach found within the first day is stored as
+    // "0 day(s)", which read as "overdue by 0 days" (regression 12/31/2026).
+    const overdue = n > 0
+      ? `overdue by ${n} ${n === 1 ? "day" : "days"}`
+      : "less than a day overdue";
+    return `Found past the review deadline on ${when}; ${overdue}`;
   }
   return s;
 }

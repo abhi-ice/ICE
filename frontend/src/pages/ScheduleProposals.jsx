@@ -6,13 +6,13 @@
  *   3. PM/Admin reviews this page → Approve (commits to tasks) or Reject
  *   4. Audit log captures every transition
  */
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useState, useCallback, useRef } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import api from "../lib/api";
 import { useProjects } from "../lib/projects";
 import { getUser } from "../lib/auth";
 import { toast } from "../components/ui/sonner";
-import RecordNotFound from "../lib/recordNotFound";
+import RecordNotFound, { toastLoadFailure } from "../lib/recordNotFound";
 import {
   GitCompare, ChevronLeft, ShieldCheck, ShieldAlert, ShieldQuestion,
   CheckCircle2, XCircle, Sparkles, Plus, Minus, ArrowRight, Clock, RefreshCw,
@@ -124,6 +124,9 @@ function ProposalDetail({ id, onBack }) {
   const me = getUser();
   const navigate = useNavigate();
   const [doc, setDoc] = useState(null);
+  // The record on screen, read by load() without making it a dependency.
+  const docRef = useRef(null);
+  docRef.current = doc;
   // True when the proposal could not be loaded: not-found state, not "Loading" forever.
   const [loadFailed, setLoadFailed] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -136,7 +139,7 @@ function ProposalDetail({ id, onBack }) {
       setLoadFailed(false);
     } catch (e) {
       setLoadFailed(true);
-      toast.error(e.response?.data?.detail || "Failed to load proposal");
+      toastLoadFailure(e, !!docRef.current);
     }
   }, [id]);
   useEffect(() => { load(); }, [load]);

@@ -128,10 +128,26 @@ def _clean_crud_payload(payload) -> dict:
     return clean
 
 
+# Plain names for "could not be found" (regression 12/31/2026 round 5: the
+# answer read "rfis no-such-id not found").
+_ENTITY_NOUN = {
+    "crews": "crew", "equipment": "equipment record", "people": "person",
+    "certifications": "certification", "delays": "delay",
+    "safety-events": "safety event", "qc-issues": "quality issue",
+    "rfis": "RFI", "deliveries": "delivery", "work-items": "field issue",
+    "change-orders": "change order", "floors": "floor",
+    "locations": "location", "photos": "photo",
+}
+
+
+def _not_found(entity: str) -> HTTPException:
+    return HTTPException(404, f"This {_ENTITY_NOUN.get(entity, 'record')} could not be found.")
+
+
 def _cfg(entity: str) -> dict:
     cfg = ENTITY_CONFIG.get(entity)
     if not cfg:
-        raise HTTPException(404, f"Unknown entity '{entity}'")
+        raise HTTPException(404, "This kind of record can't be changed here.")
     return cfg
 
 
@@ -259,6 +275,21 @@ async def crud_patch(entity: str, id: str, payload: dict,
     # logged_by) are dropped (services/generic_edit_rules.py).
     from services.generic_edit_rules import check_field_shapes
     payload = check_field_shapes(entity, payload, before)
+    # A certification's person must be one of this company's people who is
+    # not removed, as on create (resources_router.create_cert).
+    if entity == "certifications" and before is not None and "person_id" in payload \
+            and payload["person_id"] != before.get("person_id"):
+        pid = payload["person_id"]
+        person = await db.people.find_one(
+            tenant_filter(ctx["tenant_id"], {"id": pid}), {"_id": 0, "status": 1},
+        ) if isinstance(pid, str) and pid else None
+        if not person or str(person.get("status") or "").lower() in _SOFT_DELETE_STATUSES:
+            raise HTTPException(422, "Pick a person from your company's People list.")
+    # Round 5: a record filed on a daily report keeps that report's date.
+    from services.generic_edit_rules import REPORT_DATE_FIELDS, check_report_date_change
+    if entity in REPORT_DATE_FIELDS:
+        await check_report_date_change(ctx, before, payload,
+                                       key=REPORT_DATE_FIELDS[entity], db=db)
     # A removal status on a submitted / approved report needs a reason like
     # a real delete (regression 12/23/2026), not the close-out rule.
     locked_change = await _locked_report_rules(
@@ -320,7 +351,7 @@ async def crud_patch(entity: str, id: str, payload: dict,
         raise HTTPException(400, "These changes could not be saved. "
                                  "Check the values and try again.")
     if not res.matched_count:
-        raise HTTPException(404, f"{entity} {id} not found")
+        raise _not_found(entity)
     doc = await coll.find_one(tenant_filter(ctx["tenant_id"], {"id": id}), {"_id": 0})
     if locked_change:
         from services.edit_permissions import record_locked_change
@@ -452,7 +483,7 @@ async def crud_delete(entity: str, id: str, bg: BackgroundTasks,
     # before-state. Tenant-filtered so cross-tenant attempts return 404.
     before = await coll.find_one(tenant_filter(ctx["tenant_id"], {"id": id}), {"_id": 0})
     if not before:
-        raise HTTPException(404, f"{entity} {id} not found")
+        raise _not_found(entity)
     ensure_crud_entity_writer(ctx, entity)
     await _ensure_daily_report_rules(ctx, entity, before)
     await _ensure_role_may_change(ctx, entity, before, delete=True)

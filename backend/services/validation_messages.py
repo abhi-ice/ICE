@@ -75,6 +75,22 @@ FIELD_LABELS = {
     "response_text": "Answer",
     "address_line1": "Address",
     "address_line2": "Second address line",
+    # Regression 12/31/2026 round 5: list and pick-list fields of the
+    # generic edit, named the way the pages show them.
+    "linked_task_ids": "Linked tasks",
+    "spec_section_refs": "Specification sections",
+    "drawing_refs": "Drawing references",
+    "photo_urls": "Photos",
+    "per_task_impacts": "Impact on each activity",
+    "is_supplement": "Late entry",
+    "photo_class": "Photo type",
+    "event_type": "Event type",
+    "reason_category": "Reason",
+    "trade_code": "Trade",
+    "employment_type": "Employment type",
+    "location_type": "Location type",
+    "is_required_for_trades": "Required for trades",
+    "validity_period_months": "Validity period (months)",
 }
 
 # Fields that hold dollars: their limits are shown with a "$".
@@ -91,7 +107,8 @@ _UNIT_SUFFIXES = ("_usd", "_id", "_f", "_in", "_mph", "_count", "_sqft", "_ft")
 _WORDS = {"qc": "quality", "rfi": "request for information", "pct": "percent",
           "sla": "review", "po": "purchase order", "tf": "float",
           "dr": "daily report", "wi": "field issue", "co": "change order",
-          "qty": "quantity", "num": "number"}
+          "qty": "quantity", "num": "number", "spec": "specification",
+          "refs": "references", "ref": "reference"}
 
 
 def _field_name(loc) -> str:
@@ -110,6 +127,15 @@ def field_label(name_or_loc) -> str:
     if name in FIELD_LABELS:
         return FIELD_LABELS[name]
     base = name
+    # A list of ids reads as the things listed ("linked_task_ids" ->
+    # "Linked tasks"), a yes / no flag without its "is" ("is_milestone" ->
+    # "Milestone"). Regression 12/31/2026 round 5.
+    if base.endswith("_ids") and len(base) > 4:
+        base = base[:-4]
+        base = base[:-1] + "ies" if base.endswith("y") and base[-2:-1] not in "aeiou" \
+            else base + "s"
+    if base.startswith("is_") and len(base) > 3:
+        base = base[3:]
     for suffix in _UNIT_SUFFIXES:
         if base.endswith(suffix) and len(base) > len(suffix):
             base = base[: -len(suffix)]
@@ -135,10 +161,37 @@ def format_limit(value, *, money: bool = False) -> str:
     return ("-" + text) if neg else text
 
 
+def is_plural(label: str) -> bool:
+    """"Notes", "Linked tasks", "Specification sections" read as plural;
+    "Address", "Status", "Basis" do not."""
+    low = (label or "").strip().lower()
+    return low.endswith("s") and not low.endswith(("ss", "us", "is"))
+
+
+def choices_text(choices) -> str:
+    """("minor", "in_progress", "major") -> "minor, in progress or major"."""
+    words = [str(c).replace("_", " ") for c in choices]
+    if len(words) <= 1:
+        return "".join(words)
+    return ", ".join(words[:-1]) + " or " + words[-1]
+
+
+def choices_message(label: str, choices=None) -> str:
+    """"Severity must be one of: minor, moderate, major or critical." A long
+    list is not spelled out ("Trade: pick one of the listed choices.")."""
+    choices = [c for c in (choices or ()) if isinstance(c, str)]
+    if choices and len(choices) <= 8:
+        return f"{label} must be one of: {choices_text(choices)}."
+    return f"{label}: pick one of the listed choices."
+
+
+EMAIL_NOT_VALID = "That email address doesn't look right. Check it and try again."
+
+
 def _too_long(label: str, limit) -> str:
     """"The notes are too long (at most 20,000 characters)." (12/10/2026;
     plural names and thousands separators 12/31/2026)."""
-    verb = "are" if label.lower().endswith(("notes", "details")) else "is"
+    verb = "are" if is_plural(label) else "is"
     text = f"The {label} {verb} too long"
     if limit is None:
         return text + "."
@@ -163,6 +216,13 @@ def plain_validation_message(e: dict) -> str:
         for prefix in ("Value error, ", "Assertion failed, "):
             if msg.startswith(prefix):
                 msg = msg[len(prefix):]
+        # The email checker's own wording ("value is not a valid email
+        # address: The part after the @-sign ...") is not for site users
+        # (regression 12/31/2026 round 5).
+        if msg.startswith("value is not a valid email address"):
+            return EMAIL_NOT_VALID
+        if msg.startswith("value is not a valid"):
+            return f"{label} doesn't look right. Check it and try again."
         return msg
     if typ == "missing":
         return f"{label} is required."
@@ -211,10 +271,13 @@ def plain_validation_message(e: dict) -> str:
     if typ == "string_type":
         return f"{label} must be text."
     if typ in ("literal_error", "enum"):
-        return f"{label}: pick one of the listed choices."
+        # ctx "expected" reads "'minor', 'moderate' or 'major'".
+        found = re.findall(r"'([^']*)'", str(ctx.get("expected") or ""))
+        return choices_message(label, ctx.get("choices") or found)
     if typ in ("list_type", "dict_type", "model_type", "model_attributes_type"):
-        return f"{label} isn't in the expected form. Reload the page and try again."
-    return f"{label}: this value isn't accepted."
+        verb = "aren't" if is_plural(label) else "isn't"
+        return f"{label} {verb} in the expected form. Reload the page and try again."
+    return f"{label} can't be saved as entered. Check it and try again."
 
 
 def validation_detail(errors) -> str:

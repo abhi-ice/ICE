@@ -533,6 +533,7 @@ def test_ws_allowed_set_matches_rest_rules(db):
 _UNMAPPED_OK = {
     ("routers.iter5_router", "rate_id"),            # company cost rates
     ("routers.iter7_router", "session_id"),         # payment: posting checked in handler
+    ("routers.iter7_router", "entry_id"),           # knowledge base entry: project checked in handler (12/31/2026)
     ("routers.system_router", "session_id"),        # caller's own assistant history
     ("routers.resource_leveling_router", "crew_id"),  # always-on home-project check
     ("routers.resource_leveling_router", "gap_id"),   # always-on contributing-project check

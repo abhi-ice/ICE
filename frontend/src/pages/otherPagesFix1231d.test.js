@@ -227,8 +227,9 @@ describe("4-6. plain wording", () => {
   });
   test("time impact analysis detail: no raw not-found pop-up", () => {
     const src = read("TIAGenerationDetail.jsx");
-    expect(src).toMatch(/e\.response\?\.status === 404/);
-    expect(src).toMatch(/RECORD_NOT_FOUND_TEXT/);
+    // 12/31 round 5: the shared toastLoadFailure helper (lib/recordNotFound)
+    // now decides: no pop-up on not found, plain wording otherwise.
+    expect(src).toMatch(/toastLoadFailure\(e, !!doc\)/);
   });
 });
 
@@ -237,7 +238,7 @@ describe("7. review deadline note date", () => {
     const at = "2026-12-19T00:44:00.123456+00:00";
     const note = reviewEventNoteText(`Auto-detected breach at ${at}; overdue by 0 day(s)`);
     const eventDate = reviewEventWhen(at).slice(0, 10);
-    expect(note).toBe(`Found past the review deadline on ${eventDate}; overdue by 0 days`);
+    expect(note).toBe(`Found past the review deadline on ${eventDate}; less than a day overdue`);
     expect(noteDateDisplay(at)).toBe(eventDate);
     if (Intl.DateTimeFormat().resolvedOptions().timeZone === "America/New_York") {
       expect(eventDate).toBe("12/18/2026");

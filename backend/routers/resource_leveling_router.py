@@ -88,6 +88,10 @@ ROLE_WRITE_REALLOCATION = {"admin", "pm", "px"}
 # Recompute access: scheduling_engineer joins recompute (core workflow)
 # but stays out of commit. submittal_tech is read-only.
 ROLE_RECOMPUTE = {"admin", "pm", "px", "scheduling_engineer", "pe"}
+RECOMPUTE_FORBIDDEN = (
+    "Only an admin, a project manager, a project executive, a professional "
+    "engineer or a scheduling engineer can refresh resource leveling."
+)
 
 
 def _user_role(ctx: dict) -> str:
@@ -96,15 +100,15 @@ def _user_role(ctx: dict) -> str:
 
 def _enforce_read(ctx: dict) -> None:
     if _user_role(ctx) not in ROLE_READ:
-        raise HTTPException(403, f"Role {_user_role(ctx)!r} cannot read resource leveling")
+        raise HTTPException(403, "Your role can't open resource leveling.")
 
 
 def _enforce_write_capacity(ctx: dict) -> None:
     if _user_role(ctx) not in ROLE_WRITE_CAPACITY:
         raise HTTPException(
             403,
-            f"Role {_user_role(ctx)!r} cannot override crew capacity "
-            f"(admin or pm required)",
+            "Only an admin, a project manager or a project executive can "
+            "change crew capacity.",
         )
 
 
@@ -112,8 +116,8 @@ def _enforce_write_reallocation(ctx: dict) -> None:
     if _user_role(ctx) not in ROLE_WRITE_REALLOCATION:
         raise HTTPException(
             403,
-            f"Role {_user_role(ctx)!r} cannot commit crew reallocations "
-            f"(admin or pm required)",
+            "Only an admin, a project manager or a project executive can "
+            "move crews between projects.",
         )
 
 
@@ -610,11 +614,8 @@ async def trigger_recompute(
     # Bucket J Phase 2 -- recompute tier (scheduling_engineer joins).
     role = _user_role(ctx).lower()
     if role not in ROLE_RECOMPUTE:
-        raise HTTPException(
-            403,
-            f"Role {role!r} cannot trigger recompute "
-            f"(scheduling_engineer / pm / pe / admin only)",
-        )
+        # Plain wording, no role codes (regression 12/31/2026 round 5).
+        raise HTTPException(403, RECOMPUTE_FORBIDDEN)
     # Per-project access: a project in the body must be in the caller's
     # company (404) and one they are assigned to (403, switch on). Without a
     # project, a caller limited to some projects only refreshes theirs.

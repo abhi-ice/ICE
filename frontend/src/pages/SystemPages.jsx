@@ -18,6 +18,7 @@ import { deleteWithUndo } from "../lib/deleteWithUndo";
 // chokepoint. Budget reset_at (toLocaleDateString) is a datetime
 // + time-aware display and stays untouched.
 import { formatDateDisplay, localTodayISO, localISODate } from "../lib/dateUtil";
+import { budgetResetDateText } from "../lib/aiBudgetReset";
 import {
   formatAuditWhen, actorLabel, auditErrorMessage, describeChainCheck, AUDIT_ADMIN_ONLY_TEXT,
 } from "../lib/auditDisplay";
@@ -1104,7 +1105,7 @@ function AiUsageTab() {
                 ? "AI is disabled for this tenant. Toggle it back on below."
                 : "Monthly budget reached. Raise the cap below or wait for the 1st."}
               {budget?.reset_at && (
-                <> Resets {new Date(budget.reset_at).toLocaleDateString()}.</>
+                <> Resets {budgetResetDateText(budget.reset_at)}.</>
               )}
             </div>
           </div>
@@ -1218,7 +1219,7 @@ function BudgetControls({ budget, editing, setEditing, onSaved }) {
           data-testid="ai-budget-bar" />
       </div>
       <div className="text-xs text-slate-500">
-        Resets {budget?.reset_at ? new Date(budget.reset_at).toLocaleDateString() : "first of next month"}.
+        Resets {budgetResetDateText(budget?.reset_at)}.
         Spend is what the AI service actually charged. A repeat of a photo
         already checked reuses the earlier result and costs nothing.
       </div>

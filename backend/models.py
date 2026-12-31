@@ -7,7 +7,7 @@ Per master prompt section 3:
 """
 from __future__ import annotations
 from datetime import datetime, date, timezone
-from typing import Optional, List, Literal, Any, Annotated
+from typing import Optional, List, Literal, Any, Annotated, Union
 from pydantic import BaseModel, ConfigDict, Field, EmailStr, field_validator
 from uuid import uuid4
 
@@ -1359,6 +1359,13 @@ ConstraintType = Literal[
 ]
 
 
+# Activity rows (regression 12/31/2026 round 5). hours_worked is the crew's
+# total for the day (workers x hours each), so it can pass 24, but not 24
+# hours for each worker.
+ACTIVITY_CREW_MAX = 10_000
+ACTIVITY_HOURS_PER_WORKER = 24
+
+
 class DailyReportActivityUpdate(StrictModel):
     # Bug #51 (2026-05-13) -- SOD % editable post-submit. Previously
     # this Update model accepted EOD % only; the post-submit edit modal
@@ -1373,13 +1380,18 @@ class DailyReportActivityUpdate(StrictModel):
     # 24-hour cap on purpose: it is the crew's total hours (workers x hours
     # each), so 4 workers x 8 hours = 32 is normal. Screens never send values
     # outside these limits, so queued offline saves are unaffected.
-    crew_count: Optional[int] = Field(default=None, ge=0)
+    # Round 5 (regression 12/31/2026): at most ACTIVITY_CREW_MAX workers and
+    # ACTIVITY_HOURS_PER_WORKER hours per worker in a day (1,000,000,000
+    # workers and 1e308 hours were accepted). Stored rows are not checked
+    # (DailyReportActivity below), so older values still load.
+    crew_count: Optional[int] = Field(default=None, ge=0, le=ACTIVITY_CREW_MAX)
     crew_id: Optional[str] = None
     # Phase E — FK to a daily_presence row picked from the activity grid
     # dropdown. Distinct from `crew_id` (which is the task's pre-assigned
     # crew). A super can pick any trade present on site for any activity.
     linked_crew_id: Optional[str] = None
-    hours_worked: Optional[float] = Field(default=None, ge=0)
+    hours_worked: Optional[float] = Field(
+        default=None, ge=0, le=ACTIVITY_CREW_MAX * ACTIVITY_HOURS_PER_WORKER)
     delay_minutes: Optional[int] = Field(default=None, ge=0, le=1440)
     delay_reason: Optional[LongText] = None
     weather_impact_minutes: Optional[int] = Field(default=None, ge=0, le=1440)
@@ -1414,6 +1426,21 @@ class DailyReportActivityUpdate(StrictModel):
     # the activity grid. Captured at create time on AddActivityRow /
     # UnplannedActivityCreate; not used by this Update model. Kept here
     # only for shape symmetry across event Updates.
+
+    @field_validator("hours_worked")
+    @classmethod
+    def _hours_fit_the_crew(cls, v, info):
+        # Round 5: sent together, the crew's hours can't pass 24 for each
+        # worker. Hours sent alone are only held to the overall limit, so
+        # saves made one box at a time (and queued offline saves) still go
+        # through in any order.
+        crew = (info.data or {}).get("crew_count")
+        if v is not None and crew and v > crew * ACTIVITY_HOURS_PER_WORKER:
+            people = f"{crew:,} worker" + ("" if crew == 1 else "s")
+            raise ValueError(
+                f"Hours worked can be at most {ACTIVITY_HOURS_PER_WORKER} for each "
+                f"worker ({crew * ACTIVITY_HOURS_PER_WORKER:,} hours for {people}).")
+        return v
 
 
 class DailyReportActivity(ReadModel):
@@ -1987,7 +2014,7 @@ class Person(ReadModel):
 
 class CertificationCreate(StrictModel):
     person_id: str
-    certification_type: str
+    certification_type: ShortText
     issued_date: date
     expires_date: Optional[date] = None
     issuing_authority: Optional[ShortText] = None
@@ -1995,16 +2022,19 @@ class CertificationCreate(StrictModel):
 
 
 class Certification(ReadModel):
+    # Read side is forgiving (regression 12/31/2026): a stored record with a
+    # missing field or a date kept in another form still lists instead of
+    # failing the whole page.
     id: str
     tenant_id: str
-    person_id: str
-    certification_type: str
-    issued_date: date
-    expires_date: Optional[date] = None
+    person_id: Optional[str] = None
+    certification_type: Optional[str] = None
+    issued_date: Optional[Union[date, str]] = None
+    expires_date: Optional[Union[date, str]] = None
     issuing_authority: Optional[str] = None
     certificate_number: Optional[str] = None
     verified: bool = False
-    created_at: datetime
+    created_at: Optional[Union[datetime, str]] = None
 
 
 # ---------- RFIs / change orders / submittals ----------
@@ -2254,6 +2284,9 @@ class ChangeOrder(ReadModel):
 
 # ---------- Field events ----------
 Severity = Literal["minor", "moderate", "major", "critical"]
+# The date of a field record in an update form (a plain alias: inside the
+# update models the field itself is named "date").
+EventDate = date
 # Bucket D Phase 5 -- QC severity superset. observation/minor/major are
 # scored gradations, rework_required triggers the synthetic-delay
 # cascade, stop_work pauses the affected activities. Severity stays
@@ -2469,13 +2502,18 @@ class SafetyEventUpdate(StrictModel):
     status + closed_note + closed_date as the status-only allowed set,
     so close-only patches skip the edit_reason 422 via Bug #49 exemption.
     """
+    # Round 5 (regression 12/31/2026): the edit form's Date box. A record
+    # filed on a daily report keeps that report's date (the route answers
+    # a plain 422, services/generic_edit_rules.check_report_date_change).
+    date: Optional[EventDate] = None
     description: Optional[LongText] = None
     severity: Optional[Severity] = None
     event_type: Optional[SafetyEventType] = None
     linked_task_ids: Optional[List[str]] = None
     status: Optional[str] = None
     closed_note: Optional[LongText] = None
-    closed_date: Optional[date] = None
+    # EventDate, not date: inside this class "date" is the field above.
+    closed_date: Optional[EventDate] = None
     edit_reason: Optional[str] = Field(default=None, max_length=500)
 
 
@@ -2546,6 +2584,8 @@ class QcIssueUpdate(StrictModel):
     CONFIGS["qc"]["allowed"] already includes resolved_at; this
     completes the round-trip (frontend sets, model accepts, DB stores).
     """
+    # Round 5: the edit form's Date box (see SafetyEventUpdate.date).
+    date: Optional[EventDate] = None
     description: Optional[LongText] = None
     severity: Optional[ShortText] = None
     status: Optional[str] = None
@@ -2941,7 +2981,8 @@ class WorkItemCreate(StrictModel):
     priority: Priority = "normal"
     root_cause: Optional[LongText] = None
     estimated_cost_impact: Optional[Money] = None
-    estimated_time_impact_days: Optional[float] = None
+    # Never negative, at most DAYS_MAX (regression 12/31/2026 round 5).
+    estimated_time_impact_days: Optional[NonNegativeDays] = None
     target_resolution_date: Optional[date] = None
 
 

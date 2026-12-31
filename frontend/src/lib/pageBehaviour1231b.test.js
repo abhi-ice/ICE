@@ -31,7 +31,8 @@ describe("1. detail pages: not found instead of Loading forever", () => {
   ];
   test.each(pages)("%s: a failed load shows the not-found state", (file, rec, use) => {
     const src = read(file);
-    expect(src).toContain('import RecordNotFound from "../lib/recordNotFound";');
+    // 12/31 round 5: the import also brings toastLoadFailure.
+    expect(src).toMatch(/import RecordNotFound(, \{ toastLoadFailure \})? from "\.\.\/lib\/recordNotFound";/);
     expect(src).toContain("const [loadFailed, setLoadFailed] = useState(false);");
     expect(src).toMatch(/catch \(e\) \{\n\s+setLoadFailed\(true\);/);
     expect(src).toContain("setLoadFailed(false);");

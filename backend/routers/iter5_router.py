@@ -22,10 +22,10 @@ import requests
 from datetime import datetime, timezone, timedelta, date
 from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks, Query
 from typing import Optional, Literal, List
-from pydantic import Field
+from pydantic import Field, field_validator
 from services.anthropic_compat import LlmChat, UserMessage
 from database import get_db, tenant_filter
-from models import gen_id, utc_now, StrictModel, ReadModel, Money, LongText, ShortText
+from models import gen_id, utc_now, StrictModel, ReadModel, Money, LongText, ShortText, NonNegativeDays
 from auth import require_tenant, require_daily_report_writer, can_manage_project_members, ensure_not_read_only
 from services.project_scope import require_project, require_project_if_given
 from services.edit_permissions import ensure_can_change_draft, ensure_can_change_linked_report
@@ -706,7 +706,8 @@ class WorkItemUpdate(StrictModel):
     status: Optional[str] = None
     closure_summary: Optional[LongText] = None
     actual_cost_impact: Optional[Money] = None
-    actual_time_impact_days: Optional[float] = None
+    # Never negative (regression 12/31/2026 round 5, as the estimate).
+    actual_time_impact_days: Optional[NonNegativeDays] = None
     owned_by: Optional[ShortText] = None
     target_resolution_date: Optional[str] = None
 
@@ -1106,6 +1107,35 @@ async def ai_co(payload: ChangeOrderAssistRequest, ctx: dict = Depends(require_t
 # ============================================================
 # DELIVERIES (§4.7) — basic CRUD so /deliveries page works
 # ============================================================
+DELIVERY_DATE_NOT_VALID = "Delivery date must be a valid date (MM/DD/YYYY)."
+
+
+def _delivery_date(value):
+    """Regression 12/31/2026 round 5: the delivery date took any text
+    ("soon"). A date typed as 2026-02-18 (what the date boxes send, also
+    with a time after it) is kept as it is; 02/18/2026 is stored as
+    2026-02-18. An empty date is left as before."""
+    import datetime as _dt
+    if value is None:
+        return value
+    if not isinstance(value, str):
+        raise ValueError(DELIVERY_DATE_NOT_VALID)
+    text = value.strip()
+    if not text:
+        return text
+    try:
+        _dt.date.fromisoformat(text[:10])
+        if len(text) > 10:
+            _dt.datetime.fromisoformat(text.replace("Z", "+00:00"))
+        return text
+    except ValueError:
+        pass
+    try:
+        return _dt.datetime.strptime(text, "%m/%d/%Y").date().isoformat()
+    except ValueError:
+        raise ValueError(DELIVERY_DATE_NOT_VALID)
+
+
 class DeliveryCreate(StrictModel):
     project_id: str
     delivery_date: str
@@ -1130,6 +1160,11 @@ class DeliveryCreate(StrictModel):
     # "scheduled" (services/delivery_status.py).
     status: Optional[Literal["scheduled", "received", "delayed", "cancelled"]] = None
 
+    @field_validator("delivery_date", mode="before")
+    @classmethod
+    def _check_delivery_date(cls, v):
+        return _delivery_date(v)
+
 
 class DeliveryUpdate(StrictModel):
     """Addition 4 -- supports edit-in-place on locked DRs and the
@@ -1144,6 +1179,11 @@ class DeliveryUpdate(StrictModel):
     received_by: Optional[ShortText] = None
     linked_task_ids: Optional[List[str]] = None
     edit_reason: Optional[str] = Field(default=None, max_length=500)
+
+    @field_validator("delivery_date", mode="before")
+    @classmethod
+    def _check_delivery_date(cls, v):
+        return _delivery_date(v)
 
 
 @router.post("/deliveries")
@@ -1409,8 +1449,124 @@ async def list_marketplace(ctx: dict = Depends(require_tenant)):
                  "visibility": {"$in": ["network", "public", "union_hall"]}},
             ],
         }
+    # Removed postings (soft delete, below) are listed to no one.
+    pipeline["deleted_at"] = None
     docs = await db.marketplace_postings.find(pipeline, {"_id": 0}).sort("created_at", -1).limit(200).to_list(200)
     return [marketplace_public_view(d, ctx["tenant_id"]) for d in docs]
+
+
+# --- Edit and remove a posting (regression 12/31/2026: a posting could not
+# be corrected or withdrawn by anyone) ---
+# Who: the person who posted it, or a manager (admin, project manager or
+# project executive) of the posting's company. Viewers never; another
+# company gets "not found". Removing is a soft delete: the posting keeps its
+# row (deleted_at, status "withdrawn") so responses and payments still point
+# at it, and it disappears from every list.
+MARKETPLACE_NOT_FOUND = "This posting could not be found."
+MARKETPLACE_CHANGE_REFUSED = ("Only the person who posted this or a manager (admin, "
+                              "project manager or project executive) can change or remove it.")
+
+
+class MarketplacePostingUpdate(StrictModel):
+    # Same limits as MarketplacePostingCreate. Fields left out are not changed.
+    project_id: Optional[str] = None
+    posting_type: Optional[Literal["sub_invitation", "equipment_rental", "labor_request", "materials"]] = None
+    title: Optional[ShortText] = None
+    description: Optional[LongText] = None
+    visibility: Optional[Literal["private", "network", "union_hall", "public"]] = None
+    location_city: Optional[ShortText] = None
+    location_state: Optional[ShortText] = None
+    deadline: Optional[str] = None
+    budget_low: Optional[float] = None
+    budget_high: Optional[float] = None
+
+
+async def _changeable_posting(ctx: dict, posting_id: str) -> dict:
+    from routers.iter7_router import load_changeable_record
+    return await load_changeable_record(
+        ctx, "marketplace_postings", posting_id, author_field="posted_by",
+        not_found=MARKETPLACE_NOT_FOUND, refused=MARKETPLACE_CHANGE_REFUSED,
+        read_only=MARKETPLACE_READ_ONLY_MESSAGE)
+
+
+@router.patch("/marketplace/postings/{posting_id}")
+async def update_marketplace_posting(posting_id: str, payload: MarketplacePostingUpdate,
+                                     ctx: dict = Depends(require_tenant)):
+    before = await _changeable_posting(ctx, posting_id)
+    db = get_db()
+    sent = payload.model_dump(mode="json", exclude_unset=True)
+    updates: dict = {}
+    for key in ("title", "description"):
+        if key in sent:
+            text = (sent[key] or "").strip()
+            if not text:
+                raise HTTPException(422, f"{'Title' if key == 'title' else 'Description'} is required.")
+            updates[key] = text
+    for key in ("posting_type", "visibility"):
+        if key in sent:
+            if sent[key] is None:
+                raise HTTPException(422, f"{'Posting type' if key == 'posting_type' else 'Visibility'} is required.")
+            updates[key] = sent[key]
+    for key in ("location_city", "location_state", "deadline"):
+        if key in sent:
+            updates[key] = (sent[key] or "").strip() or None
+    for key in ("budget_low", "budget_high"):
+        if key in sent:
+            v = sent[key]
+            if v is not None and (v != v or v in (float("inf"), float("-inf")) or v < 0):
+                raise HTTPException(422, "Budget must be a number of dollars, 0 or more.")
+            updates[key] = v
+    if "project_id" in sent:
+        pid = sent["project_id"] or None
+        if pid:
+            await require_project_if_given(ctx, pid)
+            await check_project_access(ctx, pid, write=True)
+        updates["project_id"] = pid
+    low = updates.get("budget_low", before.get("budget_low"))
+    high = updates.get("budget_high", before.get("budget_high"))
+    if ("budget_low" in updates or "budget_high" in updates) and isinstance(low, (int, float)) \
+            and isinstance(high, (int, float)) and low > high:
+        raise HTTPException(422, "The lowest budget can't be more than the highest budget.")
+    updates = {k: v for k, v in updates.items() if before.get(k) != v}
+    if not updates:
+        return before
+    updates["updated_at"] = utc_now().isoformat()
+    updates["updated_by"] = ctx["user"]["id"]
+    await db.marketplace_postings.update_one(
+        tenant_filter(ctx["tenant_id"], {"id": posting_id, "deleted_at": None}), {"$set": updates})
+    after = await db.marketplace_postings.find_one(
+        tenant_filter(ctx["tenant_id"], {"id": posting_id}), {"_id": 0})
+    from audit import write_audit
+    from routers.iter7_router import _audit_snapshot
+    await write_audit(tenant_id=ctx["tenant_id"], table_name="marketplace_postings", op="UPDATE",
+                      record_id=posting_id, before=_audit_snapshot(before),
+                      after=_audit_snapshot(after), actor_id=ctx["user"]["id"],
+                      request_id=ctx.get("request_id"))
+    return after
+
+
+@router.delete("/marketplace/postings/{posting_id}")
+async def delete_marketplace_posting(posting_id: str, ctx: dict = Depends(require_tenant)):
+    before = await _changeable_posting(ctx, posting_id)
+    db = get_db()
+    # Money already paid into escrow for a bid keeps the posting in place.
+    if await db.payment_transactions.find_one(
+            tenant_filter(ctx["tenant_id"], {"posting_id": posting_id, "kind": "escrow_fund",
+                                             "status": "paid"}), {"_id": 0, "id": 1}):
+        raise HTTPException(409, "A bid on this posting has been paid into escrow, "
+                                 "so the posting can't be removed.")
+    now_iso = utc_now().isoformat()
+    await db.marketplace_postings.update_one(
+        tenant_filter(ctx["tenant_id"], {"id": posting_id, "deleted_at": None}),
+        {"$set": {"deleted_at": now_iso, "deleted_by": ctx["user"]["id"],
+                  "status": "withdrawn", "status_before_removal": before.get("status")}})
+    from audit import write_audit
+    from routers.iter7_router import _audit_snapshot
+    await write_audit(tenant_id=ctx["tenant_id"], table_name="marketplace_postings", op="DELETE",
+                      record_id=posting_id, before=_audit_snapshot(before),
+                      after={"deleted_at": now_iso, "status": "withdrawn"},
+                      actor_id=ctx["user"]["id"], request_id=ctx.get("request_id"))
+    return {"ok": True, "id": posting_id}
 
 
 # Fields that identify the company, project and person behind a posting.
@@ -1439,10 +1595,10 @@ async def respond_marketplace(payload: MarketplaceResponseCreate, ctx: dict = De
     ensure_not_read_only(ctx, MARKETPLACE_READ_ONLY_MESSAGE)
     db = get_db()
     posting = await db.marketplace_postings.find_one({"id": payload.posting_id}, {"_id": 0})
-    if not posting:
-        raise HTTPException(404)
+    if not posting or posting.get("deleted_at"):
+        raise HTTPException(404, "This posting could not be found. It may have been removed.")
     if posting["visibility"] == "private" and posting["tenant_id"] != ctx["tenant_id"]:
-        raise HTTPException(403, "Posting is private to its tenant")
+        raise HTTPException(403, "This posting is only visible to the company that posted it.")
     # A posting of the caller's own company that belongs to a project:
     # the caller must be assigned to it. (Another company's posting is not
     # in the caller's company, so this leaves it alone.)
@@ -1472,8 +1628,8 @@ async def respond_marketplace(payload: MarketplaceResponseCreate, ctx: dict = De
 async def list_responses(posting_id: str, ctx: dict = Depends(require_tenant)):
     db = get_db()
     posting = await db.marketplace_postings.find_one({"id": posting_id}, {"_id": 0})
-    if not posting:
-        raise HTTPException(404)
+    if not posting or (posting.get("deleted_at") and posting.get("tenant_id") != ctx["tenant_id"]):
+        raise HTTPException(404, "This posting could not be found. It may have been removed.")
     # Poster sees all; responders see only their own
     if posting["tenant_id"] == ctx["tenant_id"]:
         docs = await db.marketplace_responses.find({"posting_id": posting_id}, {"_id": 0}).to_list(500)

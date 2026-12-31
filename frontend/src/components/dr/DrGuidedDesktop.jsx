@@ -17,6 +17,7 @@ import ActivityPickerDialog from "./ActivityPickerDialog";
 import { previewDelayThenConfirm } from "../../lib/delayPreview";
 import CarriedDelaysCard from "./CarriedDelaysCard";
 import { toast } from "../ui/sonner";
+import { showPhotoRefusal, clearPhotoRefusals } from "./photoRefusals";
 import { getUser } from "../../lib/auth";
 import { localTodayISO, formatDateDisplay, whenOnReportDay } from "../../lib/dateUtil";
 import { queuePhoto, uploadQueuedPhotoNow, photoRefusalText } from "../../lib/drPhotoQueue";
@@ -1043,7 +1044,7 @@ export default function DrGuidedDesktop({
       { q: "Cause", gloss: "Pick the closest cause. Start typing to filter.",
         fields: [{ k: "cause", label: "Cause", t: "chips", opts: OPT.delayCause, req: 1 }] },
       { q: "Which tasks does it set back? — optional", optional: 1,
-        gloss: "This activity is already picked. Tap to add or remove tasks, and say how many days each one loses. Skip if you're not sure — the office can fill it in later.",
+        gloss: "This activity is already picked. Pick tasks to add or remove them, and say how many days each one loses. Skip if you're not sure — the office can fill it in later.",
         fields: [{ k: "timp", label: "Tasks set back", t: "taskimpact", tasks: taskOpts,
           def: m.row.schedule_activity_id ? [{ task: m.row.activity_description, id: m.row.schedule_activity_id, days: "" }] : [] }] },
       { q: "When does the impact start? — optional", optional: 1,
@@ -1308,10 +1309,10 @@ export default function DrGuidedDesktop({
     // While photos upload, leaving the page asks first (guardLeavePage).
     onSave: async (a) => {
       if (needReason()) throw new Error("reason");
-      if (stopped) { toast.error(stopped.text, { id: "dr-photos-stopped" }); throw new Error("stopped"); }
+      if (stopped) { showPhotoRefusal(stopped.text, { id: "dr-photos-stopped" }); throw new Error("stopped"); }
       const all = (Array.isArray(a.pfile) ? a.pfile : (a.pfile ? [a.pfile] : []));
       if (all.length > MAX_BATCH_PHOTOS) {
-        toast.error(`Pick at most ${MAX_BATCH_PHOTOS} photos at a time.`);
+        showPhotoRefusal(`Pick at most ${MAX_BATCH_PHOTOS} photos at a time.`);
         throw new Error("too many");
       }
       const files = all.filter((f) => !tagged.has(f) && !givenUp.has(f));
@@ -1319,7 +1320,7 @@ export default function DrGuidedDesktop({
         // A fixed message id: pressing Add photos again shows this message
         // once instead of stacking identical red messages (regression
         // 12/31/2026).
-        toast.error("None of these photos can be added. Go back to pick other photos.", { id: "dr-photos-none-left" });
+        showPhotoRefusal("None of these photos can be added. Go back to pick other photos.", { id: "dr-photos-none-left" });
         throw new Error("nothing left");
       }
       const photoClass = a.pclass || "progress";
@@ -1432,6 +1433,10 @@ export default function DrGuidedDesktop({
       }
       const didSomething = counts.added + counts.sameInBatch + counts.already + counts.queued + counts.tagWaiting + held;
       if (didSomething) { touch(m.row.id); reload(); }
+      // A photo saved (or is saved on this device to upload later): earlier
+      // refusal messages no longer need attention, so close them, as the
+      // phone screen does. This batch's own refusals are shown below.
+      if (counts.added + counts.sameInBatch + counts.queued + counts.tagWaiting > 0) clearPhotoRefusals();
       const okText = dialogResultText(n, counts);
       if (n === 1 && counts.already === 1) toast.info("This photo is already on the report.");
       else if (okText) toast.success(okText);
@@ -1449,12 +1454,12 @@ export default function DrGuidedDesktop({
         for (const f of files) {
           if (!status.has(f)) status.set(f, { ok: false, text: "not added" });
         }
-        toast.error(text);
+        showPhotoRefusal(text);
         if (stop.cls.kind === "locked_now") reload();
         throw stop.e;
       }
       if (failed.length) {
-        toast.error(failedText(failed));
+        showPhotoRefusal(failedText(failed));
         // Keep the dialog open (with the done/failed list on the review
         // step) when a retry can help, or when nothing at all was added so
         // the super can go back and pick other photos.

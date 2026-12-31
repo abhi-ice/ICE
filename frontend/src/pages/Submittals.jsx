@@ -44,7 +44,7 @@ import PerTaskImpactsInput from "../components/forms/PerTaskImpactsInput";
 import { isUrgentSubmittal } from "../lib/submittalUrgency";
 import {
   reviewEventTypeLabel, reviewEventNoteText, submittalStatusLabel,
-  elapsedDaysText, reviewEventWhen,
+  elapsedDaysText, reviewEventWhen, submittalTypeLabel,
 } from "../lib/submittalEventText";
 
 const STATUS_OPTIONS = [
@@ -344,7 +344,7 @@ function RegisterTab() {
                       onChange={(e) => setForm({ ...form, type: e.target.value })}
                       className="w-full h-9 px-2 rounded border border-slate-200 text-sm bg-white">
                       {TYPE_OPTIONS.map((t) =>
-                        <option key={t} value={t}>{t.replace(/_/g, " ")}</option>)}
+                        <option key={t} value={t}>{submittalTypeLabel(t)}</option>)}
                     </select>
                   </div>
                   <div>
@@ -483,7 +483,7 @@ function RegisterRow({ s, taskById, perms = submittalPermissions(""), onSubmitTo
         )}
       </td>
       <td className="text-xs">{s.discipline || "—"}</td>
-      <td className="text-xs">{(s.type || "").replace(/_/g, " ")}</td>
+      <td className="text-xs">{submittalTypeLabel(s.type)}</td>
       <td className="text-xs tabular-nums">{s.review_cycle_count || 0}</td>
       <td className="text-xs font-mono">
         {formatDateDisplay(s.submitted_to_ae_at)}
@@ -556,7 +556,7 @@ function RegisterCard({ s, perms = submittalPermissions(""), onSubmitToAe, onPau
       </div>
       <div className="font-medium">{s.title}</div>
       <div className="text-slate-500 text-xs">
-        {s.discipline || "—"} · {(s.type || "").replace(/_/g, " ")} · rev {s.review_cycle_count || 0}
+        {s.discipline || "—"} · {submittalTypeLabel(s.type)} · rev {s.review_cycle_count || 0}
       </div>
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-1 text-xs text-slate-600">
         <div>Submitted: {formatDateDisplay(s.submitted_to_ae_at)}</div>
@@ -810,7 +810,7 @@ function EditSubmittalDialog({ submittal, onClose, onSaved, userRole, isAdminOrP
                     onChange={(e) => setForm({ ...form, type: e.target.value })}
                     className="w-full h-9 px-2 rounded border border-slate-200 text-sm bg-white">
                     {TYPE_OPTIONS.map((t) =>
-                      <option key={t} value={t}>{t.replace(/_/g, " ")}</option>)}
+                      <option key={t} value={t}>{submittalTypeLabel(t)}</option>)}
                   </select>
                 </JigsawField>
               </div>

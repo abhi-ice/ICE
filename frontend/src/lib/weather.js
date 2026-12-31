@@ -64,11 +64,11 @@ export function weatherKind(conditions) {
  *  person may change the weather. */
 export function weatherHint(report, time, canEdit) {
   if (!hasWeather(report)) {
-    return canEdit ? 'Not filled in yet. Tap "Change" to type in today\'s weather.' : "No weather recorded yet.";
+    return canEdit ? 'Not filled in yet. Use "Change" to type in today\'s weather.' : "No weather recorded yet.";
   }
   if (weatherIsAutomatic(report)) {
-    if (!time) return canEdit ? 'Filled in automatically. Tap "Change" only if it looks wrong.' : "Filled in automatically.";
-    return canEdit ? `Filled in automatically at ${time}. Tap "Change" only if it looks wrong.`
+    if (!time) return canEdit ? 'Filled in automatically. Use "Change" only if it looks wrong.' : "Filled in automatically.";
+    return canEdit ? `Filled in automatically at ${time}. Use "Change" only if it looks wrong.`
       : `Filled in automatically at ${time}.`;
   }
   return "Entered by hand.";

@@ -447,6 +447,6 @@ def test_number_rules_cover_every_generic_edit_kind():
 
 def test_list_length_and_datetime_messages_stay_useful():
     from services.validation_messages import plain_validation_message as m
-    assert m({"type": "too_short", "loc": ("body", "linked_task_ids"), "ctx": {"min_length": 1}}) == "Linked task ids: pick at least 1."
-    assert m({"type": "too_long", "loc": ("body", "tray_ids"), "ctx": {"max_length": 50}}) == "Tray ids: pick at most 50."
+    assert m({"type": "too_short", "loc": ("body", "linked_task_ids"), "ctx": {"min_length": 1}}) == "Linked tasks: pick at least 1."
+    assert m({"type": "too_long", "loc": ("body", "tray_ids"), "ctx": {"max_length": 50}}) == "Trays: pick at most 50."
     assert "valid date and time" in m({"type": "datetime_parsing", "loc": ("body", "occurred_at")})

@@ -5,6 +5,7 @@ import CrudList from "../components/CrudList";
 import { useProjects } from "../lib/projects";
 import api from "../lib/api";
 import { useRolePermissions } from "../lib/rolePermissions";
+import { formatDateDisplay } from "../lib/dateUtil";
 
 export const RESOURCES_VIEW_ONLY_TEXT = "View only — your role can't add or change these records.";
 
@@ -183,27 +184,81 @@ export function EquipmentPage() {
   );
 }
 
+// Certifications held by people (regression 12/31/2026: the page was built
+// for a catalog of certification kinds -- name, issuing body, validity --
+// that the server never kept, so Add always failed and the columns stayed
+// empty). The server keeps: person, certification type, issued and expiry
+// dates, issuing authority and certificate number. Older records that used
+// the catalog names (name, issuing_body) still show and edit.
+const CERT_REMOVED_STATUSES = new Set(["archived", "deleted", "removed", "void", "voided"]);
+
+export function personDisplayName(p) {
+  if (!p) return "";
+  const name = [p.first_name, p.last_name].filter((x) => x && String(x).trim()).join(" ").trim();
+  return name || "Unnamed person";
+}
+
+/** Person choices for the form: this company's people who are not removed,
+ *  sorted by name. */
+export function certificationPersonOptions(people) {
+  return (Array.isArray(people) ? people : [])
+    .filter((p) => p && p.id && !CERT_REMOVED_STATUSES.has(String(p.status || "").toLowerCase()))
+    .map((p) => ({ value: p.id, label: personDisplayName(p) }))
+    .sort((a, b) => a.label.localeCompare(b.label));
+}
+
+export function certificationColumns(peopleById) {
+  return [
+    { key: "person_id", label: "Person",
+      render: (r) => (r.person_id && peopleById[r.person_id]
+        ? personDisplayName(peopleById[r.person_id])
+        : (r.person_id ? "Person no longer listed" : "—")) },
+    { key: "certification_type", label: "Certification",
+      render: (r) => r.certification_type || r.name || "—" },
+    { key: "issuing_authority", label: "Issued by",
+      render: (r) => r.issuing_authority || r.issuing_body || "—" },
+    { key: "certificate_number", label: "Certificate number",
+      render: (r) => r.certificate_number || "—" },
+    { key: "issued_date", label: "Issued",
+      render: (r) => (r.issued_date ? formatDateDisplay(r.issued_date) : "—") },
+    { key: "expires_date", label: "Expires",
+      render: (r) => (r.expires_date ? formatDateDisplay(r.expires_date) : "—") },
+  ];
+}
+
+export function certificationFormFields(personOptions) {
+  return [
+    { key: "person_id", label: "Person", type: "select", options: personOptions, required: true },
+    { key: "certification_type", label: "Certification (for example OSHA 30)", required: true,
+      readKeys: ["name"] },
+    { key: "issued_date", label: "Issued date", type: "date", required: true },
+    { key: "expires_date", label: "Expiry date", type: "date" },
+    { key: "issuing_authority", label: "Issued by", readKeys: ["issuing_body"] },
+    { key: "certificate_number", label: "Certificate number" },
+  ];
+}
+
 export function CertificationsPage() {
   const writeProps = useResourceWriteProps("certifications");
+  const [people, setPeople] = useState([]);
+  useEffect(() => {
+    let cancelled = false;
+    api.get("/people")
+      .then((r) => { if (!cancelled) setPeople(Array.isArray(r.data) ? r.data : []); })
+      .catch(() => { /* the list still shows; names read "Person no longer listed" */ });
+    return () => { cancelled = true; };
+  }, []);
+  const peopleById = Object.fromEntries(people.filter((p) => p && p.id).map((p) => [p.id, p]));
   return (
     <CrudList
       title="Certifications"
-      subtitle="Trade certifications, OSHA cards, mechanical, electrical and plumbing licences. Linked to people."
-      help="Certifications track regulatory requirements per worker (e.g. OSHA 30, journeyman electrician licence, asbestos abatement). The platform warns when a person without a required certification is assigned to a task that needs it."
+      subtitle="Trade certifications, OSHA cards and licences held by your people."
+      help="Each certification belongs to one person on the People page: what it is (for example OSHA 30 or journeyman electrician licence), who issued it, its certificate number, and when it was issued and expires. Add the person on the People page first."
       listEndpoint="/certifications"
       {...writeProps}
       testidPrefix="certs"
-      columns={[
-        { key: "name", label: "Certification" },
-        { key: "issuing_body", label: "Issuer" },
-        { key: "validity_period_months", label: "Valid (mo)" },
-        { key: "is_required_for_trades", label: "Required for", render: (r) => (r.is_required_for_trades || []).join(", ") || "—" },
-      ]}
-      formFields={[
-        { key: "name", label: "Certification name", required: true },
-        { key: "issuing_body", label: "Issuing body" },
-        { key: "validity_period_months", label: "Validity period (months)", type: "number" },
-      ]}
+      columns={certificationColumns(peopleById)}
+      formFields={certificationFormFields(certificationPersonOptions(people))}
     />
   );
 }

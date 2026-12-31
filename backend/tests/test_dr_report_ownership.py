@@ -189,7 +189,9 @@ def test_submitted_or_approved_delete_refused_for_field_roles(client, db, uid):
     for rid in ("drL", "drAp"):
         r = client.delete(f"/api/daily-reports/{rid}", params={"reason": REASON},
                           headers=_h(uid))
-        _refused(r, LOCKED_DELETE_MSG, (uid, rid))
+        # The refusal names the report's own status (12/31/2026 round 5).
+        _refused(r, LOCKED_DELETE_MSG if rid == "drL" else
+                 LOCKED_DELETE_MSG.replace("a submitted", "an approved"), (uid, rid))
     assert {"drL", "drAp"} <= _ids(db.daily_reports)
 
 

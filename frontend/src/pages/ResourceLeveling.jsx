@@ -21,6 +21,8 @@ import { toast } from "../components/ui/sonner";
 import { Button } from "../components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "../components/ui/dialog";
 import { useUrlState } from "../lib/useUrlState";
+import { useCurrentUser } from "../lib/drPermissions";
+import { canRecomputeResourceLeveling, recomputeErrorText, RECOMPUTE_ROLE_TEXT } from "../lib/resourceLevelingRules";
 
 // ---------- color tones ---------------------------------------------
 const SEVERITY_CELL = {
@@ -72,6 +74,9 @@ export default function ResourceLeveling() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
   const [recomputing, setRecomputing] = useState(false);
+  // Refresh only for the roles the server lets recompute (regression
+  // 12/31/2026: viewers saw it and got a refusal naming role codes).
+  const canRecompute = canRecomputeResourceLeveling(useCurrentUser());
 
   // First-run flow state: derived from presence of crews + tasks data
   // on the tenant. We probe via /crews + /projects.
@@ -148,7 +153,7 @@ export default function ResourceLeveling() {
 
   // ---- Recompute trigger -----
   const onRecompute = async () => {
-    if (recomputing) return;
+    if (recomputing || !canRecompute) return;
     setRecomputing(true);
     try {
       const r = await api.post(`/resource-leveling/recompute`, {
@@ -162,7 +167,7 @@ export default function ResourceLeveling() {
       }
       await loadAll();
     } catch (e) {
-      toast.error(e.response?.data?.detail || "Recompute failed");
+      toast.error(recomputeErrorText(e));
     } finally { setRecomputing(false); }
   };
 
@@ -221,11 +226,13 @@ export default function ResourceLeveling() {
               className="h-8 max-md:min-h-[44px] px-3 rounded bg-slate-200 hover:bg-slate-300 text-slate-700 text-sm inline-flex items-center gap-1">
               Add crew
             </Link>
+            {canRecompute && (
             <button data-testid="rl-refresh" onClick={onRecompute} disabled={recomputing}
               className="h-8 px-3 rounded bg-blue-600 hover:bg-blue-700 text-white text-sm disabled:opacity-50 inline-flex items-center gap-1 max-md:min-h-[44px]">
               <RefreshCw className={`h-3.5 w-3.5 ${recomputing ? "animate-spin" : ""}`} />
               {recomputing ? "Recomputing…" : "Refresh"}
             </button>
+            )}
           </div>
         </div>
 
@@ -287,8 +294,10 @@ export default function ResourceLeveling() {
           <FirstRunCard
             step="3" title="Compute leveling"
             done={firstRun.hasComputed}
-            cta="Click Refresh" to={null}
-            subtitle="Click Refresh in the header to compute supply, demand, and gaps." />
+            cta={canRecompute ? "Click Refresh" : null} to={null}
+            subtitle={canRecompute
+              ? "Click Refresh in the header to compute supply, demand, and gaps."
+              : RECOMPUTE_ROLE_TEXT} />
         </div>
       )}
 

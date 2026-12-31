@@ -6,7 +6,7 @@ import { useParams, Link } from "react-router-dom";
 import { ChevronLeft, Sparkles, FileDown, GitPullRequest } from "lucide-react";
 import api from "../lib/api";
 import BackButton from "../components/BackButton";
-import RecordNotFound from "../lib/recordNotFound";
+import RecordNotFound, { toastLoadFailure } from "../lib/recordNotFound";
 import { toast } from "../components/ui/sonner";
 
 const TABS = [
@@ -41,7 +41,7 @@ export default function ScheduleDiffDetail() {
     setLoading(true);
     api.get(`/schedule-diffs/${id}`)
       .then((r) => setDoc(r.data))
-      .catch((e) => toast.error(e.response?.data?.detail || "Failed to load diff"))
+      .catch((e) => toastLoadFailure(e, false))
       .finally(() => setLoading(false));
   }, [id]);
 

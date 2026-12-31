@@ -1,7 +1,7 @@
 // Marketplace — cross-tenant postings (sub invitations, equipment, labor, materials)
 // per master prompt §19. Now includes Stripe-funded escrow milestone payments.
 import { useEffect, useState } from "react";
-import { ShoppingBasket, Plus, Send, Eye, CheckCircle2, DollarSign } from "lucide-react";
+import { ShoppingBasket, Send, Eye, CheckCircle2, DollarSign, Pencil, Trash2 } from "lucide-react";
 import api from "../lib/api";
 import { useProjects } from "../lib/projects";
 import { Button } from "../components/ui/button";
@@ -14,12 +14,95 @@ import { useNavigate, useSearchParams } from "react-router-dom";
 import { formatDateDisplay } from "../lib/dateUtil";
 import { useCurrentUser } from "../lib/drPermissions";
 import { isReadOnlyRole } from "../lib/rolePermissions";
+import { confirmAction } from "../lib/confirmAction";
+import { canChangeAuthoredRecord, changedFields } from "../lib/authorOrManager";
 
 /** Post or respond on the marketplace: every role but the read-only viewer
  *  (backend iter5_router post_marketplace / respond_marketplace,
  *  ensure_not_read_only). */
 export function canUseMarketplace(user) {
   return !isReadOnlyRole(user);
+}
+
+/** Edit or remove a posting (12/31/2026): only a posting of the user's own
+ *  company (another company's posting comes without its company and poster
+ *  ids), and only its poster or a manager; never the viewer. */
+export function canChangePosting(posting, user) {
+  // The server sends tenant_id only to the posting's own company
+  // (iter5_router.marketplace_public_view).
+  if (!posting || !posting.tenant_id) return false;
+  return canChangeAuthoredRecord(posting, "posted_by", user);
+}
+
+const EMPTY_POSTING_FORM = {
+  posting_type: "sub_invitation", title: "", description: "",
+  visibility: "network", location_city: "", location_state: "",
+  deadline: "", budget_low: "", budget_high: "",
+};
+
+/** Edit form values for a stored posting. */
+export function postingEditForm(p) {
+  const text = (v) => (v == null ? "" : String(v));
+  return {
+    posting_type: p?.posting_type || "sub_invitation",
+    title: text(p?.title), description: text(p?.description),
+    visibility: p?.visibility || "network",
+    location_city: text(p?.location_city), location_state: text(p?.location_state),
+    deadline: text(p?.deadline).slice(0, 10),
+    budget_low: text(p?.budget_low), budget_high: text(p?.budget_high),
+  };
+}
+
+/** What an edit sends: only the changed fields; empty budgets and texts
+ *  become "no value". */
+export function postingEditPayload(p, form) {
+  const before = postingEditForm(p);
+  const diff = changedFields(before, form);
+  const out = {};
+  for (const [k, v] of Object.entries(diff)) {
+    if (k === "budget_low" || k === "budget_high") out[k] = v === "" ? null : Number(v);
+    else if (k === "location_city" || k === "location_state" || k === "deadline") out[k] = v === "" ? null : v;
+    else out[k] = v;
+  }
+  return out;
+}
+
+function PostingFormFields({ form, setForm, testidPrefix = "mp" }) {
+  return (
+    <>
+      <div className="grid grid-cols-1 max-md:grid-cols-2 sm:grid-cols-2 gap-3">
+        <div>
+          <label className="field-label">Type</label>
+          <select value={form.posting_type} onChange={(e) => setForm({ ...form, posting_type: e.target.value })} className="w-full h-9 px-2 rounded border border-slate-200 text-sm">
+            {TYPES.map((t) => <option key={t} value={t}>{postingTypeLabel(t)}</option>)}
+          </select>
+        </div>
+        <div>
+          <label className="field-label">Visibility</label>
+          <select value={form.visibility} onChange={(e) => setForm({ ...form, visibility: e.target.value })} className="w-full h-9 px-2 rounded border border-slate-200 text-sm">
+            {VISIBILITY.map((v) => <option key={v} value={v}>{visibilityLabel(v)}</option>)}
+          </select>
+        </div>
+      </div>
+      <div>
+        <label className="field-label">Title *</label>
+        <input data-testid={`${testidPrefix}-title`} value={form.title} onChange={(e) => setForm({ ...form, title: e.target.value })} className="w-full h-9 px-3 rounded border border-slate-200" />
+      </div>
+      <div>
+        <label className="field-label">Description *</label>
+        <textarea data-testid={`${testidPrefix}-description`} value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} className="w-full p-2 rounded border border-slate-200 text-sm h-24" />
+      </div>
+      <div className="grid grid-cols-1 max-md:grid-cols-2 sm:grid-cols-3 gap-3">
+        <div><label className="field-label">City</label><input value={form.location_city} onChange={(e) => setForm({ ...form, location_city: e.target.value })} className="w-full h-9 px-3 rounded border border-slate-200" /></div>
+        <div><label className="field-label">State</label><input value={form.location_state} onChange={(e) => setForm({ ...form, location_state: e.target.value })} className="w-full h-9 px-3 rounded border border-slate-200" /></div>
+        <div><label className="field-label">Deadline</label><input type="date" value={form.deadline} onChange={(e) => setForm({ ...form, deadline: e.target.value })} className="w-full h-9 px-3 rounded border border-slate-200" /></div>
+      </div>
+      <div className="grid grid-cols-1 max-md:grid-cols-2 sm:grid-cols-2 gap-3">
+        <div><label className="field-label">Budget low ($)</label><input type="number" value={form.budget_low} onChange={(e) => setForm({ ...form, budget_low: e.target.value })} className="w-full h-9 px-3 rounded border border-slate-200" /></div>
+        <div><label className="field-label">Budget high ($)</label><input type="number" value={form.budget_high} onChange={(e) => setForm({ ...form, budget_high: e.target.value })} className="w-full h-9 px-3 rounded border border-slate-200" /></div>
+      </div>
+    </>
+  );
 }
 
 const TYPES = ["sub_invitation", "equipment_rental", "labor_request", "materials"];
@@ -52,7 +135,11 @@ export function visibilityLabel(code) {
 
 export default function MarketplaceFull() {
   const { activeId } = useProjects();
-  const canPost = canUseMarketplace(useCurrentUser());
+  const user = useCurrentUser();
+  const canPost = canUseMarketplace(user);
+  const [editing, setEditing] = useState(null); // posting being edited
+  const [editForm, setEditForm] = useState(EMPTY_POSTING_FORM);
+  const [saving, setSaving] = useState(false);
   const [postings, setPostings] = useState([]);
   const [tasks, setTasks] = useState([]);
   const [escrow, setEscrow] = useState(null);
@@ -64,11 +151,7 @@ export default function MarketplaceFull() {
   const [acceptCfg, setAcceptCfg] = useState({ schedule_activity_id: "", milestone_pct: 50 });
   const [params, setParams] = useSearchParams();
   const sessionId = params.get("session_id");
-  const [form, setForm] = useState({
-    posting_type: "sub_invitation", title: "", description: "",
-    visibility: "network", location_city: "", location_state: "",
-    deadline: "", budget_low: "", budget_high: "",
-  });
+  const [form, setForm] = useState(EMPTY_POSTING_FORM);
   const [respForm, setRespForm] = useState({ message: "", bid_amount_usd: "", proposed_start_date: "" });
 
   const load = () => {
@@ -120,10 +203,46 @@ export default function MarketplaceFull() {
       });
       toast.success("Posting created");
       setOpen(false);
-      setForm({ posting_type: "sub_invitation", title: "", description: "", visibility: "network", location_city: "", location_state: "", deadline: "", budget_low: "", budget_high: "" });
+      setForm(EMPTY_POSTING_FORM);
       load();
     } catch (e) {
       toast.error(serverReason(e, "The posting could not be created."));
+    }
+  };
+
+  const startEdit = (p) => { setEditing(p); setEditForm(postingEditForm(p)); };
+
+  const saveEdit = async () => {
+    if (!editing) return;
+    const body = postingEditPayload(editing, editForm);
+    if (!Object.keys(body).length) { setEditing(null); return; }
+    setSaving(true);
+    try {
+      await api.patch(`/marketplace/postings/${editing.id}`, body);
+      toast.success("Posting saved");
+      setEditing(null);
+      load();
+    } catch (e) {
+      toast.error(serverReason(e, "The changes were not saved. Try again."));
+    } finally { setSaving(false); }
+  };
+
+  const removePosting = async (p) => {
+    const title = String(p.title || "").slice(0, 200);
+    const ok = await confirmAction({
+      title: "Remove posting?",
+      message: title
+        ? `"${title}" will be taken off the marketplace. Responses already sent are kept.`
+        : "This posting will be taken off the marketplace. Responses already sent are kept.",
+      confirmText: "Remove posting",
+    });
+    if (!ok) return;
+    try {
+      await api.delete(`/marketplace/postings/${p.id}`);
+      toast.success("Posting removed");
+      load();
+    } catch (e) {
+      toast.error(serverReason(e, "The posting was not removed. Try again."));
     }
   };
 
@@ -188,37 +307,7 @@ export default function MarketplaceFull() {
           <DialogContent>
             <DialogHeader><DialogTitle>New marketplace posting</DialogTitle></DialogHeader>
             <div className="space-y-3">
-              <div className="grid grid-cols-1 max-md:grid-cols-2 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="field-label">Type</label>
-                  <select value={form.posting_type} onChange={(e) => setForm({ ...form, posting_type: e.target.value })} className="w-full h-9 px-2 rounded border border-slate-200 text-sm">
-                    {TYPES.map((t) => <option key={t} value={t}>{postingTypeLabel(t)}</option>)}
-                  </select>
-                </div>
-                <div>
-                  <label className="field-label">Visibility</label>
-                  <select value={form.visibility} onChange={(e) => setForm({ ...form, visibility: e.target.value })} className="w-full h-9 px-2 rounded border border-slate-200 text-sm">
-                    {VISIBILITY.map((v) => <option key={v} value={v}>{visibilityLabel(v)}</option>)}
-                  </select>
-                </div>
-              </div>
-              <div>
-                <label className="field-label">Title *</label>
-                <input data-testid="mp-title" value={form.title} onChange={(e) => setForm({ ...form, title: e.target.value })} className="w-full h-9 px-3 rounded border border-slate-200" />
-              </div>
-              <div>
-                <label className="field-label">Description *</label>
-                <textarea value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} className="w-full p-2 rounded border border-slate-200 text-sm h-24" />
-              </div>
-              <div className="grid grid-cols-1 max-md:grid-cols-2 sm:grid-cols-3 gap-3">
-                <div><label className="field-label">City</label><input value={form.location_city} onChange={(e) => setForm({ ...form, location_city: e.target.value })} className="w-full h-9 px-3 rounded border border-slate-200" /></div>
-                <div><label className="field-label">State</label><input value={form.location_state} onChange={(e) => setForm({ ...form, location_state: e.target.value })} className="w-full h-9 px-3 rounded border border-slate-200" /></div>
-                <div><label className="field-label">Deadline</label><input type="date" value={form.deadline} onChange={(e) => setForm({ ...form, deadline: e.target.value })} className="w-full h-9 px-3 rounded border border-slate-200" /></div>
-              </div>
-              <div className="grid grid-cols-1 max-md:grid-cols-2 sm:grid-cols-2 gap-3">
-                <div><label className="field-label">Budget low ($)</label><input type="number" value={form.budget_low} onChange={(e) => setForm({ ...form, budget_low: e.target.value })} className="w-full h-9 px-3 rounded border border-slate-200" /></div>
-                <div><label className="field-label">Budget high ($)</label><input type="number" value={form.budget_high} onChange={(e) => setForm({ ...form, budget_high: e.target.value })} className="w-full h-9 px-3 rounded border border-slate-200" /></div>
-              </div>
+              <PostingFormFields form={form} setForm={setForm} testidPrefix="mp" />
               <Button data-testid="mp-create" onClick={create} disabled={!form.title || !form.description} className="max-md:w-full max-md:min-h-[44px] bg-blue-600 hover:bg-blue-700">Post</Button>
             </div>
           </DialogContent>
@@ -259,6 +348,16 @@ export default function MarketplaceFull() {
               <button data-testid={`mp-view-resp-${p.id}`} onClick={() => showResponses(p)} className="text-xs border border-slate-200 h-7 max-md:min-h-[44px] px-3 rounded inline-flex items-center gap-1">
                 <Eye className="h-3 w-3" /> Responses
               </button>
+              {canChangePosting(p, user) && (
+                <>
+                  <button data-testid={`mp-edit-${p.id}`} onClick={() => startEdit(p)} className="text-xs border border-slate-200 h-7 max-md:min-h-[44px] px-3 rounded inline-flex items-center gap-1">
+                    <Pencil className="h-3 w-3" /> Edit
+                  </button>
+                  <button data-testid={`mp-delete-${p.id}`} onClick={() => removePosting(p)} className="text-xs border border-slate-200 text-red-700 h-7 max-md:min-h-[44px] px-3 rounded inline-flex items-center gap-1">
+                    <Trash2 className="h-3 w-3" /> Remove
+                  </button>
+                </>
+              )}
             </div>
           </div>
         ))}
@@ -266,6 +365,17 @@ export default function MarketplaceFull() {
           <div className="col-span-full text-center py-12 text-sm text-slate-500">No marketplace postings yet.</div>
         )}
       </div>
+
+      {/* Edit posting dialog */}
+      <Dialog open={!!editing} onOpenChange={(o) => !o && setEditing(null)}>
+        <DialogContent>
+          <DialogHeader><DialogTitle>Edit marketplace posting</DialogTitle></DialogHeader>
+          <div className="space-y-3">
+            <PostingFormFields form={editForm} setForm={setEditForm} testidPrefix="mp-edit" />
+            <Button data-testid="mp-edit-save" onClick={saveEdit} disabled={saving || !editForm.title.trim() || !editForm.description.trim()} className="max-md:w-full max-md:min-h-[44px] bg-blue-600 hover:bg-blue-700">{saving ? "Saving…" : "Save"}</Button>
+          </div>
+        </DialogContent>
+      </Dialog>
 
       {/* Respond dialog */}
       <Dialog open={!!respondOpen} onOpenChange={(o) => !o && setRespondOpen(null)}>

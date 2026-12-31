@@ -1362,12 +1362,15 @@ async def update_safety_event(
         tenant_filter(ctx["tenant_id"], {"id": event_id}), {"_id": 0},
     )
     if not before:
-        raise HTTPException(404, "Safety event not found")
+        raise HTTPException(404, "This safety event could not be found.")
     # A read-only role may not file this on a daily report (403 role_read_only).
     await ensure_can_write_field_record(ctx, before, payload)
     raw = payload.model_dump(mode="json", exclude_unset=True)
     edit_reason = raw.pop("edit_reason", None)
     updates = {k: v for k, v in raw.items() if v is not None}
+    # 12/31/2026 round 5: the Date box; a record on a daily report keeps its date.
+    from services.generic_edit_rules import check_date_edit
+    await check_date_edit(ctx, before, updates, db=db)
     if not updates and not edit_reason:
         return SafetyEvent(**_enrich_safety_for_read(before))
     from services.edit_permissions import (
@@ -1563,7 +1566,7 @@ async def record_qc_rework_outcome(
         tenant_filter(ctx["tenant_id"], {"id": qc_id}), {"_id": 0},
     )
     if not qc:
-        raise HTTPException(404, "QC issue not found")
+        raise HTTPException(404, "This quality issue could not be found.")
     # A read-only role may not file this on a daily report (403 role_read_only).
     await ensure_can_write_field_record(ctx, qc, payload)
     if qc.get("severity") != "rework_required":
@@ -1621,12 +1624,15 @@ async def update_qc_issue(
         tenant_filter(ctx["tenant_id"], {"id": qc_id}), {"_id": 0},
     )
     if not before:
-        raise HTTPException(404, "QC issue not found")
+        raise HTTPException(404, "This quality issue could not be found.")
     # A read-only role may not file this on a daily report (403 role_read_only).
     await ensure_can_write_field_record(ctx, before, payload)
     raw = payload.model_dump(mode="json", exclude_unset=True)
     edit_reason = raw.pop("edit_reason", None)
     updates = {k: v for k, v in raw.items() if v is not None}
+    # 12/31/2026 round 5: the Date box; a record on a daily report keeps its date.
+    from services.generic_edit_rules import check_date_edit
+    await check_date_edit(ctx, before, updates, db=db)
     if not updates and not edit_reason:
         return QcIssue(**before)
     from services.edit_permissions import (

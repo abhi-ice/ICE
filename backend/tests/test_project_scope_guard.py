@@ -66,6 +66,8 @@ HANDLER_HELPERS = (
     "_check_linked_records",      # field events, docs
     "_project_or_404",            # schedule review
     "_spec_section_scope",        # iter5 search
+    "load_changeable_record",     # knowledge base / marketplace edit and delete
+    "_changeable_posting",        # marketplace posting edit and remove
 )
 _HELPER_RE = re.compile(r"\b(" + "|".join(map(re.escape, HANDLER_HELPERS)) + r")\s*\(")
 

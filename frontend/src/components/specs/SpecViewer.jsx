@@ -11,6 +11,10 @@ import useEscapeToClose from "../../lib/useEscapeToClose";
 
 pdfjs.GlobalWorkerOptions.workerSrc = `https://cdnjs.cloudflare.com/ajax/libs/pdf.js/${pdfjs.version}/pdf.worker.min.js`;
 
+// The page-number box: about four digits wide on every screen size, and it
+// never grows or shrinks with the header.
+export const PAGE_BOX_STYLE = { width: "3rem", minWidth: "3rem", maxWidth: "3rem", flex: "0 0 auto", padding: "2px 4px" };
+
 export default function SpecViewer({ spec, onClose }) {
   const [numPages, setNumPages] = useState(spec?.pdf_page_count || 0);
   const [page, setPage] = useState(1);
@@ -75,7 +79,7 @@ export default function SpecViewer({ spec, onClose }) {
       <div className="m-auto rounded-lg shadow-2xl flex flex-col w-[min(95vw,1100px)] h-[92vh]"
         style={{ background: "var(--v4-bg-surface)", border: "1px solid var(--v4-border)" }}>
         {/* header */}
-        <div className="h-12 flex items-center gap-2 px-3 flex-wrap"
+        <div className="min-h-12 py-1 flex items-center gap-2 px-3 flex-wrap"
           style={{ borderBottom: "1px solid var(--v4-border)" }}>
           <span className="text-sm font-semibold truncate max-w-[40%]" style={{ color: "var(--v4-fg-primary)" }}>
             {spec?.name}
@@ -101,9 +105,16 @@ export default function SpecViewer({ spec, onClose }) {
               onChange={(e) => setPageInput(e.target.value.replace(/[^0-9]/g, ""))}
               onKeyDown={(e) => { if (e.key === "Enter") goto(parseInt(pageInput || "1", 10)); }}
               onBlur={() => goto(parseInt(pageInput || "1", 10))}
-              className="w-10 h-7 text-center text-xs rounded dr-mp-input"
+              inputMode="numeric"
+              aria-label="Page number"
+              className="h-7 text-center text-xs rounded dr-mp-input"
+              // A small fixed box: the shared .dr-mp-input sets width: 100%,
+              // which stretched this box across the header (regression
+              // 12/31/2026). Inline width wins over that class rule.
+              style={PAGE_BOX_STYLE}
             />
-            <span className="text-xs tabular-nums" style={{ color: "var(--v4-fg-faint)" }}>/ {numPages || "?"}</span>
+            <span data-testid="spec-viewer-page-total" className="text-xs tabular-nums whitespace-nowrap shrink-0"
+              style={{ color: "var(--v4-fg-faint)" }}>/ {numPages || "?"}</span>
             <button onClick={() => goto(page + 1)} className="sviewer-btn" title="Next page">
               <ChevronRight className="h-4 w-4" />
             </button>

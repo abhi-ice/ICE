@@ -134,7 +134,7 @@ export default function ActivityNoteField({ value, onSave, onKeep, draftKey, dis
         onBlur={() => commit()}
       />
       <div data-testid={`${testid}-state`} style={{ fontSize: 11, minHeight: 14, marginTop: 2, color: state === "error" ? "#f87171" : "#34d399" }}>
-        {state === "saving" ? "Saving…" : state === "saved" ? "Note saved" : state === "error" ? "Not saved yet — kept on this device, tap outside to retry" : ""}
+        {state === "saving" ? "Saving…" : state === "saved" ? "Note saved" : state === "error" ? "Not saved yet — kept on this device. Leave the note box to try again." : ""}
       </div>
     </div>
   );

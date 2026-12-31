@@ -33,6 +33,7 @@ from services.project_scope import require_project
 # admin or a project manager; a submitted report is deleted only by an admin
 # or project manager. See services/edit_permissions.py.
 from services.edit_permissions import ensure_can_change_draft, ensure_can_delete_report
+from services.edit_permissions import LOCKED_DELETE_FORBIDDEN, NotReportAuthorError
 
 logger = logging.getLogger("ice_schedule_ops.dr")
 
@@ -565,7 +566,15 @@ async def delete_daily_report(daily_report_id: str, reason: Optional[str] = None
     # Ownership first: a submitted/approved report is deleted only by an
     # admin or project manager (with a reason, below); a draft also by the
     # person who started it.
-    ensure_can_delete_report(ctx, before)
+    try:
+        ensure_can_delete_report(ctx, before)
+    except NotReportAuthorError as exc:
+        # The refusal names the report's own status (regression 12/31/2026
+        # round 5: an approved report was called "submitted").
+        if before.get("status") == "approved" and exc.detail == LOCKED_DELETE_FORBIDDEN:
+            raise NotReportAuthorError(
+                "Only an admin or project manager can delete an approved report.")
+        raise
     reason = (reason or "").strip()
     if before.get("status") != "draft" and len(reason) < EDIT_REASON_MIN_LEN:
         raise HTTPException(

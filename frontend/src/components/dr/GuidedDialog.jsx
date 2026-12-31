@@ -512,7 +512,7 @@ function FlowRunner({ flow, fromChooser, onClose, closeReq }) {
         {onSum ? (
           <>
             <div className="gq">Does this look right?</div>
-            <div className="ggloss">Check the answers — tap Edit to change one.</div>
+            <div className="ggloss">Check the answers. Use Edit to change one.</div>
             <div className="sumwrap">{summaryRows()}</div>
           </>
         ) : (

@@ -12,7 +12,7 @@ import { getUser } from "../lib/auth";
 import { formatDateDisplay, formatDateTimeDisplay } from "../lib/dateUtil";
 import { confirmAction } from "../lib/confirmAction";
 import BackButton from "../components/BackButton";
-import RecordNotFound, { RECORD_NOT_FOUND_TEXT } from "../lib/recordNotFound";
+import RecordNotFound, { toastLoadFailure } from "../lib/recordNotFound";
 import { roleOf } from "../lib/rolePermissions";
 
 // Mirrors the server download rule (backend tia_router _can_download):
@@ -74,12 +74,7 @@ export default function TIAGenerationDetail() {
         // Not found: the page itself says so in plain words (RecordNotFound
         // below), so no pop-up with the server's wording (regression
         // 12/31/2026: "TIA generation not found").
-        if (e.response?.status === 404) {
-          if (doc) toast.error(RECORD_NOT_FOUND_TEXT);
-          return;
-        }
-        const d = e.response?.data?.detail;
-        toast.error(typeof d === "string" && d ? d : "Could not load this time impact analysis.");
+        toastLoadFailure(e, !!doc);
       })
       .finally(() => setLoading(false));
   };

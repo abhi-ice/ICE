@@ -28,8 +28,9 @@ def invalidate_index(tenant_id: str) -> None:
 async def _rebuild(tenant_id: str) -> dict:
     from sklearn.feature_extraction.text import TfidfVectorizer
     db = get_db()
+    # Deleted entries (soft delete, 12/31/2026) are never searched.
     rows = await db.kb_entries.find(
-        tenant_filter(tenant_id), {"_id": 0},
+        tenant_filter(tenant_id, {"deleted_at": None}), {"_id": 0},
     ).to_list(2000)
     if not rows:
         return {"vectorizer": None, "matrix": None, "rows": []}

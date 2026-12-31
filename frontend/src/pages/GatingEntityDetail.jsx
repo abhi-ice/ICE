@@ -6,10 +6,9 @@
 import { useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import BackButton from "../components/BackButton";
-import RecordNotFound from "../lib/recordNotFound";
+import RecordNotFound, { toastLoadFailure } from "../lib/recordNotFound";
 import { ChevronLeft, AlertTriangle, Clock, FileText, Calendar } from "lucide-react";
 import api from "../lib/api";
-import { toast } from "../components/ui/sonner";
 // CPM Part G (2026-05-15) -- submitted_at, target_response_at,
 // report_date, projected_finish_date displayed MM/DD/YYYY via the
 // lib/dateUtil chokepoint.
@@ -34,7 +33,7 @@ export default function GatingEntityDetail() {
       setLoadFailed(false);
     } catch (e) {
       setLoadFailed(true);
-      toast.error(e.response?.data?.detail || "Load failed");
+      toastLoadFailure(e, !!data);
     }
   };
   useEffect(() => { refresh(); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [id]);
