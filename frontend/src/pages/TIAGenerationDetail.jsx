@@ -9,7 +9,7 @@ import { toast } from "../components/ui/sonner";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "../components/ui/dialog";
 import { getUser } from "../lib/auth";
 // CPM Part G (2026-05-15) -- date_range columns rendered MM/DD/YYYY.
-import { formatDateDisplay } from "../lib/dateUtil";
+import { formatDateDisplay, formatDateTimeDisplay } from "../lib/dateUtil";
 import { confirmAction } from "../lib/confirmAction";
 import BackButton from "../components/BackButton";
 import RecordNotFound from "../lib/recordNotFound";
@@ -164,7 +164,7 @@ export default function TIAGenerationDetail() {
 
       {!privileged && doc.privilege_unflagged_at && (
         <div className="bg-slate-50 border-l-4 border-slate-400 p-3 rounded mb-4 text-xs text-slate-600">
-          Privilege unflagged on <strong>{new Date(doc.privilege_unflagged_at).toLocaleString()}</strong>
+          Privilege unflagged on <strong>{formatDateTimeDisplay(doc.privilege_unflagged_at)}</strong>
           {doc.privilege_unflagged_by && <> by <strong>{personName(doc, doc.privilege_unflagged_by)}</strong></>}
           {doc.privilege_unflag_reason && <>. Reason: <em>"{doc.privilege_unflag_reason}"</em></>}
         </div>
@@ -200,7 +200,7 @@ export default function TIAGenerationDetail() {
       </Dialog>
 
       <div className="bg-white border border-slate-200 rounded p-4 mb-4 space-y-2 text-sm">
-        <div><span className="text-slate-500 text-xs">Generated:</span> {new Date(doc.generated_at).toLocaleString()}</div>
+        <div><span className="text-slate-500 text-xs">Generated:</span> {formatDateTimeDisplay(doc.generated_at)}</div>
         <div><span className="text-slate-500 text-xs">Date range:</span> {formatDateDisplay(doc.date_range_start)} → {formatDateDisplay(doc.date_range_end)}</div>
         <div><span className="text-slate-500 text-xs">Status:</span> {doc.status}</div>
         {doc.error && <div className="text-rose-600 text-xs">{doc.error}</div>}
@@ -267,7 +267,7 @@ export default function TIAGenerationDetail() {
             <tbody>
               {(doc.download_log || []).slice().reverse().map((d, i) => (
                 <tr key={i} data-testid={`download-log-${i}`}>
-                  <td className="p-1">{new Date(d.downloaded_at).toLocaleString()}</td>
+                  <td className="p-1">{formatDateTimeDisplay(d.downloaded_at)}</td>
                   <td className="p-1">{tiaDownloadFormatLabel(d.format)}</td>
                   <td className="p-1 text-xs">{personName(doc, d.downloaded_by_user_id)}</td>
                   <td className="p-1">{d.privilege_state_at_download ? "privileged" : "open"}</td>

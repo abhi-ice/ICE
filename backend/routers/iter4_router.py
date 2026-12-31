@@ -49,7 +49,15 @@ async def patch_voice_annotation(
     annotation_id: str, payload: VoiceLinkUpdate, ctx: dict = Depends(require_tenant),
 ):
     db = get_db()
-    updates = {k: v for k, v in payload.model_dump(mode="json").items() if v is not None}
+    sent = payload.model_dump(mode="json", exclude_unset=True)
+    updates = {k: v for k, v in sent.items() if v is not None}
+    # Sending null for the link takes the note off what it was linked to
+    # (12/31/2026; before, nulls were dropped and a link to a deleted
+    # report could not be cleared). Type and id are cleared together.
+    if any(k in sent and sent[k] is None for k in ("linked_entity_type", "linked_entity_id")) \
+            and not updates.get("linked_entity_id"):
+        updates["linked_entity_type"] = None
+        updates["linked_entity_id"] = None
     edit_reason = updates.pop("edit_reason", None)
     if not updates:
         raise HTTPException(400, "No fields")

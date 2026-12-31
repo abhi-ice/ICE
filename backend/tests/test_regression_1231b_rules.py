@@ -286,6 +286,25 @@ def test_giving_a_project_to_a_record_with_none_is_not_a_move():
 
 
 @needs_db
+def test_super_cannot_clear_a_project_to_move_in_two_saves():
+    async def body(db, t):
+        rb3 = await _project(db, t)
+        await db.delays.insert_one({"id": "dl-two", "tenant_id": t, "project_id": rb3,
+                                    "description": "REGTEST two saves", "status": "open",
+                                    "reported_by": "u-super1", "created_by": "u-super1"})
+        super1 = _ctx(t, "super", "u-super1")
+        with pytest.raises(HTTPException) as e:
+            await crud_patch("delays", "dl-two", {"project_id": None}, BackgroundTasks(), super1)
+        assert e.value.status_code == 403
+        assert (await db.delays.find_one({"id": "dl-two"}))["project_id"] == rb3
+        # A manager may still take an unfiled record off its project.
+        doc = await crud_patch("delays", "dl-two", {"project_id": None}, BackgroundTasks(),
+                               _ctx(t, "admin", "u-admin"))
+        assert doc.get("project_id") in (None, "")
+    _run(body)
+
+
+@needs_db
 def test_project_of_another_company_is_still_dropped_quietly():
     async def body(db, t):
         rb3 = await _project(db, t)

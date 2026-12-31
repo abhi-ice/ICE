@@ -62,47 +62,68 @@ def _crew_code_partial_filter() -> dict:
 
 
 async def ensure_crew_code_index(db, logger=None) -> str:
-    """Crew codes are unique per company among crews that are not deleted
-    (regression 12/31/2026 round 2). Runs on every start and is safe to
-    repeat: it replaces the older unique index over all crews (which made a
-    deleted crew's code unusable) with a partial one that leaves removed
-    crews out. Stored crews are not changed. If the database refuses the
+    return await ensure_live_unique_index(db.crews, CREW_CODE_INDEX_KEYS,
+                                          CREW_CODE_INDEX_NAME, logger)
+
+
+EQUIPMENT_TAG_INDEX_KEYS = [("tenant_id", 1), ("asset_tag", 1)]
+EQUIPMENT_TAG_INDEX_NAME = "tenant_id_1_asset_tag_1_not_removed"
+
+
+async def ensure_equipment_tag_index(db, logger=None) -> str:
+    """Asset tags are unique per company among equipment that is not
+    deleted, so a deleted machine's tag can be used again (12/31/2026)."""
+    return await ensure_live_unique_index(db.equipment, EQUIPMENT_TAG_INDEX_KEYS,
+                                          EQUIPMENT_TAG_INDEX_NAME, logger)
+
+
+def _not_removed() -> dict:
+    return {"status": {"$nin": list(CREW_REMOVED_STATUSES)}}
+
+
+async def ensure_live_unique_index(coll, keys, index_name, logger=None) -> str:
+    """Keep a code unique per company among records that are not deleted
+    (crew codes: regression 12/31/2026 round 2; equipment asset tags: 12/31).
+    Runs on every start and is safe to repeat: it replaces an older unique
+    index over all records (which made a deleted record's code unusable)
+    with a partial one that leaves removed records out. Stored records are
+    not changed. If the database refuses the
     partial index, the older index is put back so codes stay unique.
     Returns what it did: "ok", "created", "replaced" or "kept_old"."""
     import logging
     log = logger or logging.getLogger(__name__)
     want = _crew_code_partial_filter()
     try:
-        existing = await db.crews.index_information()
+        existing = await coll.index_information()
     except Exception as exc:
-        log.error("Crew code index check failed: %s", exc)
+        log.error("Unique index %s check failed: %s", index_name, exc)
         return "kept_old"
     old_names = []
     for name, info in existing.items():
-        if [tuple(k) for k in info.get("key", [])] != [tuple(k) for k in CREW_CODE_INDEX_KEYS]:
+        if [tuple(k) for k in info.get("key", [])] != [tuple(k) for k in keys]:
             continue
         if not info.get("unique"):
             continue
-        if info.get("partialFilterExpression") == want and name == CREW_CODE_INDEX_NAME:
+        if info.get("partialFilterExpression") == want and name == index_name:
             return "ok"
         old_names.append(name)
     for name in old_names:
         try:
-            await db.crews.drop_index(name)
+            await coll.drop_index(name)
         except Exception as exc:
-            log.error("Crew code index: could not drop %s: %s", name, exc)
+            log.error("Unique index %s: could not drop %s: %s", index_name, name, exc)
             return "kept_old"
     try:
-        await db.crews.create_index(
-            CREW_CODE_INDEX_KEYS, unique=True, name=CREW_CODE_INDEX_NAME,
+        await coll.create_index(
+            keys, unique=True, name=index_name,
             partialFilterExpression=want)
     except Exception as exc:
-        log.error("Crew code index: partial index refused (%s); keeping the "
-                  "unique index over all crews", exc)
+        log.error("Unique index %s: partial index refused (%s); keeping the "
+                  "unique index over all records", index_name, exc)
         try:
-            await db.crews.create_index(CREW_CODE_INDEX_KEYS, unique=True)
+            await coll.create_index(keys, unique=True)
         except Exception as exc2:
-            log.error("Crew code index: could not restore the old index: %s", exc2)
+            log.error("Unique index %s: could not restore the old index: %s", index_name, exc2)
         return "kept_old"
     return "replaced" if old_names else "created"
 
@@ -138,9 +159,12 @@ async def create_crew(payload: CrewCreate, bg: BackgroundTasks,
 
 # project-scope: tenant-level (company crews, equipment, people, certifications)
 @router.get("/crews", response_model=list[Crew])
-async def list_crews(ctx: dict = Depends(require_tenant)):
+async def list_crews(include_removed: bool = False, ctx: dict = Depends(require_tenant)):
     db = get_db()
-    docs = await db.crews.find(tenant_filter(ctx["tenant_id"]), {"_id": 0}).sort("name", 1).to_list(500)
+    # Deleted crews are left out unless asked for (12/31/2026), e.g. to show
+    # the name of a crew an older task still points at.
+    q = {} if include_removed else _not_removed()
+    docs = await db.crews.find(tenant_filter(ctx["tenant_id"], q), {"_id": 0}).sort("name", 1).to_list(500)
     return [Crew(**d) for d in docs]
 
 
@@ -151,19 +175,24 @@ async def create_equipment(payload: EquipmentCreate, ctx: dict = Depends(require
     # The read-only viewer changes nothing (2026-11-30).
     ensure_not_read_only(ctx, "Your role can view these records but not change them.")
     db = get_db()
-    if await db.equipment.find_one(tenant_filter(ctx["tenant_id"], {"asset_tag": payload.asset_tag}), {"_id": 0}):
+    # A deleted machine's tag can be used again (12/31/2026).
+    if await db.equipment.find_one(tenant_filter(ctx["tenant_id"], {"asset_tag": payload.asset_tag, **_not_removed()}), {"_id": 0, "id": 1}):
         raise HTTPException(409, "Asset tag already exists")
     doc = payload.model_dump(mode="json")
     doc.update({"id": gen_id(), "tenant_id": ctx["tenant_id"], "status": "available", "created_at": utc_now().isoformat()})
-    await db.equipment.insert_one(doc.copy())
+    try:
+        await db.equipment.insert_one(doc.copy())
+    except DuplicateKeyError:
+        raise HTTPException(409, "Asset tag already exists")
     return Equipment(**doc)
 
 
 # project-scope: tenant-level (company crews, equipment, people, certifications)
 @router.get("/equipment", response_model=list[Equipment])
-async def list_equipment(ctx: dict = Depends(require_tenant)):
+async def list_equipment(include_removed: bool = False, ctx: dict = Depends(require_tenant)):
     db = get_db()
-    docs = await db.equipment.find(tenant_filter(ctx["tenant_id"]), {"_id": 0}).sort("asset_tag", 1).to_list(500)
+    q = {} if include_removed else _not_removed()
+    docs = await db.equipment.find(tenant_filter(ctx["tenant_id"], q), {"_id": 0}).sort("asset_tag", 1).to_list(500)
     return [Equipment(**d) for d in docs]
 
 

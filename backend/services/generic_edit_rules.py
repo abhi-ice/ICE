@@ -255,6 +255,9 @@ def report_link_changes(before: Optional[dict], fields: dict) -> dict:
             if k in fields and _norm(fields[k]) != _norm(before.get(k))}
 
 
+CLEARED_PROJECT = "__cleared__"
+
+
 async def _project_move_target(ctx: dict, before: Optional[dict], fields: dict,
                                db) -> Optional[str]:
     """The project the edit moves the record to, or None when project_id is
@@ -263,7 +266,12 @@ async def _project_move_target(ctx: dict, before: Optional[dict], fields: dict,
     if "project_id" not in fields:
         return None
     new = _norm(fields.get("project_id"))
-    if new is None or not isinstance(new, str) or new == _norm((before or {}).get("project_id")):
+    old = _norm((before or {}).get("project_id"))
+    if new is None and old:
+        # Taking a record off its project is a move too (12/31/2026: else a
+        # superintendent could clear the project, then give it a new one).
+        return CLEARED_PROJECT
+    if new is None or not isinstance(new, str) or new == old:
         return None
     found = await db.projects.find_one(
         tenant_filter(ctx["tenant_id"], {"id": new}), {"_id": 0, "id": 1})

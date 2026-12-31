@@ -25,6 +25,8 @@ import { Button } from "../components/ui/button";
 import { toast } from "../components/ui/sonner";
 import FieldLabel from "../components/forms/FieldLabel";
 
+const CREW_REMOVED = new Set(["archived", "deleted", "removed", "void", "voided"]);
+
 // N1 (2026-05-18) -- the AI-assigned work_category (Feature F1) shown
 // as a small muted badge on the activity-code sub-line of the Tasks
 // page name cell. DISPLAY ONLY -- F1 still computes / stores the field.
@@ -231,7 +233,9 @@ export default function Tasks() {
   useEffect(() => {
     if (!activeId) return;
     load();
-    api.get("/crews").then(({ data }) => setCrews(data));
+    // Deleted crews are fetched too, so a task that still points at one
+    // shows its name; the picker only offers them for that task.
+    api.get("/crews", { params: { include_removed: true } }).then(({ data }) => setCrews(Array.isArray(data) ? data : []));
     api.get(`/projects/${activeId}/locations`).then(({ data }) => setLocs(data));
     /* eslint-disable-next-line react-hooks/exhaustive-deps */
   }, [activeId]);
@@ -677,7 +681,7 @@ export default function Tasks() {
                   <label className="field-label">Crew</label>
                   <select value={form.crew_id || ""} onChange={(e) => setForm({ ...form, crew_id: e.target.value })} className="w-full h-9 px-2 rounded border border-slate-200 text-sm">
                     <option value="">None</option>
-                    {crews.map((c) => <option key={c.id} value={c.id}>{c.name} ({c.trade})</option>)}
+                    {crews.filter((c) => !CREW_REMOVED.has(String(c.status || "").toLowerCase()) || c.id === form.crew_id).map((c) => <option key={c.id} value={c.id}>{c.name} ({c.trade}){CREW_REMOVED.has(String(c.status || "").toLowerCase()) ? " (deleted)" : ""}</option>)}
                   </select>
                 </div>
                 <div>
