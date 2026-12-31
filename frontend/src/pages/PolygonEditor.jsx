@@ -10,6 +10,7 @@ import { useProjects } from "../lib/projects";
 import { Button } from "../components/ui/button";
 import { toast } from "../components/ui/sonner";
 import { useRolePermissions } from "../lib/rolePermissions";
+import { aiReason } from "../lib/aiReason";
 
 pdfjs.GlobalWorkerOptions.workerSrc = `https://cdnjs.cloudflare.com/ajax/libs/pdf.js/${pdfjs.version}/pdf.worker.min.js`;
 
@@ -152,7 +153,7 @@ export default function PolygonEditor() {
           <Button data-testid="pe-clear" onClick={clear} variant="outline" disabled={!points.length} className="gap-1"><Trash2 className="h-4 w-4" /> Clear</Button>
           <Button data-testid="pe-suggest" onClick={async () => {
             if (!revisionId || !selectedLoc) { toast.error("Pick revision + location first"); return; }
-            toast.info("Asking Claude vision to identify the room polygon…");
+            toast.info("Looking at the drawing to find this room…");
             try {
               const { data } = await api.post("/spatial/suggest-polygon", {
                 drawing_revision_id: revisionId, page, location_id: selectedLoc,
@@ -165,21 +166,27 @@ export default function PolygonEditor() {
                 const cleaned = (last[0] === first[0] && last[1] === first[1]) ? pts.slice(0, -1) : pts;
                 setPoints(cleaned);
                 toast.success(`Got ${cleaned.length} points — review & save`);
-              } else { toast.error("Could not parse a polygon"); }
-            } catch (e) { toast.error(e.response?.data?.detail || "Suggestion failed"); }
+              } else { toast.error("No room outline was found on this drawing. Draw it by hand."); }
+            } catch (e) {
+              toast.error(aiReason(e, "The room could not be suggested. Draw it by hand, or try again.",
+                "AI room suggestions aren't available right now. Draw the room by hand, or try again later."));
+            }
           }} variant="outline" disabled={!revisionId || !selectedLoc} className="gap-1">
             <Wand2 className="h-4 w-4" /> Suggest this room
           </Button>
           {perms.isManager && (<Button data-testid="pe-detect-all" onClick={async () => {
             if (!revisionId || !floorId) { toast.error("Pick floor + drawing first"); return; }
-            toast.info("Claude is reading the plan to identify every room…");
+            toast.info("Reading the plan to find every room…");
             try {
               const { data } = await api.post("/spatial/auto-detect-rooms", {
                 drawing_revision_id: revisionId, floor_id: floorId, page, create_locations: true,
               });
               toast.success(`Detected ${data.detected_count} rooms — created ${data.created_count} new locations`);
               api.get(`/projects/${activeId}/locations?floor_id=${floorId}`).then(({ data }) => setLocations(data));
-            } catch (e) { toast.error(e.response?.data?.detail || "Auto-detect failed"); }
+            } catch (e) {
+              toast.error(aiReason(e, "Rooms could not be detected. Try again.",
+                "AI room detection isn't available right now. Try again later."));
+            }
           }} disabled={!revisionId || !floorId} className="bg-violet-600 hover:bg-violet-700 gap-1">
             <Wand2 className="h-4 w-4" /> AI detect all rooms
           </Button>)}

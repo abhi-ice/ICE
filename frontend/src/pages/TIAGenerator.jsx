@@ -147,7 +147,7 @@ export default function TIAGenerator() {
       <div className="bg-amber-50 border border-amber-200 rounded p-3 mb-4 text-xs text-slate-700 flex gap-2">
         <ShieldAlert className="h-4 w-4 text-amber-600 flex-shrink-0" />
         <div>
-          <strong>Counsel privileged work product (default).</strong> Generated TIA documents are flagged privileged and access-restricted.
+          <strong>Counsel privileged work product (default).</strong> Generated time impact analysis documents are flagged privileged and access-restricted.
           An admin can unflag from the generation detail to allow broader distribution.
         </div>
       </div>

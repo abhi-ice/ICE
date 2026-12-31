@@ -95,6 +95,12 @@ async def voice_annotate(
     locked_change = await _enforce_report_note_rules(
         ctx, linked_entity_type, linked_entity_id, add_reason)
 
+    # Only a real sound recording is kept (regression 12/31/2026: an HTML
+    # page was accepted as a voice note). The file's own bytes are checked,
+    # not only the type the browser declared.
+    from services.audio_check import ensure_audio
+    ensure_audio(audio_bytes, file.filename)
+
     if kind == "voice_note":
         # v7 guided DR flow (2026-07-05) — voice-note-as-RECORD (spec D).
         # Stores the audio + a plain annotation row and returns early:

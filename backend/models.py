@@ -20,14 +20,28 @@ def utc_now() -> datetime:
     return datetime.now(timezone.utc)
 
 
+# Longest free text any create / update form takes unless the field says
+# otherwise (see LongText below for the history).
+LONG_TEXT_MAX = 20_000
+
+
 class StrictModel(BaseModel):
     """Base for all create/update payloads. Rejects extra fields.
 
     allow_inf_nan=False (regression 12/08/2026 #1, #50): Python's JSON
     reader accepts NaN and Infinity, and a stored NaN broke every page that
-    returned it. Every number field now answers 422 for them instead."""
+    returned it. Every number field now answers 422 for them instead.
+
+    str_max_length=LONG_TEXT_MAX (regression 12/31/2026 round 3): every
+    text a request sends is at most 20,000 characters unless its field
+    sets its own limit (ShortText 1,000 for titles and names, or a larger
+    named type such as KnowledgeBaseBodyText). Before this, submittals,
+    drawings, specifications, knowledge base entries and project settings
+    took text of any length. Only requests use these models; the stored
+    record models (ReadModel) stay uncapped so older records still load."""
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True,
-                              allow_inf_nan=False)
+                              allow_inf_nan=False,
+                              str_max_length=LONG_TEXT_MAX)
 
 
 class ReadModel(BaseModel):
@@ -61,7 +75,8 @@ ContractDays = Annotated[int, Field(ge=0, le=DAYS_MAX)]
 # a live daily report was 248 characters, so 20,000 leaves plenty of room.
 # The 422 reads "The notes is too long (at most 20,000 characters)."-style
 # wording from services/validation_messages.py.
-LONG_TEXT_MAX = 20_000
+# (LONG_TEXT_MAX = 20,000 is set above StrictModel, which applies it to
+# every request text field without its own limit.)
 LongText = Annotated[str, Field(max_length=LONG_TEXT_MAX)]
 # Short typed text: titles, subjects, names, vendors, parties, codes
 # (regression 12/31/2026 round 2: an RFI subject, delivery vendor, field
@@ -71,6 +86,15 @@ LongText = Annotated[str, Field(max_length=LONG_TEXT_MAX)]
 # record models stay uncapped so older records still load.
 SHORT_TEXT_MAX = 1_000
 ShortText = Annotated[str, Field(max_length=SHORT_TEXT_MAX)]
+# Knowledge base entry bodies and AI-written reports may hold a whole
+# pasted document (regression 12/31/2026 round 3: a 100,000-character
+# body was accepted with no limit at all). 200,000 characters is roughly
+# 60 printed pages; the search indexer still reads at most 60,000
+# characters of any one record (services/search/chunkers/field.py), so a
+# long body cannot run the server out of memory.
+DOCUMENT_TEXT_MAX = 200_000
+KnowledgeBaseBodyText = Annotated[str, Field(max_length=DOCUMENT_TEXT_MAX)]
+DocumentText = KnowledgeBaseBodyText
 
 
 # ============================================================
@@ -250,23 +274,23 @@ SUBMITTAL_DEFAULT_SLA_DAYS = 14
 
 
 class ProjectCreate(StrictModel):
-    name: str
-    contract_number: Optional[str] = None
-    client_name: Optional[str] = None
+    name: ShortText
+    contract_number: Optional[ShortText] = None
+    client_name: Optional[ShortText] = None
     # Feature DR Header Auto-Population (2026-05-20) -- station ID and
     # contractor name surfaced in every Daily Report's auto-populated
     # header. Both optional -- legacy projects render the matching DR
     # header cells blank, no error.
-    station_id: Optional[str] = None
-    contractor_name: Optional[str] = None
-    owner_name: Optional[str] = None
-    project_type: Optional[str] = None
-    naics_code: Optional[str] = None
+    station_id: Optional[ShortText] = None
+    contractor_name: Optional[ShortText] = None
+    owner_name: Optional[ShortText] = None
+    project_type: Optional[ShortText] = None
+    naics_code: Optional[ShortText] = None
     contract_value_usd: Optional[ContractMoney] = None
-    address_line1: Optional[str] = None
-    city: Optional[str] = None
-    state: Optional[str] = None
-    postal_code: Optional[str] = None
+    address_line1: Optional[ShortText] = None
+    city: Optional[ShortText] = None
+    state: Optional[ShortText] = None
+    postal_code: Optional[ShortText] = None
     start_date: Optional[date] = None
     planned_completion_date: Optional[date] = None
     status: ProjectStatus = "planning"
@@ -277,7 +301,7 @@ class ProjectCreate(StrictModel):
     contract_type: ContractType = "lump_sum"
     # Followup-fix 6 (2026-05-07): TIA header inputs. All optional --
     # legacy projects render as null in TIA Section 1 until edited.
-    agency: Optional[str] = None
+    agency: Optional[ShortText] = None
     ntp_date: Optional[date] = None
     original_substantial_completion: Optional[date] = None
     current_substantial_completion: Optional[date] = None
@@ -287,7 +311,7 @@ class ProjectCreate(StrictModel):
     # follows the SITE's clock, not each viewer's device (or the server's
     # UTC clock): "today" for delay/RFI elapsed-day growth and the
     # date-granular server stamps in the impact path are computed here.
-    timezone: str = "America/New_York"
+    timezone: ShortText = "America/New_York"
     # Bucket F Phase 1 (2026-05-08) -- CUI flag + per-project AI gate.
     # is_cui=true blocks photo AI analysis for compliance; ai_enabled
     # is a per-project off switch independent of the tenant-level
@@ -325,23 +349,23 @@ class ProjectCreate(StrictModel):
 
 
 class ProjectUpdate(StrictModel):
-    name: Optional[str] = None
+    name: Optional[ShortText] = None
     status: Optional[ProjectStatus] = None
     contract_value_usd: Optional[ContractMoney] = None
     planned_completion_date: Optional[date] = None
     actual_completion_date: Optional[date] = None
-    contract_number: Optional[str] = None
-    client_name: Optional[str] = None
+    contract_number: Optional[ShortText] = None
+    client_name: Optional[ShortText] = None
     # Feature DR Header Auto-Population (2026-05-20) -- editable in
     # ProjectUpdate so admins can backfill on existing projects.
-    station_id: Optional[str] = None
-    contractor_name: Optional[str] = None
-    address_line1: Optional[str] = None
-    city: Optional[str] = None
-    state: Optional[str] = None
-    postal_code: Optional[str] = None
+    station_id: Optional[ShortText] = None
+    contractor_name: Optional[ShortText] = None
+    address_line1: Optional[ShortText] = None
+    city: Optional[ShortText] = None
+    state: Optional[ShortText] = None
+    postal_code: Optional[ShortText] = None
     # Followup-fix 6 (2026-05-07): editable TIA header inputs.
-    agency: Optional[str] = None
+    agency: Optional[ShortText] = None
     ntp_date: Optional[date] = None
     original_substantial_completion: Optional[date] = None
     current_substantial_completion: Optional[date] = None
@@ -349,7 +373,7 @@ class ProjectUpdate(StrictModel):
     calendar_basis: Optional[CalendarBasis] = None
     # Site timezone (2026-07-03) -- editable IANA name; construction
     # impact math follows the SITE's clock, not each viewer's device.
-    timezone: Optional[str] = None
+    timezone: Optional[ShortText] = None
     # Bucket F Phase 1 -- editable AI gate.
     is_cui: Optional[bool] = None
     ai_enabled: Optional[bool] = None
@@ -615,6 +639,10 @@ class Predecessor(StrictModel):
     type:     FS (Finish-to-Start, default) | SS | FF | SF.
     lag_days: integer calendar days. Negative allowed (lead/overlap).
     """
+    # Also read back inside stored tasks (Task.predecessors), so it keeps
+    # no text limit and older records still load.
+    model_config = ConfigDict(str_max_length=None)
+
     code: str
     type: RelationshipType = "FS"
     lag_days: int = 0
@@ -2311,7 +2339,7 @@ class DelayUpdate(StrictModel):
     resolved_date: Optional[date] = None
     resolved_note: Optional[LongText] = None
     # AI report (set by /generate-ai-report endpoint, not the form)
-    ai_report: Optional[str] = None
+    ai_report: Optional[DocumentText] = None
     # Followup-fix 7 (2026-05-07): editable post-create via Delay detail.
     owner_attribution: Optional[ShortText] = None
     cause_class: Optional[ShortText] = None
@@ -3022,10 +3050,10 @@ class Approval(ReadModel):
 # ---------- Drawings & specs ----------
 class DrawingCreate(StrictModel):
     project_id: str
-    sheet_number: str
-    title: str
-    discipline: Optional[str] = None
-    drawing_set_name: str = "Issued for Construction"
+    sheet_number: ShortText
+    title: ShortText
+    discipline: Optional[ShortText] = None
+    drawing_set_name: ShortText = "Issued for Construction"
 
 
 class Drawing(ReadModel):
@@ -3045,8 +3073,8 @@ class Drawing(ReadModel):
 
 class SpecCreate(StrictModel):
     project_id: str
-    name: str
-    revision_label: Optional[str] = None
+    name: ShortText
+    revision_label: Optional[ShortText] = None
 
 
 class ProjectSpec(ReadModel):

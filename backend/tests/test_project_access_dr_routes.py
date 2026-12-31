@@ -287,7 +287,7 @@ def test_url_writes_get_403_never_404(client, enforced):
         assert r.json()["detail"] == NOT_ASSIGNED, url
     # voice upload to a report on another project
     r = client.post("/api/daily-reports/dr2/voice/transcribe",
-                    files={"audio": ("a.webm", b"123", "audio/webm")}, headers=_h("super1"))
+                    files={"audio": ("a.webm", b"\x1aE\xdf\xa3123", "audio/webm")}, headers=_h("super1"))
     assert r.status_code == 403
 
 
@@ -353,7 +353,7 @@ def test_coordination_create_body_ids(client, db, enforced):
 
 
 def test_voice_note_linked_record(client, db, enforced):
-    files = {"file": ("v.webm", b"123", "audio/webm")}
+    files = {"file": ("v.webm", b"\x1aE\xdf\xa3123", "audio/webm")}
     r = client.post("/api/voice/annotate", files=files,
                     data={"kind": "voice_note", "linked_entity_type": "rfi",
                           "linked_entity_id": "rfi2"}, headers=_h("super1"))

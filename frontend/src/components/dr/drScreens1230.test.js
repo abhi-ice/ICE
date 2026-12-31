@@ -48,7 +48,7 @@ describe("2. a refused photo is named once, by the person's own file name", () =
   const serverText = "\"dr_photo_1798663060249_63fkdj.jpg\" is not a photo. It could not be opened as an image. Pick a JPEG, PNG, WebP, HEIC, AVIF or GIF photo.";
   test("the internal upload name is taken out of the server's reason", () => {
     expect(photoRefusalText(serverText))
-      .toBe("it is not a photo. It could not be opened as an image. Pick a JPEG, PNG, WebP, HEIC, AVIF or GIF photo.");
+      .toBe("it is not a photo. Pick a JPEG, PNG, WebP, HEIC, AVIF or GIF photo.");
     expect(photoRefusalText("\"dr_photo_17_ab.png\" is too large a picture to accept."))
       .toBe("it is too large a picture to accept.");
     expect(photoRefusalText("This file is not a photo.")).toBe("it is not a photo.");
@@ -62,8 +62,8 @@ describe("2. a refused photo is named once, by the person's own file name", () =
   });
   test("phone batch message: one name, the person's own", () => {
     const r = describePhotoBatchResult({ added: 6, failed: [{ name: "regtest_notimage.jpg", reason: serverText }] });
-    expect(r.text).toBe("6 photos added. 1 photo could not be added: regtest_notimage.jpg (it is not a photo. "
-      + "It could not be opened as an image. Pick a JPEG, PNG, WebP, HEIC, AVIF or GIF photo).");
+    expect(r.text).toBe("6 photos added. 1 photo could not be added: regtest_notimage.jpg (it is not a photo). "
+      + "Pick a JPEG, PNG, WebP, HEIC, AVIF or GIF photo.");
     expect(r.text).not.toMatch(/dr_photo_/);
   });
   test("desktop photo dialog cleans the reason the same way", () => {

@@ -18,18 +18,19 @@ from pydantic import BaseModel, Field
 from database import get_db
 from auth import require_tenant, ensure_manager
 from audit import write_audit
-from models import gen_id
+from models import gen_id, ShortText, LongText
 
 router = APIRouter(prefix="", tags=["vendors"])
 
 
 class VendorIn(BaseModel):
+    # Text limits like every other form (regression 12/31/2026 round 3).
     name: str = Field(..., min_length=1, max_length=200)
-    trades: List[str] = Field(default_factory=list)
-    contact_name: Optional[str] = None
-    contact_email: Optional[str] = None
-    contact_phone: Optional[str] = None
-    notes: Optional[str] = None
+    trades: List[ShortText] = Field(default_factory=list)
+    contact_name: Optional[ShortText] = None
+    contact_email: Optional[ShortText] = None
+    contact_phone: Optional[ShortText] = None
+    notes: Optional[LongText] = None
 
 
 class VendorOut(VendorIn):

@@ -29,7 +29,7 @@ from fastapi.responses import JSONResponse
 from pydantic import Field
 
 from database import get_db, tenant_filter
-from models import gen_id, utc_now, StrictModel, ReadModel
+from models import gen_id, utc_now, StrictModel, ReadModel, ShortText, KnowledgeBaseBodyText
 from auth import require_tenant, create_access_token
 from services.project_access import (
     check_project_access, check_record_access, filter_rows, is_enforced,
@@ -458,10 +458,13 @@ async def escrow_summary(ctx: dict = Depends(require_tenant)):
 # 2. Knowledge Base / RAG (past RFIs + work items + lessons)
 # ============================================================
 class KbEntryCreate(StrictModel):
+    # Title 1,000 characters; the body may be a whole pasted document, up
+    # to 200,000 characters (models.KnowledgeBaseBodyText; regression
+    # 12/31/2026 round 3). Tags are short words.
     project_id: Optional[str] = None
-    title: str
-    body: str
-    tags: List[str] = Field(default_factory=list)
+    title: ShortText
+    body: KnowledgeBaseBodyText
+    tags: List[ShortText] = Field(default_factory=list)
     source_kind: Literal["rfi", "work_item", "lesson", "submittal", "manual"] = "manual"
     source_id: Optional[str] = None
 
@@ -810,6 +813,13 @@ async def suggest_polygon(payload: PolygonSuggestRequest, ctx: dict = Depends(re
     # through Pillow's own decompression-bomb check inside pdf2image.)
     if not key_belongs_to_tenant(_key, ctx["tenant_id"]):
         raise HTTPException(404, "File not found")
+    # No AI key: the same plain 422 "ai_unavailable" answer as the other
+    # AI features, before the drawing is read (regression 12/31/2026: the
+    # page showed the library's error naming the key setting).
+    from services.ai_unavailable import (
+        AiUnavailableError, ensure_ai_available, POLYGON_SUGGEST_UNAVAILABLE_MESSAGE,
+    )
+    ensure_ai_available(POLYGON_SUGGEST_UNAVAILABLE_MESSAGE)
     # Worker thread: a slow storage read must not freeze the server.
     pdf_bytes, _ = await aget_object(_key)
     if payload.page < 1:
@@ -861,17 +871,24 @@ async def suggest_polygon(payload: PolygonSuggestRequest, ctx: dict = Depends(re
             file_contents=[ImageContent(image_base64=img_b64)],
         )
         resp = await chat.send_message(msg)
-    except Exception as e:
-        raise HTTPException(502, f"LLM: {e}")
+    except Exception:
+        # The raw library error can name internal settings; log it and
+        # answer plainly instead.
+        logging.getLogger(__name__).exception("suggest-polygon AI call failed")
+        raise AiUnavailableError(POLYGON_SUGGEST_UNAVAILABLE_MESSAGE)
     # Extract JSON array
     cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", str(resp).strip(), flags=re.IGNORECASE | re.MULTILINE)
     try:
         pts = json.loads(cleaned)
     except Exception:
         m = re.search(r"\[\s*\[.+?\]\s*\]", cleaned, re.DOTALL)
-        pts = json.loads(m.group(0)) if m else []
+        try:
+            pts = json.loads(m.group(0)) if m else []
+        except Exception:
+            pts = []
     if not isinstance(pts, list) or not pts:
-        raise HTTPException(502, "Could not parse polygon points")
+        raise HTTPException(
+            422, "The AI did not return a room outline. Draw the room by hand or try again.")
     # Re-scale from rendered (150 dpi) crop to PDF (72 dpi) px
     if crop:
         x0, y0, _w, _h = crop

@@ -96,9 +96,9 @@ describe("dialogResultText", () => {
 describe("failedText", () => {
   test("only network and server failures invite a retry", () => {
     expect(failedText([{ name: "a.jpg", reason: "the connection dropped", retry: true }]))
-      .toBe("a.jpg could not be added (the connection dropped). Press Save to try it again.");
+      .toBe("a.jpg could not be added: the connection dropped. Press Save to try it again.");
     expect(failedText([{ name: "a.jpg", reason: "it was archived in the Photo Tray", retry: false }]))
-      .toBe("a.jpg could not be added (it was archived in the Photo Tray).");
+      .toBe("a.jpg could not be added: it was archived in the Photo Tray.");
   });
   test("names every failed file, first three then 'and N more'", () => {
     const f = ["a", "b", "c", "d", "e"].map((n) => ({ name: `${n}.jpg`, reason: "the file is empty", retry: false }));
@@ -119,7 +119,7 @@ describe("refused files are named once (regression 12/30/2026)", () => {
   test("a reason that quotes the file name is not repeated", () => {
     expect(failedText([{ name: "a.txt", reason: "\"a.txt\" is not a photo. Pick a JPEG, PNG or HEIC picture.", retry: false }],
       { verb: "uploaded", retryHint: "Upload" }))
-      .toBe("a.txt could not be uploaded (it is not a photo. Pick a JPEG, PNG or HEIC picture).");
+      .toBe("a.txt could not be uploaded: it is not a photo. Pick a JPEG, PNG or HEIC picture.");
   });
   test("a list of refused files names each file once", () => {
     const t = failedText([

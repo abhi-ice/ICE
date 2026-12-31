@@ -41,6 +41,10 @@ import { formatDateDisplay } from "../lib/dateUtil";
 import PerTaskImpactsInput from "../components/forms/PerTaskImpactsInput";
 // 2026-11-30: approved / closed submittals are never flagged urgent.
 import { isUrgentSubmittal } from "../lib/submittalUrgency";
+import {
+  reviewEventTypeLabel, reviewEventNoteText, submittalStatusLabel,
+  elapsedDaysText, reviewEventWhen,
+} from "../lib/submittalEventText";
 
 const STATUS_OPTIONS = [
   "not_yet_submitted", "submitted", "in_review", "approved",
@@ -226,7 +230,7 @@ function RegisterTab() {
   const submitToAe = async (s) => {
     try {
       await api.post(`/submittals/${s.id}/submit-to-ae`);
-      toast.success(`${s.submittal_number} sent to A/E`);
+      toast.success(`${s.submittal_number} sent to the architect/engineer`);
       load();
     } catch (e) {
       toast.error(e.response?.data?.detail || "Submit failed");
@@ -237,14 +241,14 @@ function RegisterTab() {
     if (s.sla_status === "paused") {
       try {
         await api.post(`/submittals/${s.id}/resume-sla`);
-        toast.success(`${s.submittal_number} SLA resumed`);
+        toast.success(`${s.submittal_number} review clock resumed`);
         load();
       } catch (e) {
         toast.error(e.response?.data?.detail || "Resume failed");
       }
     } else {
       const reason = window.prompt(
-        `Pause SLA on ${s.submittal_number}? Enter reason (5+ chars):`,
+        `Pause the review clock on ${s.submittal_number}? Enter a reason (at least 5 characters):`,
       );
       if (!reason || reason.trim().length < 5) {
         if (reason !== null) toast.error("Reason must be at least 5 characters");
@@ -252,7 +256,7 @@ function RegisterTab() {
       }
       try {
         await api.post(`/submittals/${s.id}/pause-sla`, { reason: reason.trim() });
-        toast.success(`${s.submittal_number} SLA paused`);
+        toast.success(`${s.submittal_number} review clock paused`);
         load();
       } catch (e) {
         toast.error(e.response?.data?.detail || "Pause failed");
@@ -282,7 +286,7 @@ function RegisterTab() {
             value={filterSlaStatus}
             onChange={(e) => setFilterSlaStatus(e.target.value)}
             className="h-8 max-md:min-h-[44px] px-2 rounded border border-slate-200 text-xs bg-white">
-            <option value="">All SLA statuses</option>
+            <option value="">All review deadline statuses</option>
             {Object.keys(SLA_PILL_LABEL).map((k) =>
               <option key={k} value={k}>{SLA_PILL_LABEL[k]}</option>)}
           </select>
@@ -361,7 +365,7 @@ function RegisterTab() {
                   {isAdminOrPm && (
                     <div>
                       <FieldLabel optional className="field-label" title="Admin-only override">
-                        SLA override (days)
+                        Review time override (days)
                       </FieldLabel>
                       <input data-testid="sub-sla-override" type="number" min="1" max="365"
                         value={form.sla_days_override}
@@ -411,7 +415,7 @@ function RegisterTab() {
               <thead><tr>
                 <th>Number</th><th>Title</th><th>Discipline</th><th>Type</th>
                 <th>Rev</th><th>Submitted</th><th>Due</th><th>Aging</th>
-                <th>SLA</th><th>Must approve by</th>
+                <th>Review deadline</th><th>Must approve by</th>
                 <th>Reviewer</th><th>Status</th><th>Actions</th>
               </tr></thead>
               <tbody>
@@ -488,7 +492,7 @@ function RegisterRow({ s, taskById, perms = submittalPermissions(""), onSubmitTo
       </td>
       <td className="text-xs tabular-nums">
         {s.aging_days != null
-          ? <>{s.aging_days}d <span className="text-slate-400">({s.aging_working_days || 0}wd)</span></>
+          ? <span title={elapsedDaysText(s.aging_days, s.aging_working_days)}>{s.aging_days} {Number(s.aging_days) === 1 ? "day" : "days"} <span className="text-slate-400">({s.aging_working_days || 0} working)</span></span>
           : "—"}
       </td>
       <td><SlaPill status={s.sla_status} /></td>
@@ -507,12 +511,12 @@ function RegisterRow({ s, taskById, perms = submittalPermissions(""), onSubmitTo
           ? <code className="text-xs">{String(s.assigned_reviewer_id).slice(0, 8)}</code>
           : "—"}
       </td>
-      <td className="text-xs">{(s.status || "").replace(/_/g, " ")}</td>
+      <td className="text-xs">{submittalStatusLabel(s.status)}</td>
       <td>
         <div className="flex items-center gap-1">
           {perms.canSubmitToAe && s.status === "not_yet_submitted" && (
             <button data-testid={`sub-submit-${s.submittal_number}`}
-              onClick={() => onSubmitToAe(s)} title="Submit to A/E"
+              onClick={() => onSubmitToAe(s)} title="Submit to architect/engineer"
               className="h-6 px-1 rounded bg-blue-600 text-white text-xs hover:bg-blue-700">
               <Send className="h-3 w-3" />
             </button>
@@ -520,7 +524,7 @@ function RegisterRow({ s, taskById, perms = submittalPermissions(""), onSubmitTo
           {perms.canPauseOrAssign && s.submitted_to_ae_at && (
             <button data-testid={`sub-pause-${s.submittal_number}`}
               onClick={() => onPauseResume(s)}
-              title={s.sla_status === "paused" ? "Resume SLA" : "Pause SLA"}
+              title={s.sla_status === "paused" ? "Resume the review clock" : "Pause the review clock"}
               className="h-6 px-1 rounded border border-slate-200 bg-white text-slate-700 text-xs hover:bg-slate-50">
               {s.sla_status === "paused"
                 ? <Play className="h-3 w-3" />
@@ -803,7 +807,7 @@ function EditSubmittalDialog({ submittal, onClose, onSaved, userRole, isAdminOrP
             {isAdminOrPm && (
               <div className="grid grid-cols-1 max-md:grid-cols-2 sm:grid-cols-2 gap-3 p-2 bg-amber-50 border border-amber-200 rounded">
                 <div>
-                  <FieldLabel optional className="field-label text-amber-900">SLA override (days)</FieldLabel>
+                  <FieldLabel optional className="field-label text-amber-900">Review time override (days)</FieldLabel>
                   <input type="number" min="1" max="365"
                     value={form.sla_days_override}
                     onChange={(e) => setForm({ ...form, sla_days_override: e.target.value })}
@@ -869,7 +873,7 @@ function EditSubmittalDialog({ submittal, onClose, onSaved, userRole, isAdminOrP
                 className="w-full h-9 px-2 rounded border border-slate-200 bg-white text-sm">
                 <option value="">Select…</option>
                 {REVIEW_EVENT_TYPES.map((t) =>
-                  <option key={t} value={t}>{t.replace(/_/g, " ")}</option>)}
+                  <option key={t} value={t}>{reviewEventTypeLabel(t)}</option>)}
               </select>
             </div>
             <div>
@@ -917,21 +921,20 @@ function EditSubmittalDialog({ submittal, onClose, onSaved, userRole, isAdminOrP
               <div key={ev.id}
                 className="border border-slate-200 rounded p-2 bg-white">
                 <div className="flex items-center justify-between">
-                  <span className="font-medium">{ev.event_type.replace(/_/g, " ")}</span>
+                  <span className="font-medium">{reviewEventTypeLabel(ev.event_type)}</span>
                   <span className="text-slate-400 font-mono">
-                    {new Date(ev.performed_at).toLocaleString()}
+                    {reviewEventWhen(ev.performed_at)}
                   </span>
                 </div>
                 <div className="text-slate-600 mt-0.5">
-                  {ev.status_before} → {ev.status_after}
+                  {submittalStatusLabel(ev.status_before)} → {submittalStatusLabel(ev.status_after)}
                   {ev.calendar_days_elapsed != null && (
                     <span className="ml-2 text-slate-500">
-                      · Δ {ev.calendar_days_elapsed}d cal /
-                      {" "}{ev.working_days_elapsed ?? 0}wd
+                      · {elapsedDaysText(ev.calendar_days_elapsed, ev.working_days_elapsed)}
                     </span>
                   )}
                 </div>
-                {ev.notes && <div className="text-slate-500 italic mt-0.5">"{ev.notes}"</div>}
+                {ev.notes && <div className="text-slate-500 italic mt-0.5">"{reviewEventNoteText(ev.notes)}"</div>}
               </div>
             ))}
           </div>
@@ -1162,24 +1165,23 @@ function ReviewEventsTab() {
               className="border border-slate-200 rounded p-2 bg-white text-xs">
               <div className="flex items-center gap-2">
                 <code className="font-mono">{ev.submittal_number}</code>
-                <span className="font-medium">{ev.event_type.replace(/_/g, " ")}</span>
+                <span className="font-medium">{reviewEventTypeLabel(ev.event_type)}</span>
                 {ev.event_type === "sla_breached" && (
                   <AlertTriangle className="h-3 w-3 text-rose-600" />
                 )}
                 <span className="ml-auto text-slate-400 font-mono">
-                  {new Date(ev.performed_at).toLocaleString()}
+                  {reviewEventWhen(ev.performed_at)}
                 </span>
               </div>
               <div className="text-slate-600 mt-0.5">
                 {ev.submittal_title}
                 {ev.calendar_days_elapsed != null && (
                   <span className="ml-2 text-slate-500">
-                    · Δ {ev.calendar_days_elapsed}d cal /
-                    {" "}{ev.working_days_elapsed ?? 0}wd
+                    · {elapsedDaysText(ev.calendar_days_elapsed, ev.working_days_elapsed)}
                   </span>
                 )}
               </div>
-              {ev.notes && <div className="text-slate-500 italic mt-0.5">"{ev.notes}"</div>}
+              {ev.notes && <div className="text-slate-500 italic mt-0.5">"{reviewEventNoteText(ev.notes)}"</div>}
             </div>
           ))}
         </div>

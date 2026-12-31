@@ -59,6 +59,10 @@ MITIGATION_UNAVAILABLE_MESSAGE = (
 SCHEDULE_NARRATIVE_UNAVAILABLE_MESSAGE = (
     "The AI schedule-change summary isn't available right now. Try again later."
 )
+POLYGON_SUGGEST_UNAVAILABLE_MESSAGE = (
+    "AI isn't available right now, so the room outline couldn't be "
+    "suggested. Draw the room by hand or try again later."
+)
 
 
 class AiUnavailableError(HTTPException):
@@ -97,6 +101,7 @@ __all__ = [
     "RECOVERY_UNAVAILABLE_MESSAGE",
     "MITIGATION_UNAVAILABLE_MESSAGE",
     "SCHEDULE_NARRATIVE_UNAVAILABLE_MESSAGE",
+    "POLYGON_SUGGEST_UNAVAILABLE_MESSAGE",
     "AiUnavailableError",
     "ai_unavailable_handler",
     "ensure_ai_available",

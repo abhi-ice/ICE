@@ -436,7 +436,7 @@ def test_voice_routes_refuse_a_viewer(client, db, monkeypatch):
                     json={"transcript": "poured the slab, 4 carpenters"}, headers=_h("viewer1"))
     assert r.status_code == 403, r.text[:300]
     r = client.post("/api/daily-reports/drA/voice/transcribe-and-extract",
-                    files={"audio": ("v.webm", b"123", "audio/webm")}, headers=_h("viewer1"))
+                    files={"audio": ("v.webm", b"\x1aE\xdf\xa3123", "audio/webm")}, headers=_h("viewer1"))
     assert r.status_code == 403, r.text[:300]
     assert _snap(db, VOICE_TOUCHED) == before
 
@@ -447,7 +447,7 @@ def test_voice_report_checks_come_before_the_ai_check(client, db, monkeypatch):
     which would keep it on the phone for an AI retry that can't succeed."""
     for k in ("ANTHROPIC_API_KEY", "EMERGENT_LLM_KEY"):
         monkeypatch.delenv(k, raising=False)
-    up = {"audio": ("v.webm", b"123", "audio/webm")}
+    up = {"audio": ("v.webm", b"\x1aE\xdf\xa3123", "audio/webm")}
     r = client.post("/api/daily-reports/nope/voice/transcribe-and-extract", files=up,
                     headers=_h("admin1"))
     assert r.status_code == 404 and r.json().get("code") != "ai_unavailable", r.text[:200]

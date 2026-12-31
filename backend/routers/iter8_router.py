@@ -291,7 +291,8 @@ async def crud_patch(entity: str, id: str, payload: dict,
                 # project is checked by the route-level dependency.
                 await check_project_access(ctx, _pv, write=True)
     if not payload:
-        raise HTTPException(400, "no fields to update")
+        raise HTTPException(
+            400, "Nothing to save: none of the sent changes can be applied here.")
     payload["updated_at"] = utc_now().isoformat()
     payload["updated_by"] = ctx["user"]["id"]
     try:

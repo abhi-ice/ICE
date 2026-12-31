@@ -19,7 +19,7 @@ import { useRolePermissions } from "../lib/rolePermissions";
 const TOPIC_LABELS = {
   tenant_access: "Tenant access",
   building_coordination: "Building coordination",
-  a_e_clarification: "A/E clarification",
+  a_e_clarification: "Architect/engineer clarification",
   owner_direction: "Owner direction",
   sub_coordination: "Sub coordination",
   regulatory: "Regulatory",
@@ -81,7 +81,7 @@ export default function CoordinationEvents() {
       <div className="flex items-center justify-between">
         <div>
           <h1 className="text-2xl font-semibold tracking-tight">Coordination log</h1>
-          <p className="text-sm text-slate-500 page-desc">Every email, call, meeting, and letter that affects schedule or scope. TIA-ready.</p>
+          <p className="text-sm text-slate-500 page-desc">Every email, call, meeting, and letter that affects schedule or scope, kept ready for a time impact analysis.</p>
         </div>
         {perms.canWriteFieldRecords && (
           <CoordinationNewButton projectId={activeId}

@@ -7180,6 +7180,10 @@ function GuidedDrFlow({
           );
         })()}
         {activities.map((r, i) => {
+          // Regression 12/31/2026: unplanned (field-created) activities are
+          // shown once, under "Unplanned work" below, as on the desktop
+          // guided view. Index i stays the activity screen's index.
+          if (isFieldCreatedCode(r.activity_code)) return null;
           const st = flowStatusOf(r);
           // Saved crews plus crews waiting to sync on this phone.
           const actCrew = presenceShown.filter((p) => p.schedule_activity_id && p.schedule_activity_id === r.schedule_activity_id);
@@ -7219,31 +7223,49 @@ function GuidedDrFlow({
         {unplannedRows.length > 0 && (
           <div data-testid="dr-flow-rev-unplanned">
             <div className="dr-flow-rowlbl">Unplanned work</div>
-            {unplannedRows.map((r) => (
-              <div key={r.id} className="dr-flow-rev" style={{ cursor: "default" }}
-                data-testid={`dr-flow-rev-unplanned-${r.id}`}>
-                <div className="dr-flow-rev-top">
-                  <ClipboardList className="h-4 w-4" style={{ color: "#34d399" }} />
-                  <span className="dr-flow-rev-name">{r.activity_description || r.activity_code}</span>
-                  <span className="dr-flow-pill dr-flow-pill-am" style={{ marginLeft: "auto" }}>field</span>
-                </div>
-                {(() => {
-                  // Crews on unplanned work need names too.
-                  const [gap] = namesMissingByCard([{ r }], crewOnActivity);
-                  if (!gap) return null;
-                  const at = activities.indexOf(r);
-                  return (
-                    <div className="dr-flow-rev-chips">
+            {unplannedRows.map((r) => {
+              // The only card for this activity on the review (12/31/2026),
+              // so it carries the same progress, crew, issue and photo
+              // details and the same edit button as a planned card.
+              const at = activities.indexOf(r);
+              const st = flowStatusOf(r);
+              const actCrew = presenceShown.filter((p) => p.schedule_activity_id && p.schedule_activity_id === r.schedule_activity_id);
+              const issuesN = countIssuesForTask(r.schedule_activity_id, { delays, safetyEvents, qcIssues, rfis, deliveries });
+              const photoN = (photos || []).filter((p) => p.daily_report_activity_id === r.id).length;
+              // Crews on unplanned work need names too.
+              const [gap] = namesMissingByCard([{ r }], crewOnActivity);
+              return (
+                <div key={r.id} className="dr-flow-rev" style={{ cursor: "default" }}
+                  data-testid={`dr-flow-rev-unplanned-${r.id}`}>
+                  <div className="dr-flow-rev-top">
+                    <ClipboardList className="h-4 w-4" style={{ color: "#34d399" }} />
+                    <span className="dr-flow-rev-name">{r.activity_description || r.activity_code}</span>
+                    <span className="dr-flow-pill dr-flow-pill-am" style={{ marginLeft: "auto" }}>field</span>
+                    <span className={`dr-flow-pill ${st.cls}`}>{r.pct_complete_end_of_day || 0}%</span>
+                    {at >= 0 && (
+                      <button type="button" className="dr-flow-rev-edit" data-testid={`dr-flow-rev-edit-${at}`}
+                        onClick={() => goActivity(at, { returnToReview: true })} aria-label="Edit activity">
+                        <Pencil className="h-4 w-4" />
+                      </button>
+                    )}
+                  </div>
+                  <div className="dr-flow-rev-chips">
+                    <span className="dr-flow-mc"><Users className="h-3 w-3" /> {actCrew.length} crew</span>
+                    {gap && (
                       <button type="button" className="dr-flow-mc dr-flow-mc-am" data-testid={`dr-flow-rev-unplanned-names-missing-${r.id}`}
                         style={{ font: "inherit", cursor: at >= 0 ? "pointer" : "default", minHeight: 44 }}
                         onClick={() => { if (at >= 0) goActivity(at, { returnToReview: true }); }}>
                         {gap.n} name{gap.n > 1 ? "s" : ""} missing
                       </button>
-                    </div>
-                  );
-                })()}
-              </div>
-            ))}
+                    )}
+                    {issuesN > 0
+                      ? <span className="dr-flow-mc dr-flow-mc-am"><AlertTriangle className="h-3 w-3" /> {issuesN} issue{issuesN > 1 ? "s" : ""}</span>
+                      : <span className="dr-flow-mc dr-flow-mc-gr"><CheckCircle2 className="h-3 w-3" /> no issues</span>}
+                    {photoN > 0 && <span className="dr-flow-mc"><ImageIcon className="h-3 w-3" /> {photoN}</span>}
+                  </div>
+                </div>
+              );
+            })}
           </div>
         )}
 

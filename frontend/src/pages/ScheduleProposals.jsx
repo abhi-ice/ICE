@@ -76,7 +76,7 @@ export default function ScheduleProposals() {
           <GitCompare className="h-5 w-5" /> Schedule changes
         </h1>
         <p className="text-sm text-muted-foreground page-desc">
-          Every uploaded schedule is reviewed before its activities commit. The AI flags risk; a PM or admin approves.
+          Every uploaded schedule is reviewed before its activities commit. The AI flags risk; a project manager or admin approves.
           {proj && <> Active project: <strong>{proj.name}</strong>.</>}
         </p>
       </div>
@@ -322,7 +322,7 @@ function ProposalDetail({ id, onBack }) {
 
       {pending && !isReviewer && (
         <div className="surface p-4 text-sm text-slate-600 flex items-center gap-2" data-testid="awaiting-pm">
-          <ShieldQuestion className="h-4 w-4 text-blue-600" /> Awaiting PM/Admin approval. You don&apos;t have permission to approve.
+          <ShieldQuestion className="h-4 w-4 text-blue-600" /> Awaiting project manager or admin approval. You don&apos;t have permission to approve.
         </div>
       )}
 

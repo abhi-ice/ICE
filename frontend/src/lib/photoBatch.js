@@ -167,7 +167,7 @@ function escapeRegExp(t) {
 export function reasonWithoutName(name, reason) {
   let s = String(reason == null ? "" : reason).trim();
   if (!s) return s;
-  s = s.replace(/^(?:["\u201c][^"\u201d]{1,300}["\u201d]|this file)\s+(?=(?:is|was|has|could|can)\b)/i, "it ");
+  s = s.replace(/^(?:["\u201c][^"\u201d]{1,300}["\u201d]|this file)\s+(?=(?:is|was|has|could|can|looks|seems|appears)\b)/i, "it ");
   const n = String(name || "").trim();
   if (n.length >= 3) {
     const q = escapeRegExp(n);
@@ -178,18 +178,58 @@ export function reasonWithoutName(name, reason) {
 }
 
 /**
+ * A refusal reason ready to show after a file's name (regression 12/31/2026):
+ *   * the server's "is not a photo. It could not be opened as an image. Pick
+ *     ..." loses the middle sentence, which only repeats "is not a photo";
+ *   * split into its first sentence (head, no final full stop) and any
+ *     further sentences (rest, e.g. "Pick a JPEG ... photo."), so a list
+ *     can put the head in parentheses and the advice after it, and nothing
+ *     with two sentences ever sits inside parentheses.
+ */
+export function tidyReason(reason) {
+  return String(reason == null ? "" : reason)
+    .replace(/(\bis not a photo)\.?\s*It could not be opened as an image\.?\s*/i, "$1. ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+export function splitReason(reason) {
+  const s = tidyReason(reason);
+  const m = s.match(/^(.*?[.!?])\s+([A-Z][\s\S]*)$/);
+  const head = (m ? m[1] : s).replace(/[.\s]+$/, "");
+  const rest = m ? m[2].trim().replace(/([^.!?])$/, "$1.") : "";
+  return { head, rest };
+}
+
+/**
  * The error line for files that failed. failed: [{ name, reason, retry }].
  * Names every file (the first few, then "and N more"), and only invites a
- * retry for the failures a retry can fix.
+ * retry for the failures a retry can fix. One file reads
+ * "a.jpg could not be added: it is not a photo. Pick a JPEG ... photo.";
+ * several read "2 photos could not be added: a.jpg (it is not a photo),
+ * b.jpg (the file is empty). Pick a JPEG ... photo." (each piece of advice
+ * once, after the list).
  */
 export function failedText(failed, { verb = "added", retryHint = "Press Save to try" } = {}) {
   if (!failed || !failed.length) return null;
-  const why = (f) => reasonWithoutName(f.name, f.reason).replace(/\.\s*$/, "");
-  const shown = failed.slice(0, 3).map((f) => `${f.name || "photo"} (${why(f)})`);
-  const more = failed.length > 3 ? ` and ${failed.length - 3} more` : "";
-  const lead = failed.length === 1
-    ? `${failed[0].name || "A photo"} could not be ${verb} (${why(failed[0])}).`
-    : `${failed.length} photos could not be ${verb}: ${shown.join(", ")}${more}.`;
+  const parts = (f) => splitReason(reasonWithoutName(f.name, f.reason));
+  let lead;
+  if (failed.length === 1) {
+    const { head, rest } = parts(failed[0]);
+    const name = failed[0].name || "A photo";
+    lead = head
+      ? `${name} could not be ${verb}: ${head}.${rest ? ` ${rest}` : ""}`
+      : `${name} could not be ${verb}.`;
+  } else {
+    const advice = [];
+    const shown = failed.slice(0, 3).map((f) => {
+      const { head, rest } = parts(f);
+      if (rest && !advice.includes(rest)) advice.push(rest);
+      return head ? `${f.name || "photo"} (${head})` : `${f.name || "photo"}`;
+    });
+    const more = failed.length > 3 ? ` and ${failed.length - 3} more` : "";
+    lead = `${failed.length} photos could not be ${verb}: ${shown.join(", ")}${more}.`
+      + (advice.length ? ` ${advice.join(" ")}` : "");
+  }
   const retryable = failed.filter((f) => f.retry).length;
   if (!retryHint || !retryable) return lead;
   if (retryable === failed.length) {

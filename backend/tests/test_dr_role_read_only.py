@@ -155,7 +155,7 @@ WRITE_CALLS = [
         "project_id": P1, "occurred_at": "2026-11-01T10:00:00Z", "channel": "email",
         "direction": "inbound", "other_party_name": "Owner", "topic": "other",
         "summary": "call", "linked_daily_report_id": "dr1"}}),
-    ("post", "/api/voice/annotate", {"files": {"file": ("v.webm", b"123", "audio/webm")},
+    ("post", "/api/voice/annotate", {"files": {"file": ("v.webm", b"\x1aE\xdf\xa3123", "audio/webm")},
                                      "data": {"kind": "voice_note",
                                               "linked_entity_type": "daily_report",
                                               "linked_entity_id": "dr1"}}),
@@ -270,7 +270,7 @@ def test_writer_roles_allowed(client, db, uid):
                     json={"daily_report_id": "dr1", "trade": "Electric", "headcount": 1},
                     headers=_h(uid))
     assert r.status_code == 200, r.text[:200]
-    files = {"file": ("v.webm", b"123", "audio/webm")}
+    files = {"file": ("v.webm", b"\x1aE\xdf\xa3123", "audio/webm")}
     r = client.post("/api/voice/annotate", files=files,
                     data={"kind": "voice_note", "linked_entity_type": "daily_report",
                           "linked_entity_id": "dr1"}, headers=_h(uid))

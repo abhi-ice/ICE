@@ -38,6 +38,7 @@ from database import get_db, tenant_filter
 from auth import require_tenant, require_daily_report_writer
 from services.dr_voice_extract import extract_dr_fields
 from services.ai_unavailable import ensure_ai_available, VOICE_EXTRACT_UNAVAILABLE_MESSAGE
+from services.audio_check import ensure_audio
 
 log = logging.getLogger(__name__)
 
@@ -235,6 +236,9 @@ async def voice_transcribe(
         raise HTTPException(status_code=400, detail="empty audio upload")
     if len(raw) > 100 * 1024 * 1024:
         raise HTTPException(status_code=413, detail="audio file too large (>100 MB)")
+    # Only a real sound recording is sent on (regression 12/31/2026): the
+    # file's own bytes are checked, not only the declared type.
+    ensure_audio(raw, audio.filename)
 
     # Browser MediaRecorder emits content types like
     # "audio/webm;codecs=opus". Gemini's audio API only accepts the
@@ -956,6 +960,9 @@ async def voice_transcribe_and_extract(
         raise HTTPException(status_code=400, detail="empty audio upload")
     if len(raw) > 100 * 1024 * 1024:
         raise HTTPException(status_code=413, detail="audio file too large (>100 MB)")
+    # Only a real sound recording is sent on (regression 12/31/2026): the
+    # file's own bytes are checked, not only the declared type.
+    ensure_audio(raw, audio.filename)
 
     raw_mime = audio.content_type or "audio/webm"
     mime = raw_mime.split(";")[0].strip()

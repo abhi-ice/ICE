@@ -40,7 +40,7 @@ const FEATURES = [
 ];
 
 const COPILOT_BULLETS = [
-  { icon: Sparkles,     text: "Drafts TIA narratives from delays and diffs." },
+  { icon: Sparkles,     text: "Drafts time impact analysis narratives from delays and diffs." },
   { icon: Activity,     text: "Proposes recovery scenarios for PM review." },
   { icon: Eye,          text: "Tenant-isolated. Scoped to your open doc." },
   { icon: CheckCircle2, text: "Every AI write goes through approvals." },
@@ -57,7 +57,7 @@ const STEPS = [
   { n: "01", icon: Building2,      title: "Spin up a tenant",     tag: "Your admin invites your team." },
   { n: "02", icon: Calendar,       title: "Import your schedule", tag: "P6 XER or MSP XML in minutes." },
   { n: "03", icon: ClipboardCheck, title: "Log from the field",   tag: "DRs auto-populate. Voice dictation." },
-  { n: "04", icon: Bot,            title: "Let the Copilot work", tag: "TIAs, recovery, all human-gated." },
+  { n: "04", icon: Bot,            title: "Let the Copilot work", tag: "Time impact analyses, recovery, all human-gated." },
 ];
 
 export default function Landing() {
@@ -242,7 +242,7 @@ export default function Landing() {
                 <div className="ml-3 text-[11px] text-white/50 font-mono">copilot &middot; delay #DLY-118</div>
               </div>
               <div className="space-y-3 text-sm">
-                <div className="text-white/60 text-[11px]">Draft TIA narrative</div>
+                <div className="text-white/60 text-[11px]">Draft time impact analysis</div>
                 <div className="rounded-md bg-black/40 border border-white/10 p-3 text-white/85 leading-relaxed font-mono text-[12.5px]">
                   Activity 1.4.2 (Mech roughing &mdash; L3 East) impacted by 03/14 ConEd shutdown.
                   CP slip = 6 wd. Recommend resequencing 1.4.3 to float window 03/22&ndash;03/28.

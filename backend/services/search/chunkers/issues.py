@@ -188,7 +188,19 @@ def _numbered(prefix: str, number: Any) -> str:
 
 def _chunks(kind: str, header: str, paras: list[str], **meta: Any) -> list[Chunk]:
     """One chunk per body piece; everything scrubbed. No text -> no chunks."""
-    clean_paras = [p for p in (scrub(x).strip() for x in paras) if p]
+    # Only the first MAX_RECORD_CHARS characters of a record are indexed
+    # (services/search/chunkers/field.py), so a long knowledge base body
+    # (up to 200,000 characters) adds at most 10 pieces.
+    from services.search.chunkers.field import MAX_RECORD_CHARS
+    clean_paras: list[str] = []
+    room = MAX_RECORD_CHARS
+    for x in paras:
+        if room <= 0:
+            break
+        p = scrub(x[:room] if isinstance(x, str) else x).strip()
+        if p:
+            clean_paras.append(p)
+            room -= len(p) + 1
     bodies = _split(clean_paras)
     return [Chunk(kind=kind, header=header, body=b, **meta) for b in bodies]
 

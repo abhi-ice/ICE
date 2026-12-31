@@ -35,14 +35,14 @@ export default function TIAGenerationsList() {
       <div className="mb-3"><BackButton to="/tia" label="Generator" /></div>
       <header className="mb-4 flex items-center gap-2">
         <History className="h-5 w-5 text-slate-700" />
-        <h1 className="text-xl font-semibold text-slate-800">TIA generation history</h1>
+        <h1 className="text-xl font-semibold text-slate-800">Time impact analysis history</h1>
       </header>
 
       {loading ? (
         <div className="text-sm text-slate-500">Loading…</div>
       ) : !rows.length ? (
         <div className="text-sm text-slate-500 border border-dashed border-slate-300 rounded p-8 text-center">
-          No TIA generations yet for this project.
+          No time impact analyses generated yet for this project.
         </div>
       ) : (
         <div className="overflow-x-auto bg-white border border-slate-200 rounded">

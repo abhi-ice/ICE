@@ -1758,14 +1758,14 @@ export function AiHelpPanel({ onClose }) {
             <section>
               <div className="font-medium text-slate-900">Reviewer assignment + chain of custody</div>
               <p>
-                PM or admin assigns a reviewer via the per-row Edit dialog;
+                A project manager or admin assigns a reviewer via the per-row Edit dialog;
                 the assignee gets the submittal in their queue. Every chain
                 hop (submitted_to_ae → ae_review_started → ae_review_completed
                 → forwarded_to_sub → returned_from_sub → disposition) records
                 a <code className="px-1 mx-0.5 bg-slate-100 rounded">submittal_review_events</code>
                 row with calendar + working day deltas vs. the prior event.
-                This drives TIA Section 9a (Submittal Review Events Timeline)
-                — counsel's evidence for "A/E held this submittal N working
+                This drives time impact analysis section 9a (Submittal Review Events Timeline)
+                — counsel's evidence for "the architect/engineer held this submittal N working
                 days, blocking task X".
               </p>
             </section>
@@ -1811,8 +1811,8 @@ export function AiHelpPanel({ onClose }) {
                 (preview); <b>PDF + DOCX require finalization</b> so
                 counsel isn't handed an in-flight artifact. Finalize
                 writes <code className="px-1 mx-0.5 bg-slate-100 rounded">RECOVERY_REPORT_FINALIZED</code>
-                to the audit chain and locks the data_snapshot. PM /
-                admin only can finalize. TIA Section 5a picks up
+                to the audit chain and locks the data_snapshot. Project managers and
+                admins only can finalize. Time impact analysis section 5a picks up
                 finalized reports automatically.
               </p>
             </section>

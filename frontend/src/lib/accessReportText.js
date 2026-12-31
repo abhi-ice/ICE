@@ -7,6 +7,10 @@
 
 const SKIP_SEGMENTS = new Set(["api", "v1", "v2", "projects", "project"]);
 const ID_LIKE = /^[0-9a-f]{8}-[0-9a-f]{4}-|^[0-9a-f]{16,}$|^\d+$/i;
+// Server-only path words that mean nothing to people. The generic edit
+// route ("/api/crud/{collection}/{item_id}") would otherwise read
+// "Changed crud" (regression 12/31/2026); it now reads "Changed records".
+const GENERIC_SEGMENTS = new Set(["crud"]);
 
 /** The part of the app a server route belongs to, in plain words
  *  ("/api/projects/{project_id}/coordination-events" -> "coordination events").
@@ -17,8 +21,10 @@ export function routeArea(route) {
     .split("/")
     .map((p) => p.trim())
     .filter((p) => p && !p.startsWith("{") && !SKIP_SEGMENTS.has(p.toLowerCase()) && !ID_LIKE.test(p));
-  if (!parts.length) return "the project";
-  return parts.join(" ").replace(/[-_]+/g, " ").replace(/\s+/g, " ").trim().toLowerCase();
+  const generic = parts.some((p) => GENERIC_SEGMENTS.has(p.toLowerCase()));
+  const kept = parts.filter((p) => !GENERIC_SEGMENTS.has(p.toLowerCase()));
+  if (!kept.length) return generic ? "records" : "the project";
+  return kept.join(" ").replace(/[-_]+/g, " ").replace(/\s+/g, " ").trim().toLowerCase();
 }
 
 /** "Changed coordination events" / "Opened coordination events". */

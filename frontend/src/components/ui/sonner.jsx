@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react"
 import { useTheme } from "next-themes"
 import { Toaster as Sonner, toast } from "sonner"
 
@@ -19,6 +20,52 @@ import { Toaster as Sonner, toast } from "sonner"
 //     round 4 rule says, so a failed save is never missed.
 // On desktop, errors stay until closed too (bottom-right, where they cover
 // no page controls; the daily-report bottom bar lifts them, see index.css).
+//
+// Regression 12/31/2026: at 1024x768 the centred guided dialog of the
+// desktop daily report (.goverlay, up to 640 px wide) reaches the bottom
+// right corner, and a photo error left there covered the dialog's Next
+// button. While a guided dialog is open, messages move to the top LEFT
+// (the dialog's top left holds only its title; its close X is top right
+// and its buttons are at the bottom) and are narrowed to the space beside
+// the dialog where there is room (no overlap at 1280 px and wider; at
+// 1024 px they reach at most into the dialog's blank left padding).
+// Messages already showing move too. Normal pages keep bottom-right.
+export const GUIDED_DIALOG_SELECTOR = ".goverlay.show";
+export const DIALOG_OFFSET = { top: "16px", left: "16px" };
+export const DIALOG_TOAST_WIDTH = "clamp(200px, calc((100vw - 640px) / 2 - 32px), 356px)";
+
+export function guidedDialogOpen(doc = typeof document !== "undefined" ? document : null) {
+  return !!(doc && typeof doc.querySelector === "function" && doc.querySelector(GUIDED_DIALOG_SELECTOR));
+}
+
+/** Where desktop/phone messages go: { position, offset, style }. */
+export function toasterPlacement({ phone, overDialog }) {
+  if (phone) return { position: "top-center", offset: { top: PHONE_TOP_OFFSET } };
+  if (overDialog) {
+    return { position: "top-left", offset: DIALOG_OFFSET, style: { "--width": DIALOG_TOAST_WIDTH } };
+  }
+  return { position: "bottom-right", offset: undefined };
+}
+
+function useGuidedDialogOpen(enabled) {
+  const [open, setOpen] = useState(() => enabled && guidedDialogOpen());
+  useEffect(() => {
+    if (!enabled || typeof document === "undefined" || !document.body
+      || typeof MutationObserver === "undefined") {
+      setOpen(false);
+      return undefined;
+    }
+    const check = () => setOpen(guidedDialogOpen());
+    check();
+    // The dialog mounts and unmounts as a whole (GuidedDialog returns null
+    // when closed), so watching added/removed nodes is enough.
+    const mo = new MutationObserver(check);
+    mo.observe(document.body, { childList: true, subtree: true });
+    return () => mo.disconnect();
+  }, [enabled]);
+  return open;
+}
+
 export const PHONE_QUERY = "(max-width: 767.98px)";
 export const PHONE_TOP_OFFSET = "calc(env(safe-area-inset-top, 0px) + 128px)";
 
@@ -46,6 +93,8 @@ const Toaster = ({
 }) => {
   const { theme = "system" } = useTheme()
   const phone = isPhoneScreen();
+  const overDialog = useGuidedDialogOpen(!phone);
+  const place = toasterPlacement({ phone, overDialog });
 
   return (
     <Sonner
@@ -53,10 +102,11 @@ const Toaster = ({
       className="toaster group"
       richColors
       closeButton
-      position={phone ? "top-center" : "bottom-right"}
+      position={place.position}
       // Sonner uses mobileOffset below 600px wide and offset above it.
-      mobileOffset={phone ? { top: PHONE_TOP_OFFSET } : undefined}
-      offset={phone ? { top: PHONE_TOP_OFFSET } : undefined}
+      mobileOffset={place.offset}
+      offset={place.offset}
+      style={place.style}
       toastOptions={{
         classNames: {
           toast:

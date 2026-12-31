@@ -30,7 +30,7 @@ export default function Aging() {
         <Clock className="h-5 w-5 text-amber-500" />
         <h1 className="text-2xl font-semibold tracking-tight">Procurement aging</h1>
       </div>
-      <p className="text-sm text-slate-500 page-desc">Items past their SLA. Click a row to drill into the source list.</p>
+      <p className="text-sm text-slate-500 page-desc">Items past their response deadline. Click a row to drill into the source list.</p>
 
       {summary && (
         <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
@@ -96,7 +96,7 @@ export default function Aging() {
           {!Object.values(detail).some((v) => v.length) && (
             <div className="surface p-12 text-center text-sm text-slate-500">
               <BadgeCheck className="h-8 w-8 text-emerald-500 mx-auto mb-2" />
-              All clear — nothing past its SLA.
+              All clear — nothing past its response deadline.
             </div>
           )}
         </div>

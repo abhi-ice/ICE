@@ -19,7 +19,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from typing import Any, Optional, Literal, List
 from pydantic import Field, field_validator
 from database import get_db, tenant_filter
-from models import gen_id, utc_now, StrictModel, ReadModel
+from models import gen_id, utc_now, StrictModel, ReadModel, ShortText, LongText
 from auth import require_tenant
 from services.project_scope import require_project
 from services.project_access import check_record_access
@@ -118,6 +118,33 @@ SubmittalStatus = Literal[
     "not_yet_submitted", "submitted", "in_review", "approved",
     "approved_as_noted", "rejected", "revise_resubmit", "closed",
 ]
+# Plain names for submittal statuses, used in the review event notes
+# written on a status change (regression 12/31/2026: the note read
+# "Status transition via PATCH /submittals/<id>: a -> b").
+SUBMITTAL_STATUS_LABELS = {
+    "not_yet_submitted": "Not yet submitted",
+    "submitted": "Submitted",
+    "in_review": "In review",
+    "approved": "Approved",
+    "approved_as_noted": "Approved as noted",
+    "rejected": "Rejected",
+    "revise_resubmit": "Revise and resubmit",
+    "closed": "Closed",
+}
+
+
+def submittal_status_label(status) -> str:
+    """Plain name for a submittal status; unknown values read as words."""
+    if not status:
+        return "No status"
+    return SUBMITTAL_STATUS_LABELS.get(
+        status, str(status).replace("_", " ").strip().capitalize() or "No status")
+
+
+def submittal_status_change_note(before_status, new_status) -> str:
+    """Review event note for a status change, in plain words."""
+    return (f"Status changed from {submittal_status_label(before_status)} "
+            f"to {submittal_status_label(new_status)}")
 
 
 # ============================================================
@@ -260,18 +287,18 @@ def _normalize_submittal_per_task_impacts(value: Any) -> List[dict]:
 class SubmittalCreate(StrictModel):
     project_id: str
     spec_section_id: Optional[str] = None
-    spec_section_code: Optional[str] = None
-    title: str
-    type: str = "product_data"
-    sub_responsible: Optional[str] = None
+    spec_section_code: Optional[ShortText] = None
+    title: ShortText
+    type: ShortText = "product_data"
+    sub_responsible: Optional[ShortText] = None
     schedule_activity_id: Optional[str] = None
     drawings_affected: list[str] = Field(default_factory=list)
     # Bucket E Phase 1 (2026-05-11) -- register depth. Discipline lives
     # on the submittal so the register can filter (Civil / Structural
     # / Architectural / Mechanical / Electrical / Plumbing / etc.);
     # accepts free text since divisions are project-specific.
-    discipline: Optional[str] = None
-    type_other_description: Optional[str] = None
+    discipline: Optional[ShortText] = None
+    type_other_description: Optional[LongText] = None
     # Procurement lead time -- super or PM enters this; drives
     # must_approve_by computation working backward from the linked
     # task's planned_start.
@@ -517,7 +544,7 @@ async def list_submittals(project_id: str, ctx: dict = Depends(require_tenant)):
 
 class SubmittalUpdate(StrictModel):
     status: Optional[SubmittalStatus] = None
-    sub_responsible: Optional[str] = None
+    sub_responsible: Optional[ShortText] = None
     submitted_at: Optional[str] = None
     approved_at: Optional[str] = None
     schedule_activity_id: Optional[str] = None
@@ -526,15 +553,15 @@ class SubmittalUpdate(StrictModel):
     # fields. The chain timestamps + computed aging metrics are
     # written by services/submittal_sla.py (Phase 2); editable from
     # this PATCH endpoint covers the human-supplied configuration.
-    title: Optional[str] = None
-    type: Optional[str] = None
-    type_other_description: Optional[str] = None
-    discipline: Optional[str] = None
+    title: Optional[ShortText] = None
+    type: Optional[ShortText] = None
+    type_other_description: Optional[LongText] = None
+    discipline: Optional[ShortText] = None
     procurement_lead_time_days: Optional[int] = Field(default=None, ge=0)
     sla_days_override: Optional[int] = Field(default=None, ge=1, le=365)
     sla_uses_calendar_days_override: Optional[bool] = None
     drawings_affected: Optional[list[str]] = None
-    spec_section_code: Optional[str] = None
+    spec_section_code: Optional[ShortText] = None
     # CPM Part K-1 (2026-05-15) -- per-task schedule-impact array
     # patchable. None on PATCH means "leave unchanged" (the typical
     # state-transition PATCH); empty list explicitly clears all
@@ -608,8 +635,7 @@ async def update_submittal(submittal_id: str, payload: SubmittalUpdate, ctx: dic
                     submittal_id=submittal_id,
                     event_type=event_type,
                     performed_by=ctx["user"]["id"],
-                    notes=f"Status transition via PATCH /submittals/{submittal_id[:8]}: "
-                          f"{before_status} -> {new_status}",
+                    notes=submittal_status_change_note(before_status, new_status),
                     request_id=ctx["request_id"],
                 )
             except Exception:

@@ -458,7 +458,7 @@ function PendingSuggestionsQueue() {
           <div className="text-xs text-rose-800/70 text-right">
             {(bulkReason || "").trim().length} / 10 min
             {(bulkReason || "").trim().length < 10
-              ? " — required for TIA defensibility"
+              ? " — required for time impact analysis records"
               : " — ready"}
           </div>
           <div className="flex gap-1">

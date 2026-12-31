@@ -113,7 +113,7 @@ def _annotate(client, uid, reason=None, report="drAp"):
     if reason:
         data["add_reason"] = reason
     return client.post("/api/voice/annotate", data=data,
-                       files={"file": ("n.webm", b"abc", "audio/webm")}, headers=_h(uid))
+                       files={"file": ("n.webm", b"\x1aE\xdf\xa3abc", "audio/webm")}, headers=_h(uid))
 
 
 def test_voice_note_added_to_locked_report(client, db):

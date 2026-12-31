@@ -7,6 +7,7 @@ import { Document, Page, pdfjs } from "react-pdf";
 import { ChevronLeft, ChevronRight, ZoomIn, ZoomOut, X, Loader2 } from "lucide-react";
 import api, { API } from "../../lib/api";
 import { getToken, getActiveTenantId } from "../../lib/auth";
+import useEscapeToClose from "../../lib/useEscapeToClose";
 
 pdfjs.GlobalWorkerOptions.workerSrc = `https://cdnjs.cloudflare.com/ajax/libs/pdf.js/${pdfjs.version}/pdf.worker.min.js`;
 
@@ -18,6 +19,7 @@ export default function SpecViewer({ spec, onClose }) {
   const [err, setErr] = useState(null);
   const [blobUrl, setBlobUrl] = useState(null); // populated only on fallback
   const blobRef = useRef(null);
+  useEscapeToClose(onClose);
 
   // pt.77: prefer URL mode so pdf.js streams pages via HTTP range requests
   // (the backend serves 206 + an LRU blob cache). httpHeaders carry the JWT +

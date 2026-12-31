@@ -6,6 +6,7 @@ import { Document, Page, pdfjs } from "react-pdf";
 import { Stage, Layer, Line, Circle } from "react-konva";
 import { X, Scissors } from "lucide-react";
 import api from "../../lib/api";
+import useEscapeToClose from "../../lib/useEscapeToClose";
 
 pdfjs.GlobalWorkerOptions.workerSrc = `https://cdnjs.cloudflare.com/ajax/libs/pdf.js/${pdfjs.version}/pdf.worker.min.js`;
 
@@ -14,6 +15,7 @@ export default function SectionViewDialog({ projectId, planRevisionId, onClose }
   const [pts, setPts] = useState([]);
   const [size, setSize] = useState({ w: 800, h: 1000 });
   const [section, setSection] = useState(null);
+  useEscapeToClose(onClose);
 
   useEffect(() => {
     let urlObj = null;
@@ -56,7 +58,7 @@ export default function SectionViewDialog({ projectId, planRevisionId, onClose }
           <div className="ml-auto flex items-center gap-2">
             <button data-testid="section-clear" onClick={() => { setPts([]); setSection(null); }} className="h-8 px-3 rounded border border-slate-200 text-xs">Clear</button>
             <button data-testid="section-compute" onClick={compute} disabled={pts.length !== 2} className="h-8 px-3 rounded bg-blue-600 text-white text-xs disabled:opacity-50">Compute slice</button>
-            <button onClick={onClose} className="h-8 w-8 grid place-items-center rounded hover:bg-slate-100"><X className="h-4 w-4" /></button>
+            <button onClick={onClose} data-testid="section-close" title="Close" aria-label="Close" className="h-8 w-8 grid place-items-center rounded hover:bg-slate-100"><X className="h-4 w-4" /></button>
           </div>
         </div>
         <div className="flex-1 grid grid-cols-2 overflow-hidden">

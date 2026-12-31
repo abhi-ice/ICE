@@ -25,6 +25,31 @@ export function canUseMarketplace(user) {
 const TYPES = ["sub_invitation", "equipment_rental", "labor_request", "materials"];
 const VISIBILITY = ["network", "union_hall", "public", "private"];
 
+// Plain labels for the stored codes (regression 12/31/2026). Unknown
+// codes fall back to sentence case so older or odd values still show.
+const TYPE_LABELS = {
+  sub_invitation: "Subcontractor invitation",
+  equipment_rental: "Equipment rental",
+  labor_request: "Labor request",
+  materials: "Materials",
+};
+const VISIBILITY_LABELS = {
+  network: "My network",
+  union_hall: "Union hall",
+  public: "Public",
+  private: "Private",
+};
+function sentenceCase(code) {
+  const s = String(code ?? "").replace(/_/g, " ").trim();
+  return s ? s.charAt(0).toUpperCase() + s.slice(1) : "";
+}
+export function postingTypeLabel(code) {
+  return TYPE_LABELS[code] || sentenceCase(code);
+}
+export function visibilityLabel(code) {
+  return VISIBILITY_LABELS[code] || sentenceCase(code);
+}
+
 export default function MarketplaceFull() {
   const { activeId } = useProjects();
   const canPost = canUseMarketplace(useCurrentUser());
@@ -167,13 +192,13 @@ export default function MarketplaceFull() {
                 <div>
                   <label className="field-label">Type</label>
                   <select value={form.posting_type} onChange={(e) => setForm({ ...form, posting_type: e.target.value })} className="w-full h-9 px-2 rounded border border-slate-200 text-sm">
-                    {TYPES.map((t) => <option key={t} value={t}>{t.replace(/_/g, " ")}</option>)}
+                    {TYPES.map((t) => <option key={t} value={t}>{postingTypeLabel(t)}</option>)}
                   </select>
                 </div>
                 <div>
                   <label className="field-label">Visibility</label>
                   <select value={form.visibility} onChange={(e) => setForm({ ...form, visibility: e.target.value })} className="w-full h-9 px-2 rounded border border-slate-200 text-sm">
-                    {VISIBILITY.map((v) => <option key={v} value={v}>{v}</option>)}
+                    {VISIBILITY.map((v) => <option key={v} value={v}>{visibilityLabel(v)}</option>)}
                   </select>
                 </div>
               </div>
@@ -212,8 +237,8 @@ export default function MarketplaceFull() {
         {postings.map((p) => (
           <div key={p.id} data-testid={`mp-card-${p.id}`} className="surface p-4">
             <div className="flex items-center gap-2 mb-2 max-md:flex-wrap">
-              <span className="pill pill-blue capitalize">{p.posting_type.replace(/_/g, " ")}</span>
-              <span className="pill pill-slate text-xs">{p.visibility}</span>
+              <span className="pill pill-blue">{postingTypeLabel(p.posting_type)}</span>
+              <span className="pill pill-slate text-xs">{visibilityLabel(p.visibility)}</span>
               <span className="ml-auto text-xs text-slate-400">{formatDateDisplay(p.created_at)}</span>
             </div>
             <div className="font-medium">{p.title}</div>

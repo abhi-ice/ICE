@@ -238,7 +238,10 @@ describe("#42 pop-up messages on phones", () => {
   });
   test("phone messages sit below the header area", () => {
     const src = read("components/ui/sonner.jsx");
-    expect(src).toMatch(/mobileOffset=\{phone \? \{ top: PHONE_TOP_OFFSET \}/);
+    // Placement moved into toasterPlacement (12/31/2026 guided-dialog fix);
+    // both offsets still come from it.
+    expect(src).toMatch(/mobileOffset=\{place\.offset\}/);
+    expect(src).toMatch(/if \(phone\) return \{ position: "top-center", offset: \{ top: PHONE_TOP_OFFSET \} \}/);
     expect(src).toMatch(/PHONE_TOP_OFFSET = "calc\(env\(safe-area-inset-top, 0px\) \+ 128px\)"/);
   });
 });

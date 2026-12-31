@@ -10,6 +10,7 @@ import api from "../../lib/api";
 import { useProjects } from "../../lib/projects";
 import { toast } from "../ui/sonner";
 import EntitySidePanel from "./EntitySidePanel";
+import useEscapeToClose from "../../lib/useEscapeToClose";
 
 pdfjs.GlobalWorkerOptions.workerSrc = `https://cdnjs.cloudflare.com/ajax/libs/pdf.js/${pdfjs.version}/pdf.worker.min.js`;
 
@@ -37,6 +38,8 @@ export default function DrawingViewer({ revisionId, onClose }) {
   const [textDialog, setTextDialog] = useState(null); // {x,y}
   const [calibDialog, setCalibDialog] = useState(null); // {x1,y1,x2,y2}
   const [openEntity, setOpenEntity] = useState(null); // {entity_type, entity_id}
+  // Escape closes the viewer, but not while a dialog on top of it is open.
+  useEscapeToClose(onClose, !calibDialog && !openEntity);
   const [tasks, setTasks] = useState([]);
   const [rfis, setRfis] = useState([]);
   const [workItems, setWorkItems] = useState([]);

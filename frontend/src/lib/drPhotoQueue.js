@@ -65,6 +65,7 @@ import {
   NEEDS_REASON_HELD_CODE, PHOTOS_NEED_REASON_EVENT,
   getRequestsNeedingReason, releaseRequestsWithReason,
 } from "./drOfflineSync";
+import { tidyReason, splitReason } from "./photoBatch";
 
 // A queued photo the server refused because the report is submitted or
 // approved and no edit reason came with it (12/11/2026, QA M1). Kept on the
@@ -1016,9 +1017,11 @@ const _INTERNAL_UPLOAD_NAME = /["\u201c]?\bdr_[A-Za-z0-9_-]+\.[A-Za-z0-9]{2,5}\b
 export function photoRefusalText(reason) {
   let s = String(reason == null ? "" : reason).trim();
   if (!s) return s;
-  s = s.replace(/^(?:["\u201c][^"\u201d]{1,300}["\u201d]|this file)\s+(?=(?:is|was|has|could|can)\b)/i, "it ");
+  s = s.replace(/^(?:["\u201c][^"\u201d]{1,300}["\u201d]|this file)\s+(?=(?:is|was|has|could|can|looks|seems|appears)\b)/i, "it ");
   s = s.replace(_INTERNAL_UPLOAD_NAME, "this file");
-  return s;
+  // 12/31/2026: "is not a photo. It could not be opened as an image." said
+  // the same thing twice; the repeat is dropped (see tidyReason).
+  return tidyReason(s);
 }
 
 export function describePhotoBatchResult({
@@ -1044,13 +1047,19 @@ export function describePhotoBatchResult({
   }
   const f = Array.isArray(failed) ? failed : [];
   if (f.length > 0) {
+    // 12/31/2026: only the first sentence of a reason goes in the
+    // parentheses; any advice after it ("Pick a JPEG ... photo.") follows
+    // the list once, so no parentheses hold two sentences.
+    const advice = [];
     const shown = f.slice(0, 3).map((x) => {
       const name = String(x?.name || "a photo");
-      const why = photoRefusalText(x?.reason).replace(/[.\s]+$/, "");
-      return why ? `${name} (${why})` : name;
+      const { head, rest } = splitReason(photoRefusalText(x?.reason));
+      if (rest && !advice.includes(rest)) advice.push(rest);
+      return head ? `${name} (${head})` : name;
     });
     const more = f.length > 3 ? `, and ${f.length - 3} more` : "";
-    parts.push(`${_n(f.length, "photo", "photos")} could not be added: ${shown.join(", ")}${more}.`);
+    parts.push(`${_n(f.length, "photo", "photos")} could not be added: ${shown.join(", ")}${more}.`
+      + (advice.length ? ` ${advice.join(" ")}` : ""));
   }
   if (!parts.length) return { tone: "info", text: "No photos were added." };
   const tone = (f.length > 0 || memoryOnly > 0) ? "error"
